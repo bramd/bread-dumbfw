@@ -13,16 +13,18 @@ use std::sync::mpsc::{channel, Sender};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Cue {
+    Ready,
     Connected,
     Disconnected,
 }
 
 impl Cue {
-    /// (Hz, ms) pairs: rising for connect, falling for disconnect.
+    /// (Hz, ms) pairs: one short tone when ready, rising for connect, falling for disconnect.
     fn tones(self) -> &'static [(u32, u32)] {
         match self {
             Cue::Connected => &[(1568, 90), (2349, 120)],
             Cue::Disconnected => &[(2349, 90), (1568, 120)],
+            Cue::Ready => &[(2093, 80)],
         }
     }
 }
@@ -47,19 +49,20 @@ pub fn route(model: &str) -> Option<Route> {
 /// Starts the player thread; cues play one after another, never blocking the caller.
 pub fn start(route: Route) -> Sender<Cue> {
     let (tx, rx) = channel::<Cue>();
-    std::thread::spawn(move || {
-        for cue in rx {
-            let result = match route {
-                Route::Piezo => piezo(cue),
-                Route::Rt5640 | Route::Da7213 => speaker(route, cue),
-            };
-            match result {
-                Ok(()) => crate::say!("sound: {cue:?} played"),
-                Err(e) => crate::say!("sound: {cue:?} failed: {e}"),
-            }
-        }
-    });
+    std::thread::spawn(move || rx.into_iter().for_each(|cue| play_now(route, cue)));
     tx
+}
+
+/// Plays a cue on this thread and logs the outcome.
+pub fn play_now(route: Route, cue: Cue) {
+    let result = match route {
+        Route::Piezo => piezo(cue),
+        Route::Rt5640 | Route::Da7213 => speaker(route, cue),
+    };
+    match result {
+        Ok(()) => crate::say!("sound: {cue:?} played"),
+        Err(e) => crate::say!("sound: {cue:?} failed: {e}"),
+    }
 }
 
 const PWM: &str = "/sys/class/pwm/pwmchip0/pwm3";

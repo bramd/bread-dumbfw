@@ -9,4 +9,4 @@ timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographi
     -append "console=ttyAMA0 rdinit=/init" </dev/null | tee "$log" || true
 grep -q 'DUMBFW-TEST RESULT: PASS' "$log"
 grep -q 'dumbfw: status: power' "$log" || { echo "FAIL: power button not seen by the firmware"; exit 1; }
-grep -q 'dumbfw: sound: Connected played' "$log" || { echo "FAIL: no connect beep"; exit 1; }
+grep -q 'dumbfw: sound: Ready played' "$log" && grep -q 'dumbfw: sound: Connected played' "$log" || { echo "FAIL: ready or connect beep missing"; exit 1; }

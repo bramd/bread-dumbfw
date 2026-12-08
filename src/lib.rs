@@ -280,3 +280,13 @@ pub fn install_panic_hook(cleanup: fn()) {
         }
     }));
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn run_captures_stdout_and_exit_status() {
+        assert_eq!(super::run(&["/bin/sh", "-c", "printf '1\n\n'"]).as_deref(), Some("1"));
+        assert_eq!(super::run(&["/bin/sh", "-c", "echo x; exit 3"]), None);
+        assert_eq!(super::run(&["/nonexistent"]), None);
+    }
+}

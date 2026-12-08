@@ -72,8 +72,8 @@ into it, as with leaven and the boot-time tests.
    keys, Home and the joystick. **Dot 8 skips a key your model doesn't have.** No key
    for 20 s also skips.
 3. `routing left to right`: press every routing key once, from left to right.
-4. `other keys then wait`: press any key not asked for yet (power and the
-   like, if they come through the keypad), then wait 20 s.
+4. `other keys then wait`: press any key not asked for yet, including power, volume
+   and OK (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
 
 On the stick:
@@ -86,8 +86,8 @@ On the stick:
 The built-in key map is the BI 40X one, recorded on a real reader. For other models,
 put `dumbfw-keymap.txt` from the key tester on the stick too.
 
-1. The cells show `boot`, then `ready unplug usb`. The boot log and `dmesg` are already
-   saved to `dumbfw-log.txt` on the stick.
+1. The cells show `boot`, a short beep sounds, then `ready unplug usb`. The boot log
+   and `dmesg` are already saved to `dumbfw-log.txt` on the stick.
 2. Unplug the stick. The cells show what the USB-C port sees, for example
    `nothing attached` or `usb host attached`.
 3. Connect the PC. Once the link has held for a second, the reader beeps rising for

@@ -341,6 +341,11 @@ fn main() {
     let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40] };
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
     let model = pick_model(forced_model.as_deref());
+    let route = sound::route(model.eeprom);
+    // Played before the stick log is saved, so its mixer and playback results land in it.
+    if let Some(r) = route {
+        sound::play_now(r, sound::Cue::Ready);
+    }
     if have_stick {
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"));
         sys::umount(STICK);
@@ -354,7 +359,7 @@ fn main() {
     std::thread::spawn(out_thread);
     std::thread::spawn(in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
-    let beeper = sound::route(model.eeprom).map(sound::start);
+    let beeper = route.map(sound::start);
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
     let (mut keypad, mut buttons): (Option<File>, Option<File>) = (None, None);
@@ -454,6 +459,12 @@ fn main() {
             let a = tusb_attached(tusb.as_ref());
             if a != last_attach {
                 say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
+                // The UDC has no VBUS line in our DT, so it never sees the cable go:
+                // the USB-C controller reporting nothing attached is our disconnect.
+                if a == 0 && usb_up {
+                    fw().state.lock().unwrap().host_owns_cells = false;
+                    (usb_up, usb_changed) = (false, now());
+                }
                 if last_attach != -2 && a >= 0 {
                     const TEXT: [&str; 4] = ["nothing attached", "usb device attached", "usb host attached", "usb accessory"];
                     status(TEXT[a as usize]);
