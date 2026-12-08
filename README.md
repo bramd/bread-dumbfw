@@ -9,8 +9,8 @@ What is here:
 
 | Part | What it is | Tested |
 |---|---|---|
-| `fw/dumbfw.c` | The firmware: USB HID gadget ↔ cells and keys | End to end in QEMU with BRLTTY, also as PID 1 with a stick; not yet on a reader |
-| `fw/keytest.c` | Key tester image: records every key's scan code and writes the firmware's key map | In QEMU with a simulated user and USB stick; not yet on a reader |
+| `fw/dumbfw.c` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
+| `fw/keytest.c` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
 | `vm/` | QEMU test harness | Runs in Docker, CI-ready |
 | `device/` | Builds both reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
 
@@ -90,7 +90,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
    without a key map, through leaven's own mapping of that key.
 
-**Connecting a PC is untested** (see open item 1 below). The reader has one USB-C port:
+**A PC works on the BI 40X** with the default config (NVDA, Windows). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
 - The SoC's device controller uses port A, so an external switch must route the
   connector's data lines.
@@ -174,8 +174,8 @@ Still needed from a real reader:
    | PA2 (sysfs) | out 1 | out 0 | 1 (pull-up) |
    | PC7, PC9 (5 V) | out 1 | out 1 | out 1 |
 
-   Only PA2 follows the mode. Our levels already match stock's PC state, so a PC should
-   be safe to try. If it doesn't enumerate, drive these lines as outputs like stock.
+   Only PA2 follows the mode. Our levels already match stock's PC state, and a PC
+   works on the BI 40X without touching them.
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
    - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,
