@@ -226,13 +226,19 @@ pub fn any_usb_disk() -> bool {
     ('a'..='h').any(|d| Path::new(&format!("/dev/sd{d}")).exists())
 }
 
+/// The eventN number of the named device in /proc/bus/input/devices.
+fn input_event_number(devices: &str, name: &str) -> Option<u32> {
+    let wanted = format!("N: Name=\"{name}\"");
+    let block = devices.split("\n\n").find(|b| b.lines().any(|l| l == wanted))?;
+    let handlers = block.lines().find_map(|l| l.strip_prefix("H: Handlers="))?;
+    // The reader's kernel has no kbd handler, so the list can be just "event0".
+    handlers.split_whitespace().find_map(|h| h.strip_prefix("event")?.parse().ok())
+}
+
 /// Opens an input device by name, non-blocking.
 pub fn open_input(name: &str) -> Option<File> {
     let devices = std::fs::read_to_string("/proc/bus/input/devices").ok()?;
-    let wanted = format!("N: Name=\"{name}\"");
-    let block = devices.split("\n\n").find(|b| b.lines().any(|l| l == wanted))?;
-    let handlers = block.lines().find(|l| l.starts_with("H: Handlers="))?;
-    let event = handlers.split_whitespace().find_map(|h| h.strip_prefix("event"))?;
+    let event = input_event_number(&devices, name)?;
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -283,6 +289,15 @@ pub fn install_panic_hook(cleanup: fn()) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn input_event_number_with_and_without_kbd() {
+        let devices = "I: Bus=0019\nN: Name=\"stm32hw-keypad\"\nH: Handlers=event0 \nB: EV=13\n\n\
+                       I: Bus=0019\nN: Name=\"dumbfw-buttons\"\nH: Handlers=kbd event1 \n";
+        assert_eq!(super::input_event_number(devices, "stm32hw-keypad"), Some(0));
+        assert_eq!(super::input_event_number(devices, "dumbfw-buttons"), Some(1));
+        assert_eq!(super::input_event_number(devices, "other"), None);
+    }
+
     #[test]
     fn run_captures_stdout_and_exit_status() {
         assert_eq!(super::run(&["/bin/sh", "-c", "printf '1\n\n'"]).as_deref(), Some("1"));
