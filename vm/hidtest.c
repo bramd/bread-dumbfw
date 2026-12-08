@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: MIT
+/* End-to-end test inside the QEMU VM:
+ *   BrlAPI client -> BRLTTY "hw" driver -> USB (dummy_hcd) -> dumbfw -> fake display
+ *   uinput keypad -> dumbfw -> USB -> BRLTTY -> BrlAPI driver key codes
+ * Prints one line per check and "DUMBFW-TEST RESULT: PASS" or "FAIL". */
+#define _GNU_SOURCE
+#include <brlapi.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <linux/uinput.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CELLS 40
+static int failures, uinput = -1;
+
+static void check(int ok, const char *what, const char *detail)
+{
+    printf("TEST %-34s %s %s\n", what, ok ? "PASS" : "FAIL", detail ? detail : "");
+    fflush(stdout);
+    failures += !ok;
+}
+
+static void sleep_ms(long ms)
+{
+    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&t, NULL);
+}
+
+/* Same interface as the patched keypad driver: MSC_SCAN carries the controller's
+ * raw event byte, bit 7 set while pressed. */
+static int make_keypad(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    ioctl(fd, UI_SET_EVBIT, EV_MSC);
+    ioctl(fd, UI_SET_MSCBIT, MSC_SCAN);
+    ioctl(fd, UI_SET_EVBIT, EV_KEY);
+    ioctl(fd, UI_SET_KEYBIT, KEY_UNKNOWN);
+    ioctl(fd, UI_SET_KEYBIT, KEY_BRL_DOT8);
+    struct uinput_setup setup = {.id = {.bustype = BUS_I2C}, .name = "stm32hw-keypad"};
+    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void emit(int type, int code, int value)
+{
+    struct input_event ev = {.type = type, .code = code, .value = value};
+    if (write(uinput, &ev, sizeof ev) != sizeof ev)
+        perror("uinput write");
+}
+
+static void scan(unsigned int code, int down)
+{
+    emit(EV_MSC, MSC_SCAN, code | (down ? 0x80 : 0));
+    emit(EV_SYN, SYN_REPORT, 0);
+}
+
+static int display_matches(const unsigned char *want, long timeout_ms)
+{
+    for (long waited = 0; waited <= timeout_ms; waited += 50) {
+        unsigned char got[CELLS];
+        int fd = open("/dev/brailledisplay", O_RDONLY);
+        ssize_t n = fd < 0 ? -1 : read(fd, got, sizeof got);
+        if (fd >= 0)
+            close(fd);
+        if (n == CELLS && !memcmp(got, want, CELLS))
+            return 1;
+        sleep_ms(50);
+    }
+    return 0;
+}
+
+/* Next driver key event from BRLTTY: group, number and press/release. */
+static int next_key(int *group, int *number, int *press)
+{
+    brlapi_keyCode_t code;
+    int r = brlapi_readKeyWithTimeout(3000, &code);
+    if (r <= 0)
+        return 0;
+    *group = BRLAPI_DRV_KEY_GROUP(code);
+    *number = BRLAPI_DRV_KEY_NUMBER(code);
+    *press = !!(code & BRLAPI_DRV_KEY_PRESS);
+    return 1;
+}
+
+static void key_test(const char *name, unsigned int code, int group, int number)
+{
+    char detail[96];
+    int g, n, p;
+    scan(code, 1);
+    int got = next_key(&g, &n, &p);
+    snprintf(detail, sizeof detail, "(scan %u: got %s group %d number %d)", code,
+             got ? (p ? "press" : "release") : "nothing", got ? g : -1, got ? n : -1);
+    check(got && p && g == group && n == number, name, detail);
+    scan(code, 0);
+    got = next_key(&g, &n, &p);
+    char label[64];
+    snprintf(label, sizeof label, "%s release", name);
+    check(got && !p && g == group && n == number, label, NULL);
+}
+
+int main(int argc, char **argv)
+{
+    uinput = make_keypad();
+    check(uinput >= 0, "uinput keypad created", strerror(errno));
+
+    int fd = -1;
+    for (int i = 0; i < 120 && fd < 0; i++) {
+        brlapi_connectionSettings_t s = {.auth = "none", .host = NULL};
+        fd = brlapi_openConnection(&s, &s);
+        if (fd < 0)
+            sleep_ms(500);
+    }
+    check(fd >= 0, "BrlAPI connection", fd < 0 ? brlapi_strerror(&brlapi_error) : NULL);
+    if (fd < 0)
+        goto done;
+
+    /* BRLTTY only talks to us once it has found the display. */
+    unsigned int x = 0, y = 0;
+    char detail[64], driver[32] = "";
+    for (int i = 0; i < 120; i++) {
+        brlapi_getDriverName(driver, sizeof driver);
+        if (!brlapi_getDisplaySize(&x, &y) && x > 0 && !strcmp(driver, "HumanWare"))
+            break;
+        sleep_ms(500);
+    }
+    snprintf(detail, sizeof detail, "(driver %s, %ux%u)", driver, x, y);
+    check(x == CELLS && y == 1, "display size from report 5", detail);
+
+    int tty = 0; /* the "no" screen driver is virtual terminal 0 */
+    /* BRLTTY resets the USB device after probing it and restarts the driver, so
+     * the driver name can briefly be NoBraille. */
+    int entered = 0;
+    for (int i = 0; i < 40 && !entered; i++) {
+        entered = brlapi_enterTtyModeWithPath(&tty, 1, "HumanWare") >= 0;
+        if (!entered)
+            sleep_ms(250);
+    }
+    check(entered, "enter tty mode with hw key codes", entered ? NULL : brlapi_strerror(&brlapi_error));
+    if (!entered)
+        goto done;
+    brlapi_acceptAllKeys();
+
+    unsigned char dots[CELLS];
+    for (int i = 0; i < CELLS; i++)
+        dots[i] = (unsigned char)(i * 37 + 11); /* every bit in several cells */
+    brlapi_writeDots(dots);
+    check(display_matches(dots, 5000), "cells: 40 distinct patterns", NULL);
+    memset(dots, 0xff, sizeof dots);
+    dots[0] = 0x01;
+    dots[CELLS - 1] = 0x80;
+    brlapi_writeDots(dots);
+    check(display_matches(dots, 5000), "cells: full and edge cells", NULL);
+
+    /* VM keymap (vm/keymap.txt): scans to HumanWare codes. */
+    key_test("dot 1", 41, 0, 2);
+    key_test("dot 8", 48, 0, 9);
+    key_test("space", 49, 0, 10);
+    key_test("command 1", 51, 0, 11);
+    key_test("thumb left", 61, 0, 18);
+    key_test("routing 1", 70, 1, 0);
+    key_test("routing 40", 109, 1, 39);
+
+    /* Chord: two keys held together reach BRLTTY as two presses. */
+    int g1, n1, p1, g2, n2, p2;
+    scan(41, 1);
+    scan(42, 1);
+    int ok = next_key(&g1, &n1, &p1) && next_key(&g2, &n2, &p2) && p1 && p2 &&
+             g1 == 0 && g2 == 0 && ((n1 == 2 && n2 == 3) || (n1 == 3 && n2 == 2));
+    check(ok, "chord dot 1 + dot 2", NULL);
+    scan(41, 0);
+    scan(42, 0);
+    while (next_key(&g1, &n1, &p1)) {}
+
+    scan(5, 1); /* not in the keymap: firmware drops it */
+    scan(5, 0);
+    check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);
+
+    brlapi_leaveTtyMode();
+    brlapi_closeConnection();
+done:
+    printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+    fflush(stdout);
+    if (argc > 1 && !strcmp(argv[1], "--hold-exit")) {
+        /* The firmware's exit: dot 8 held for 5 s, as leaven's driver reports it
+         * (MSC_SCAN plus its own KEY_BRL_DOT8). The VM ends when the firmware reboots. */
+        emit(EV_MSC, MSC_SCAN, 48 | 0x80);
+        emit(EV_KEY, KEY_BRL_DOT8, 1);
+        emit(EV_SYN, SYN_REPORT, 0);
+        sleep_ms(8000);
+        printf("EXIT-HOLD: firmware did not reboot\n");
+        fflush(stdout);
+    }
+    return failures ? 1 : 0;
+}

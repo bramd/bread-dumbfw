@@ -1,0 +1,179 @@
+# bread-dumbfw: dumb USB braille firmware for HumanWare/APH readers
+
+A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into
+a USB HID braille display. It speaks HumanWare's own HID protocol, the one BRLTTY's
+`hw` driver and NVDA's Brailliant driver use for the BI 40X and its siblings.
+Nothing is written to the reader except clearing `bootinprod`, as leaven does.
+
+What is here:
+
+| Part | What it is | Tested |
+|---|---|---|
+| `fw/dumbfw.c` | The firmware: USB HID gadget ↔ cells and keys | End to end in QEMU with BRLTTY, also as PID 1 with a stick; not yet on a reader |
+| `fw/keytest.c` | Key tester image: records every key's scan code and writes the firmware's key map | In QEMU with a simulated user and USB stick; not yet on a reader |
+| `vm/` | QEMU test harness | Runs in Docker, CI-ready |
+| `device/` | Builds both reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
+
+## Build and test
+
+Needs Docker and a [leaven](https://github.com/LibreBraille/leaven) checkout next to this folder (`../leaven`).
+
+```sh
+sh scripts/docker.sh all      # VM tests, then both reader images
+sh scripts/docker.sh test     # VM tests only
+sh scripts/docker.sh device   # reader images only
+```
+
+The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two
+kernels: about 10 minutes. Later runs reuse the `dumbfw-work` Docker volume.
+Outputs: `out/flash-keytest/` and `out/flash-dumbfw/`.
+
+`.github/workflows/test.yml` is a CI draft for when this has its own repository.
+Nothing in it needs privileges or KVM.
+
+### What the VM tests prove
+
+- **`vm/run.sh`**:
+  - BRLTTY 6.7's `hw` driver (Debian armhf) finds the firmware over USB, using `dummy_hcd` inside one VM.
+  - It identifies a BI 40X with 40 cells, taking the count from report 5's size.
+  - Cells written through BrlAPI reach the display bit for bit.
+  - Dots, space, command, thumb and routing keys and chords arrive as the right HumanWare key codes.
+- **`vm/run-keytest.sh`**:
+  - The key tester runs as PID 1 against a virtual USB stick.
+  - A simulated user reads each prompt off the fake cells and presses the key.
+  - The key map written to the stick must equal `vm/keymap.txt`.
+  - The routing keys are pressed as a fast swipe, about 10 ms per key.
+- **`vm/run-pid1.sh`**:
+  - The firmware runs as PID 1, as on the reader.
+  - It takes its key map from a virtual stick, not the built-in dot-8-only map.
+  - It saves its log to the stick before binding USB.
+  - It passes the BRLTTY test, then reboots when dot 8 is held for 5 s.
+
+The VM swaps the reader's hardware for test doubles behind the same interfaces:
+- `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
+- A `uinput` keypad emits the same `MSC_SCAN` events as the patched keypad driver.
+
+## On the reader
+
+Copy one `out/flash-*` folder's contents to the top level of a FAT32 stick, and
+nothing else. With the reader on the main menu, plug the stick in: stock reboots
+into it, as with leaven and the boot-time tests.
+
+### 1. Key tester (`out/flash-keytest`)
+
+1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
+   leaven documents.
+2. One prompt per key: `press dot1` … `press command6`, the four thumb keys and the
+   joystick. **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
+3. `routing left to right`: press every routing key once, from left to right.
+4. `other keys then wait`: press any key not asked for yet (home, power and the
+   like, if they come through the keypad), then wait 20 s.
+5. `done remove usb`: unplug the stick, and the reader reboots to stock.
+
+On the stick:
+- `dumbfw-keymap.txt` is the key map. Keep it: the firmware reads it from the stick.
+- `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the USB-C
+  switch state: TUSB320 registers, PIO A/B levels and `/sys/kernel/debug/gpio`.
+
+### 2. Firmware (`out/flash-dumbfw`)
+
+Put `dumbfw-keymap.txt` from the key tester on the stick too. Without it, only dot 8 works.
+
+1. The cells show `boot`, then `ready unplug usb`. The boot log and `dmesg` are already
+   saved to `dumbfw-log.txt` on the stick.
+2. Unplug the stick. The cells show what the USB-C port sees, for example
+   `nothing attached` or `usb host attached`.
+3. To leave, **hold dot 8 for 5 s** (Enter on QWERTY models). The reader reboots to
+   stock. This uses leaven's own mapping of that key, so it works even without a key map.
+
+**Don't connect a PC yet** (see question 1 below). The reader has one USB-C port:
+- Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
+- The SoC's device controller uses port A, so an external switch must route the
+  connector's data lines.
+- The stock DT names two GPIO lines next to the TUSB320: `usbCtrl` (PB1) and
+  `otgCtrl` (PB2). The vendor's kernel drives them.
+- We don't know their polarity yet, and `otgCtrl` may switch the 5 V boost that
+  powered the stick.
+
+The firmware never touches them unless `dumbfw.conf` on the stick says so:
+
+```
+# Only after the key tester log or a stock capture has given the levels.
+usb_device_gpio fffff400.gpio 1 <0|1>
+usb_device_gpio fffff400.gpio 2 <0|1>
+```
+
+These are applied once the TUSB320 reports that a host is attached.
+
+## Design decisions
+
+- **FunctionFS, not the kernel's `f_hid`.**
+  - BRLTTY and NVDA send cells as SET_REPORT control requests, but BRLTTY also requires
+    an OUT endpoint 2. Linux 6.6 `f_hid` stalls SET_REPORT whenever an OUT endpoint exists.
+  - FunctionFS handles both in userspace, answers GET_REPORT for the capabilities
+    report, and needs no kernel patch.
+- **Protocol as the drivers read it:**
+  - vendor usage page 0x93
+  - feature report 1: capabilities, cell count at byte 24
+  - input report 4: zero-terminated list of pressed key codes, 46 bytes
+  - output report 5: `[5, 1, 0, count, cells…]`, sized 4 + cells, because both drivers take the cell count from it
+  - output report 6: keep-awake
+  - input report 7: powering off
+  - Endpoints IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry.
+  - The VM patches `dummy_hcd` so it can hand out those numbers. `atmel_usba` should
+    give them as well, but that is unchecked.
+- **The reader's own USB IDs (1C71) and product names, by model.**
+  - The model comes from `bread-model`'s EEPROM name. 40 → C131 BI 40X, 20 → C141 BI 20X.
+  - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
+  - `_HWQT40` has no known PID and borrows the Mantis one.
+- **Keys:** our copy of leaven's keypad driver also emits each raw controller event
+  as `MSC_SCAN`.
+  - That's 2 lines, applied by `device/build.sh`.
+  - The firmware maps scans to HumanWare codes from a text file, so the key tester's
+    output drops in without a rebuild.
+  - Leaven itself keeps mapping only dot 8 and Enter.
+- **The rest is reused from the boot-time image:**
+  - leaven's kernel, drivers and boards
+  - `quiet lpj=1757184`
+  - the UDC enabled in the DT
+  - `bootinprod` cleared at boot
+- **No power-off yet.** Holding dot 8 reboots to stock, and stock handles power and charging.
+- **Stick first, then USB.** All stick I/O (key map, config, log) is finished and the
+  stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
+  stick; the boot-time tests mounted it 1.9–4.3 s after init.
+
+Known limits:
+- The host sees the latest key state, not every event. A press and release that the
+  keypad driver delivers in the same 20 ms poll cancel out.
+- Neither image has run on a reader. Still unverified on hardware:
+  - the UDC's endpoint numbers on `atmel_usba`
+  - the HID path through the real USB-C port
+  - NVDA on Windows
+
+
+## Decisions and open items
+
+Settled for now:
+- Presenting HumanWare's vendor ID and product names is fine.
+- Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
+  so their PIDs and key maps are still guesses.
+- Hold dot 8 to reboot to stock is the MVP exit; no power-off.
+
+Still needed from a real reader:
+1. **USB-C switching:** run the key tester and send `keytest-log.txt`. On stock (leaven's
+   SSH), debugfs isn't mounted by default, so:
+   ```sh
+   mount -t debugfs none /sys/kernel/debug; cat /sys/kernel/debug/gpio
+   # if that fails, read the PIO registers (bits 1 and 2 are PB1/PB2):
+   for r in 08 18 38 3c; do devmem 0xfffff4$r; done; devmem 0xfffff23c
+   ```
+   Run it once with a PC connected and once with a stick in.
+2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
+   - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,
+     capabilities report)
+   - endpoints: `lsusb -v -d 1c71:` on Linux, or USBView (Windows SDK) on Windows
+
+## License
+
+MIT (see `LICENSE`), except `vm/fake_display.c`, a Linux kernel module, which is
+GPL-2.0-only.

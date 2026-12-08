@@ -1,0 +1,5 @@
+# Built-in key map until the key tester has run: leaven only documents dot 8 of
+# the 40-cell braille keyboard. Put the key tester's dumbfw-keymap.txt on the stick
+# to override this file.
+# scan  humanware-code  name
+48 9 dot8

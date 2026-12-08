@@ -1,0 +1,71 @@
+#!/bin/sh
+# Builds the reader images into out/flash-dumbfw and out/flash-keytest. Runs in the
+# dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and tools.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+TOP=$HERE/..
+LEAVEN=${LEAVEN:-$TOP/../leaven}
+WORK=${WORK:-/work}
+OUT=$TOP/out
+JOBS=${JOBS:-$(nproc)}
+CROSS=arm-linux-gnueabihf-
+DTBS="bread-sama5d3_br20 bread-sama5d3_qt40 bread-sama5d3_bi40"
+. "$TOP/scripts/fetch.sh"
+
+linux=$(fetch_source linux "$WORK/linux-dev")
+drivers=$linux/drivers/misc/braille-unlocker
+mkdir -p "$drivers"
+cp "$LEAVEN"/src/recovery/*.c "$LEAVEN"/src/recovery/*.h "$LEAVEN/src/recovery/Makefile" "$drivers/"
+grep -q braille-unlocker "$linux/drivers/misc/Makefile" || echo 'obj-y += braille-unlocker/' >>"$linux/drivers/misc/Makefile"
+# Keypad: also pass each raw controller event (scan code, bit 7 = pressed) as
+# MSC_SCAN. leaven maps only dot 8 and Enter; the firmware maps the rest itself.
+sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0x7f);|\1unsigned int code = bread_event_code(k->model, events[i] \& 0x7f);\n\1input_event(k->input, EV_MSC, MSC_SCAN, events[i]);|' \
+    "$drivers/braille_keypad.c"
+sed -i 's|^\(\s*\)input_set_capability(k->input, EV_KEY, KEY_UNKNOWN);|&\n\1input_set_capability(k->input, EV_MSC, MSC_SCAN);|' \
+    "$drivers/braille_keypad.c"
+[ "$(grep -c MSC_SCAN "$drivers/braille_keypad.c")" = 2 ] || { echo "keypad patch did not apply" >&2; exit 1; }
+for dts in "$LEAVEN"/src/boards/*.dts*; do
+    cp "$dts" "$linux/arch/arm/boot/dts/microchip/"
+done
+for d in $DTBS; do
+    # The USB device port (UDC). leaven leaves it disabled.
+    printf '\n&usb0 { status = "okay"; };\n' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+done
+cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
+kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
+KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
+for option in USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
+    grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
+done
+$kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+
+uboot=$(fetch_source uboot "$WORK/uboot")
+if [ ! -x "$WORK/fw_printenv" ]; then
+    make -C "$uboot" CROSS_COMPILE=$CROSS sama5d3_xplained_mmc_defconfig >/dev/null
+    make -C "$uboot" CROSS_COMPILE=$CROSS -j"$JOBS" envtools 'HOSTCFLAGS=-O2 -static' 'HOSTLDFLAGS=-static' >/dev/null
+    cp "$uboot/tools/env/fw_printenv" "$WORK/fw_printenv"
+fi
+
+CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
+${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
+${CROSS}gcc $CFLAGS -pthread "$TOP/fw/dumbfw.c" "$TOP/fw/common.c" -o "$WORK/dumbfw-arm"
+${CROSS}gcc $CFLAGS "$TOP/fw/keytest.c" "$TOP/fw/common.c" -o "$WORK/keytest-arm"
+for program in bread-model fw_printenv dumbfw-arm keytest-arm; do
+    if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
+        echo "$program is dynamically linked" >&2; exit 1
+    fi
+    ${CROSS}readelf -h "$WORK/$program" | grep -q 'Machine: *ARM$' || { echo "$program is not an ARM binary" >&2; exit 1; }
+done
+
+for image in dumbfw keytest; do
+    dir=$OUT/flash-$image
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
+    for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
+    python3 -I "$HERE/pack.py" "$LEAVEN" "$WORK" "$WORK/$image-arm" "$HERE/keymap.txt" "$dir/rootfs.cpio.uboot"
+    # leaven's activation marker: the stock firmware reboots into a stick that has it.
+    : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
+    (cd "$dir" && sha256sum zImage rootfs.cpio.uboot ./*.dtb >SHA256SUMS)
+done
+ls -l "$OUT"/flash-*

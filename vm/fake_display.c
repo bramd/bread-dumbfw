@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Test double for leaven's braille display driver, for the QEMU harness. Same
+ * userspace interface: /dev/brailledisplay takes one dot byte per cell, and the
+ * parent device has nb_cells and cells_model. Reading the device returns the last
+ * cells written, so a test can check what the firmware sent. */
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/uaccess.h>
+
+static unsigned int cells = 40;
+module_param(cells, uint, 0444);
+
+static DEFINE_MUTEX(lock);
+static unsigned char shown[80];
+static char model[16] = "unconfigured";
+static struct platform_device *pdev;
+
+static ssize_t fake_write(struct file *file, const char __user *buf, size_t count,
+                          loff_t *offset)
+{
+    if (!count)
+        return 0;
+    if (count > cells)
+        return -EMSGSIZE;
+    mutex_lock(&lock);
+    if (copy_from_user(shown, buf, count)) {
+        mutex_unlock(&lock);
+        return -EFAULT;
+    }
+    memset(shown + count, 0, cells - count);
+    mutex_unlock(&lock);
+    print_hex_dump(KERN_DEBUG, "fake-display: ", DUMP_PREFIX_NONE, 64, 1, shown, cells, false);
+    return count;
+}
+
+static ssize_t fake_read(struct file *file, char __user *buf, size_t count, loff_t *offset)
+{
+    ssize_t ret;
+    mutex_lock(&lock);
+    ret = simple_read_from_buffer(buf, count, offset, shown, cells);
+    mutex_unlock(&lock);
+    return ret;
+}
+
+static const struct file_operations fake_fops = {
+    .owner = THIS_MODULE, .write = fake_write, .read = fake_read, .llseek = default_llseek,
+};
+
+static struct miscdevice fake_misc = {
+    .minor = MISC_DYNAMIC_MINOR, .name = "brailledisplay", .fops = &fake_fops, .mode = 0600,
+};
+
+static ssize_t nb_cells_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return sysfs_emit(buf, "%u\n", cells);
+}
+static DEVICE_ATTR_RO(nb_cells);
+
+static ssize_t cells_model_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+    return sysfs_emit(buf, "%s\n", model);
+}
+
+static ssize_t cells_model_store(struct device *dev, struct device_attribute *attr,
+                                 const char *buf, size_t count)
+{
+    if (!sysfs_streq(buf, "KGS_HV513") && !sysfs_streq(buf, "KGS_HV509"))
+        return -EINVAL;
+    strscpy(model, buf, min(count + 1, sizeof(model)));
+    strim(model);
+    return count;
+}
+static DEVICE_ATTR_RW(cells_model);
+
+static struct attribute *fake_attrs[] = {
+    &dev_attr_nb_cells.attr, &dev_attr_cells_model.attr, NULL,
+};
+ATTRIBUTE_GROUPS(fake);
+
+static int __init fake_init(void)
+{
+    int ret;
+    if (cells != 20 && cells != 40)
+        return -EINVAL;
+    pdev = platform_device_register_simple("fake-braille-display", -1, NULL, 0);
+    if (IS_ERR(pdev))
+        return PTR_ERR(pdev);
+    ret = sysfs_create_groups(&pdev->dev.kobj, fake_groups);
+    if (ret)
+        goto unregister;
+    fake_misc.parent = &pdev->dev;
+    ret = misc_register(&fake_misc);
+    if (ret)
+        goto unregister;
+    return 0;
+unregister:
+    platform_device_unregister(pdev);
+    return ret;
+}
+module_init(fake_init);
+MODULE_LICENSE("GPL");
