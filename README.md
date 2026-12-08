@@ -18,7 +18,7 @@ What is here:
 ## Build and test
 
 Needs Docker and a [leaven](https://github.com/LibreBraille/leaven) checkout next to this folder (`../leaven`)
-at commit `50b08ac`: later leaven replaced the Python image builder `device/pack.py` uses.
+at commit `88e2275` (what CI pins): its ramdisk tool packs the reader RAM disks.
 
 ```sh
 sh scripts/docker.sh all      # VM tests, then both reader images

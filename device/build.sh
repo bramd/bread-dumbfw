@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the reader images into out/flash-dumbfw and out/flash-keytest. Runs in the
-# dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and tools.
+# dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$HERE/..
@@ -34,7 +34,7 @@ done
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
-for option in USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
+for option in RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
@@ -56,13 +56,19 @@ for program in bread-model fw_printenv dumbfw-arm keytest-arm; do
     ${CROSS}readelf -h "$WORK/$program" | grep -q 'Machine: *ARM$' || { echo "$program is not an ARM binary" >&2; exit 1; }
 done
 
+# leaven's ramdisk tool: gzip cpio in a U-Boot header, byte-reproducible.
+CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
+    cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
+ramdisk=$WORK/leaven-tools/release/ramdisk
+
 for image in dumbfw keytest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
     mkdir -p "$dir"
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
-    python3 -I "$HERE/pack.py" "$LEAVEN" "$WORK" "$WORK/$image-arm" "$HERE/keymap.txt" "$dir/rootfs.cpio.uboot"
+    sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
+    "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
     # leaven's activation marker: the stock firmware reboots into a stick that has it.
     : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
     (cd "$dir" && sha256sum zImage rootfs.cpio.uboot ./*.dtb >SHA256SUMS)
