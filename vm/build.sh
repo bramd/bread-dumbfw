@@ -23,7 +23,7 @@ sed -i '/EP_INFO("ep1in-bulk",/{n;s/USB_EP_CAPS_TYPE_BULK,/TYPE_BULK_OR_INT,/}; 
 grep -A1 'EP_INFO("ep1in-bulk"' "$linux/drivers/usb/gadget/udc/dummy_hcd.c" | grep -q TYPE_BULK_OR_INT
 kmake="make -C $linux O=$WORK/vm-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$HERE/vm.config $kmake allnoconfig >/dev/null
-for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX; do
+for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO; do
     grep -q "^CONFIG_$option=y" "$WORK/vm-kernel/.config" || { echo "VM kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage >/dev/null

@@ -12,7 +12,7 @@
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, MSC_SCAN};
-use dumbfw::{cells, msleep, now, say, show, STICK};
+use dumbfw::{cells, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -354,9 +354,13 @@ fn main() {
     std::thread::spawn(out_thread);
     std::thread::spawn(in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
+    let beeper = sound::route(model.eeprom).map(sound::start);
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
     let (mut keypad, mut buttons): (Option<File>, Option<File>) = (None, None);
+    // BRLTTY resets the device right after finding it, so beep only once the USB
+    // state has held for a second.
+    let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
     let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
@@ -377,11 +381,13 @@ fn main() {
                         // FUNCTIONFS_ENABLE
                         status("usb connected");
                         mark_keys_dirty(); // host sees the current state, even if empty
+                        (usb_up, usb_changed) = (true, now());
                     }
                     3 => {
                         // FUNCTIONFS_DISABLE
                         fw().state.lock().unwrap().host_owns_cells = false;
                         status("usb disconnected");
+                        (usb_up, usb_changed) = (false, now());
                     }
                     _ => {}
                 }
@@ -412,6 +418,12 @@ fn main() {
                 if ev.kind == EV_KEY && ev.value == 1 {
                     status(&sys::key_name(ev.code));
                 }
+            }
+        }
+        if usb_up != beeped_up && now() - usb_changed >= 1.0 {
+            beeped_up = usb_up;
+            if let Some(b) = &beeper {
+                let _ = b.send(if usb_up { sound::Cue::Connected } else { sound::Cue::Disconnected });
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.

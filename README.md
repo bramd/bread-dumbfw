@@ -51,6 +51,8 @@ Nothing in it needs privileges or KVM.
   - It takes its key map from a virtual stick, not the built-in BI 40X map.
   - It saves its log to the stick before binding USB.
   - It passes the BRLTTY test, then reboots when Home is held for 2 s.
+- **`vm/run.sh`** also checks that a power button press reaches the firmware but not
+  BRLTTY, and that the connect beep plays on the VM's virtio sound card.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
@@ -88,7 +90,11 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    saved to `dumbfw-log.txt` on the stick.
 2. Unplug the stick. The cells show what the USB-C port sees, for example
    `nothing attached` or `usb host attached`.
-3. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
+3. Connect the PC. Once the link has held for a second, the reader beeps rising for
+   connected and falling for disconnected.
+4. Power, volume and OK buttons show their name on the cells (when the PC isn't
+   showing braille) and do nothing else yet.
+5. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
    without a key map, through leaven's own mapping of that key.
 
@@ -135,6 +141,15 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 - **Second space bar and Home:** HumanWare's protocol has neither. Both space bars send
   Space (held while either is down). Home stays on the reader as the exit key: code 255
   in the key map, never sent to the host.
+- **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
+  leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
+  model with the stock DT's pins and pin settings. Volume is meant for switching hosts
+  once Bluetooth exists.
+- **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
+  speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
+  (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's
+  kernel ioctls, with no alsa-lib or `aplay` on the image; `src/sound.rs` checks its
+  armhf struct layouts in tests, and the VM plays through a virtio sound card.
 - **No power-off yet.** Holding Home reboots to stock, and stock handles power and charging.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
@@ -143,8 +158,10 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 Known limits:
 - The host sees the latest key state, not every event. A press and release that the
   keypad driver delivers in the same 20 ms poll cancel out.
-- Unverified: the Rust port on the reader (same protocol bytes as the C version that
-  worked), BRLTTY on a real Linux host, and the Mantis Q40 and Brailliant 20.
+- Unverified on a reader: the Rust port (same protocol bytes as the C version that
+  worked), the buttons, the beeps (leaven also lists its speaker output as untested;
+  the DA7213 control names are inferred from leaven's `amixer sset` names), BRLTTY on a
+  real Linux host, and the Mantis Q40 and Brailliant 20.
 - The reader's USB-C switch lines are left alone (a PC works without them); the C
   version's opt-in `usb_device_gpio` setting in `dumbfw.conf` was dropped.
 

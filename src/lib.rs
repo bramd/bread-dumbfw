@@ -2,6 +2,7 @@
 //! Helpers shared by the dumb firmware and the key tester.
 
 pub mod hid;
+pub mod sound;
 pub mod sys;
 
 use std::fs::{File, OpenOptions};
