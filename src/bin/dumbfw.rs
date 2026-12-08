@@ -356,15 +356,17 @@ fn main() {
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
-    let mut keypad: Option<File> = None;
+    let (mut keypad, mut buttons): (Option<File>, Option<File>) = (None, None);
     let mut last_attach = -2;
     let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
+    let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     loop {
         let mut p = [
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: keypad.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: fd(&keypad), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
         ];
-        unsafe { libc::poll(p.as_mut_ptr(), 2, 250) };
+        unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, 250) };
         if p[0].revents & libc::POLLIN != 0 {
             let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
             let n = raw_read(&ep0, &mut buf).unwrap_or(0);
@@ -400,6 +402,18 @@ fn main() {
                 }
             }
         }
+        if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            buttons = None;
+        }
+        if p[2].revents & libc::POLLIN != 0 {
+            // shortcut: shown and logged only; volume is meant for switching hosts once
+            // Bluetooth exists, power-off needs research into how stock handles power.
+            for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
+                if ev.kind == EV_KEY && ev.value == 1 {
+                    status(&sys::key_name(ev.code));
+                }
+            }
+        }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
         // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
         if is_reader && ((keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0)) {
@@ -416,6 +430,12 @@ fn main() {
             keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
             if keypad.is_some() {
                 say("keypad opened");
+            }
+        }
+        if buttons.is_none() {
+            buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
+            if buttons.is_some() {
+                say("buttons opened");
             }
         }
         if is_reader {

@@ -7,3 +7,4 @@ timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographi
     -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-rootfs.cpio" \
     -append "console=ttyAMA0 rdinit=/init" </dev/null | tee "$log" || true
 grep -q 'DUMBFW-TEST RESULT: PASS' "$log"
+grep -q 'dumbfw: status: power' "$log" || { echo "FAIL: power button not seen by the firmware"; exit 1; }

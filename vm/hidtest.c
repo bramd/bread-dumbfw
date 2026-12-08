@@ -52,6 +52,22 @@ static int make_keypad(void)
     return fd;
 }
 
+/* The reader's gpio-keys node (device/dts/buttons-*.dtsi), found by its label. */
+static int make_buttons(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    ioctl(fd, UI_SET_EVBIT, EV_KEY);
+    ioctl(fd, UI_SET_KEYBIT, KEY_POWER);
+    struct uinput_setup setup = {.id = {.bustype = BUS_HOST}, .name = "dumbfw-buttons"};
+    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static void emit(int type, int code, int value)
 {
     struct input_event ev = {.type = type, .code = code, .value = value};
@@ -113,6 +129,8 @@ int main(int argc, char **argv)
 {
     uinput = make_keypad();
     check(uinput >= 0, "uinput keypad created", strerror(errno));
+    int buttons = make_buttons();
+    check(buttons >= 0, "uinput buttons created", strerror(errno));
 
     int fd = -1;
     for (int i = 0; i < 120 && fd < 0; i++) {
@@ -200,6 +218,14 @@ int main(int argc, char **argv)
     scan(5, 1); /* not in the keymap: firmware drops it */
     scan(5, 0);
     check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);
+
+    /* Power stays on the reader: run.sh checks the firmware's log for it. */
+    struct input_event power[] = {
+        {.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, power, sizeof power) != sizeof power)
+        perror("buttons write");
+    check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
 
     brlapi_leaveTtyMode();
     brlapi_closeConnection();

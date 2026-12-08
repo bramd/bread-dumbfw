@@ -6,7 +6,7 @@
 //!
 //! Writes to the stick: dumbfw-keymap.txt (the firmware's format), keytest-log.txt.
 
-use dumbfw::sys::{self, EV_MSC, EV_SYN, MSC_SCAN, SYN_DROPPED};
+use dumbfw::sys::{self, EV_KEY, EV_MSC, EV_SYN, MSC_SCAN, SYN_DROPPED};
 use dumbfw::{cells, msleep, now, say, show, STICK};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -32,6 +32,8 @@ const PROMPTS: &[(&str, u8)] = &[
 struct Tester {
     keypad: File,
     pending: VecDeque<sys::InputEvent>,
+    buttons: Option<File>,
+    show_buttons: bool,
     code_of_scan: [u8; 128], // 0: not assigned
     name_of_scan: Vec<String>,
     skipped_with_dot8: u32,
@@ -72,9 +74,18 @@ impl Tester {
                 return None;
             }
             let Some(ev) = self.pending.pop_front() else {
-                let mut p = libc::pollfd { fd: self.keypad.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                if unsafe { libc::poll(&mut p, 1, left) } > 0 {
+                let mut p = [
+                    libc::pollfd { fd: self.keypad.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                    libc::pollfd { fd: self.buttons.as_ref().map_or(-1, |b| b.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+                ];
+                if unsafe { libc::poll(p.as_mut_ptr(), 2, left) } <= 0 {
+                    continue;
+                }
+                if p[0].revents & libc::POLLIN != 0 {
                     self.pending.extend(dumbfw::read_events(&mut self.keypad).unwrap_or_default());
+                }
+                if p[1].revents & libc::POLLIN != 0 {
+                    self.log_buttons();
                 }
                 continue;
             };
@@ -91,6 +102,18 @@ impl Tester {
             let _ = writeln!(self.log, "raw {:.3} scan {scan} {}", now(), if down { "down" } else { "up" });
             if down {
                 return Some(scan);
+            }
+        }
+    }
+
+    /// Power, volume and OK come through gpio-keys, not the keypad controller.
+    fn log_buttons(&mut self) {
+        let Some(b) = self.buttons.as_mut() else { return };
+        for ev in dumbfw::read_events(b).unwrap_or_default().into_iter().filter(|e| e.kind == EV_KEY) {
+            let name = sys::key_name(ev.code);
+            let _ = writeln!(self.log, "raw {:.3} button {name} {}", now(), if ev.value != 0 { "down" } else { "up" });
+            if self.show_buttons && ev.value == 1 {
+                show(&format!("button {name}"));
             }
         }
     }
@@ -151,6 +174,7 @@ impl Tester {
     /// Anything not covered by a prompt (power, volume, other keys).
     fn free_run(&mut self) {
         show("other keys then wait");
+        self.show_buttons = true;
         let mut n = 0;
         while let Some(scan) = self.next_press(PROMPT_MS) {
             if self.code_of_scan[scan] != 0 || !self.name_of_scan[scan].is_empty() {
@@ -273,6 +297,8 @@ fn main() {
             let mut t = Tester {
                 keypad,
                 pending: VecDeque::new(),
+                buttons: dumbfw::open_input(dumbfw::BUTTONS_NAME),
+                show_buttons: false,
                 code_of_scan: [0; 128],
                 name_of_scan: vec![String::new(); 128],
                 skipped_with_dot8: 0,

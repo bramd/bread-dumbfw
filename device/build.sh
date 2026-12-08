@@ -30,11 +30,15 @@ done
 for d in $DTBS; do
     # The USB device port (UDC). leaven leaves it disabled.
     printf '\n&usb0 { status = "okay"; };\n' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    # The power, volume and OK buttons, as in the stock DT. leaven leaves them out.
+    board=${d#bread-sama5d3_}
+    cp "$HERE/dts/buttons-$board.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    printf '#include "buttons-%s.dtsi"\n' "$board" >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
-for option in RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
+for option in KEYBOARD_GPIO RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
