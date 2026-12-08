@@ -90,7 +90,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
    without a key map, through leaven's own mapping of that key.
 
-**Don't connect a PC yet** (see question 1 below). The reader has one USB-C port:
+**Connecting a PC is untested** (see open item 1 below). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
 - The SoC's device controller uses port A, so an external switch must route the
   connector's data lines.
@@ -167,17 +167,18 @@ Settled for now:
 - Hold Home to reboot to stock is the MVP exit; no power-off.
 
 Still needed from a real reader:
-1. **USB-C switching:** the BI 40X key tester log (stick in, under our kernel) shows
-   PB1 and PB2 as undriven inputs, PB1 high (pull-up), PB2 low (held low from outside),
-   and the TUSB320 attach state as 2 (sink), which is odd with a stick in. Still needed:
-   the same lines under stock. On stock (leaven's
-   SSH), debugfs isn't mounted by default, so:
-   ```sh
-   mount -t debugfs none /sys/kernel/debug; cat /sys/kernel/debug/gpio
-   # if that fails, read the PIO registers (bits 1 and 2 are PB1/PB2):
-   for r in 08 18 38 3c; do devmem 0xfffff4$r; done; devmem 0xfffff23c
-   ```
-   Run it once with a PC connected and once with a stick in.
+1. **USB-C switching** (BI 40X, stock `/sys/kernel/debug/gpio`):
+
+   | Line | Stock, PC | Stock, stick | Our kernel (input, read back) |
+   |---|---|---|---|
+   | PB1 `otgCtrl` | out 1 | out 1 | 1 (pull-up) |
+   | PB2 `otgCtrl` | out 0 | out 0 | 0 |
+   | PA2 (sysfs) | out 1 | out 0 | 1 (pull-up) |
+   | PC7, PC9 (5 V) | out 1 | out 1 | out 1 |
+
+   Only PA2 follows the mode. Our levels already match stock's PC state, so a PC should
+   be safe to try. If it doesn't enumerate, drive these lines as outputs like stock.
+   Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
    - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,
      capabilities report)
