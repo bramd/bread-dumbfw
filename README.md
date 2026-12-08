@@ -94,10 +94,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
 - The SoC's device controller uses port A, so an external switch must route the
   connector's data lines.
-- The stock DT names two GPIO lines next to the TUSB320: `usbCtrl` (PB1) and
-  `otgCtrl` (PB2). The vendor's kernel drives them.
-- We don't know their polarity yet, and `otgCtrl` may switch the 5 V boost that
-  powered the stick.
+- Stock drives PB1 = 1 and PB2 = 0 in both modes; only PA2 follows the mode (1 with a
+  PC). Our kernel leaves these lines as inputs that already read those levels.
 
 The firmware never touches them unless `dumbfw.conf` on the stick says so:
 
