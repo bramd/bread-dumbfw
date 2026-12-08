@@ -9,9 +9,10 @@ What is here:
 
 | Part | What it is | Tested |
 |---|---|---|
-| `fw/dumbfw.c` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `fw/keytest.c` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
-| `vm/` | QEMU test harness | Runs in Docker, CI-ready |
+| `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
+| `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
+| `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
+| `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
 | `device/` | Builds both reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
 
 ## Build and test
@@ -29,7 +30,8 @@ The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds
 kernels: about 10 minutes. Later runs reuse the `dumbfw-work` Docker volume.
 Outputs: `out/flash-keytest/` and `out/flash-dumbfw/`.
 
-`.github/workflows/test.yml` is a CI draft for when this has its own repository.
+The firmware is Rust (Debian's rustc, static armhf, no NEON: the reader's Cortex-A5 lacks it). The
+last C version is tagged `c-final`. `.github/workflows/test.yml` runs everything in CI.
 Nothing in it needs privileges or KVM.
 
 ### What the VM tests prove
@@ -97,15 +99,6 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 - Stock drives PB1 = 1 and PB2 = 0 in both modes; only PA2 follows the mode (1 with a
   PC). Our kernel leaves these lines as inputs that already read those levels.
 
-The firmware never touches them unless `dumbfw.conf` on the stick says so:
-
-```
-# Only after the key tester log or a stock capture has given the levels.
-usb_device_gpio fffff400.gpio 1 <0|1>
-usb_device_gpio fffff400.gpio 2 <0|1>
-```
-
-These are applied once the TUSB320 reports that a host is attached.
 
 ## Design decisions
 
@@ -122,8 +115,8 @@ These are applied once the TUSB320 reports that a host is attached.
   - output report 6: keep-awake
   - input report 7: powering off
   - Endpoints IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry.
-  - The VM patches `dummy_hcd` so it can hand out those numbers. `atmel_usba` should
-    give them as well, but that is unchecked.
+  - The VM patches `dummy_hcd` so it can hand out those numbers. The reader's
+    `atmel_usba` gives them too: NVDA works on a BI 40X.
 - **The reader's own USB IDs (1C71) and product names, by model.**
   - The model comes from `bread-model`'s EEPROM name. 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
@@ -143,17 +136,17 @@ These are applied once the TUSB320 reports that a host is attached.
   Space (held while either is down). Home stays on the reader as the exit key: code 255
   in the key map, never sent to the host.
 - **No power-off yet.** Holding Home reboots to stock, and stock handles power and charging.
-- **Stick first, then USB.** All stick I/O (key map, config, log) is finished and the
+- **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
 
 Known limits:
 - The host sees the latest key state, not every event. A press and release that the
   keypad driver delivers in the same 20 ms poll cancel out.
-- Neither image has run on a reader. Still unverified on hardware:
-  - the UDC's endpoint numbers on `atmel_usba`
-  - the HID path through the real USB-C port
-  - NVDA on Windows
+- Unverified: the Rust port on the reader (same protocol bytes as the C version that
+  worked), BRLTTY on a real Linux host, and the Mantis Q40 and Brailliant 20.
+- The reader's USB-C switch lines are left alone (a PC works without them); the C
+  version's opt-in `usb_device_gpio` setting in `dumbfw.conf` was dropped.
 
 
 ## Decisions and open items

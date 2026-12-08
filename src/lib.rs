@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: MIT
+//! Helpers shared by the dumb firmware and the key tester.
+
+pub mod hid;
+pub mod sys;
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub const STICK: &str = "/mnt";
+pub const MARKER: &str = "boottoprod.cca106dead404bcdbfa2092c5c89ffda";
+pub const DISPLAY_DEV: &str = "/sys/class/misc/brailledisplay/device/";
+pub const KEYPAD_NAME: &str = "stm32hw-keypad";
+/// Our gpio-keys node's label (device/build.sh): power, volume and OK buttons.
+pub const BUTTONS_NAME: &str = "dumbfw-buttons";
+
+static CELLS: AtomicUsize = AtomicUsize::new(20);
+static LOG_STDERR: AtomicBool = AtomicBool::new(false);
+static LOG: Mutex<(&str, String)> = Mutex::new(("dumbfw", String::new()));
+const LOG_MAX: usize = 32768;
+
+pub fn cells() -> usize {
+    CELLS.load(Ordering::Relaxed)
+}
+
+pub fn now() -> f64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+}
+
+pub fn msleep(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+pub fn log_to(tag: &'static str, also_stderr: bool) {
+    LOG.lock().unwrap().0 = tag;
+    LOG_STDERR.store(also_stderr, Ordering::Relaxed);
+}
+
+/// Goes to a buffer saved on the stick, and to the kernel log for a serial console.
+pub fn say(line: &str) {
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = format!("[{:8.3}] {line}\n", now());
+    if log.1.len() + entry.len() < LOG_MAX {
+        log.1.push_str(&entry);
+    }
+    if let Ok(mut k) = OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = k.write_all(format!("{}: {line}\n", log.0).as_bytes());
+    }
+    if LOG_STDERR.load(Ordering::Relaxed) {
+        eprintln!("{}: {line}", log.0);
+    }
+}
+
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => { $crate::say(&format!($($arg)*)) };
+}
+
+pub fn log_text() -> String {
+    LOG.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+}
+
+/// Writes to an existing file (sysfs, configfs), as one write.
+pub fn write_file(path: &str, text: &str) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.write_all(text.as_bytes())
+}
+
+/// The first line of a file.
+pub fn read_file(path: &str) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.lines().next().unwrap_or("").to_string())
+}
+
+/// North American Computer Braille, lower case only. Bit 0 is dot 1.
+pub fn nabcc(c: char) -> u8 {
+    const LETTERS: [u8; 26] = [
+        0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d, 0x1d, 0x15,
+        0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35,
+    ];
+    const DIGITS: [u8; 10] = [0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14];
+    match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => LETTERS[c as usize - 'a' as usize],
+        c @ '0'..='9' => DIGITS[c as usize - '0' as usize],
+        ' ' => 0,
+        '.' => 0x28,
+        '-' => 0x24,
+        _ => 0x3f,
+    }
+}
+
+/// Pads with blanks so shorter text fully replaces what was shown before.
+pub fn show(text: &str) -> bool {
+    let n = cells().min(40);
+    let mut dots = [0u8; 40];
+    for (d, c) in dots.iter_mut().zip(text.chars()).take(n) {
+        *d = nabcc(c);
+    }
+    OpenOptions::new()
+        .write(true)
+        .open("/dev/brailledisplay")
+        .and_then(|mut f| f.write_all(&dots[..n]))
+        .is_ok()
+}
+
+/// Runs a helper and captures its stdout; `None` unless it exits with status 0.
+pub fn run(argv: &[&str]) -> Option<String> {
+    let out = Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
+}
+
+/// Same contract as leaven's clear-bootinprod: only 0 or 1 is expected, and the
+/// value is read back after writing.
+pub fn set_bootinprod(value: &str) -> Result<(), ()> {
+    let get = ["/usr/sbin/fw_printenv", "-n", "bootinprod"];
+    let Some(cur) = run(&get) else {
+        say("fw_printenv bootinprod failed");
+        return Err(());
+    };
+    if cur != "0" && cur != "1" {
+        say!("unexpected bootinprod={cur}; left unchanged");
+        return Err(());
+    }
+    if cur == value {
+        return Ok(());
+    }
+    if run(&["/usr/sbin/fw_setenv", "bootinprod", value]).is_none() {
+        say!("fw_setenv bootinprod {value} failed");
+        return Err(());
+    }
+    sys::sync();
+    if run(&get).as_deref() != Some(value) {
+        say!("bootinprod did not change to {value}");
+        return Err(());
+    }
+    Ok(())
+}
+
+/// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
+/// power-on boots stock. Failures are logged; the caller carries on.
+pub fn reader_init() {
+    let nosuid_nodev = libc::MS_NOSUID | libc::MS_NODEV;
+    let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", 0, "");
+    let _ = sys::mount("proc", "/proc", "proc", 0, "");
+    let _ = sys::mount("sysfs", "/sys", "sysfs", 0, "");
+    let _ = sys::mount("tmpfs", "/run", "tmpfs", nosuid_nodev, "size=1m");
+    let _ = sys::mount("tmpfs", "/tmp", "tmpfs", nosuid_nodev, "size=4m");
+    let _ = sys::mount("configfs", "/sys/kernel/config", "configfs", 0, "");
+    let _ = sys::mount("debugfs", "/sys/kernel/debug", "debugfs", 0, "");
+    say("init started");
+
+    let cell_type = run(&["/usr/sbin/bread-model", "--cell-type"]);
+    match &cell_type {
+        None => say("bread-model --cell-type failed; display stays off"),
+        Some(t) => {
+            if write_file(&format!("{DISPLAY_DEV}cells_model"), t).is_err() {
+                say!("could not set cells_model={t}");
+            }
+        }
+    }
+    read_cells();
+    show("boot");
+    say!(
+        "cells on (type {}, {} cells)",
+        cell_type.as_deref().unwrap_or(""),
+        cells()
+    );
+
+    for _ in 0..1000 {
+        if Path::new("/dev/mmcblk0").exists() {
+            break;
+        }
+        msleep(10);
+    }
+    if set_bootinprod("0").is_err() {
+        show("err env");
+        say("bootinprod NOT cleared: the next power-on may boot the stick again");
+        msleep(3000);
+    }
+    if read_file("/sys/bus/platform/devices/reboot-marker/ready").as_deref() != Some("1") {
+        say("reboot marker not ready: a restart may power the reader off instead");
+    }
+}
+
+/// Takes the cell count from the display driver: 40, or 20 for anything else.
+pub fn read_cells() {
+    if let Some(n) = read_file(&format!("{DISPLAY_DEV}nb_cells")) {
+        CELLS.store(if n.trim() == "40" { 40 } else { 20 }, Ordering::Relaxed);
+    }
+}
+
+/// Mounts the first vfat USB disk carrying the leaven activation marker.
+pub fn mount_stick() -> bool {
+    let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
+    for d in 'a'..='h' {
+        for part in 0..=4 {
+            let node = if part == 0 { format!("/dev/sd{d}") } else { format!("/dev/sd{d}{part}") };
+            if !Path::new(&node).exists() || sys::mount(&node, STICK, "vfat", flags, "").is_err() {
+                continue;
+            }
+            if Path::new(&format!("{STICK}/{MARKER}")).exists() {
+                return true;
+            }
+            sys::umount(STICK);
+        }
+    }
+    false
+}
+
+pub fn any_usb_disk() -> bool {
+    ('a'..='h').any(|d| Path::new(&format!("/dev/sd{d}")).exists())
+}
+
+/// Opens an input device by name, non-blocking.
+pub fn open_input(name: &str) -> Option<File> {
+    let devices = std::fs::read_to_string("/proc/bus/input/devices").ok()?;
+    let wanted = format!("N: Name=\"{name}\"");
+    let block = devices.split("\n\n").find(|b| b.lines().any(|l| l == wanted))?;
+    let handlers = block.lines().find(|l| l.starts_with("H: Handlers="))?;
+    let event = handlers.split_whitespace().find_map(|h| h.strip_prefix("event"))?;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/dev/input/event{event}"))
+        .ok()
+}
+
+/// Reads whatever input events are queued (non-blocking device).
+pub fn read_events(f: &mut File) -> io::Result<Vec<sys::InputEvent>> {
+    let mut buf = [0u8; 16 * sys::INPUT_EVENT_SIZE];
+    let n = f.read(&mut buf)?;
+    Ok(buf[..n].chunks_exact(sys::INPUT_EVENT_SIZE).map(sys::InputEvent::from_bytes).collect())
+}
+
+pub fn append_file(path: &str, data: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().append(true).create(true).mode(0o644).open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+pub fn dump_kernel_log(path: &str) {
+    if let Some(log) = sys::kernel_log() {
+        let _ = append_file(path, b"--- dmesg\n");
+        let _ = append_file(path, &log);
+    }
+}
+
+pub fn stop_here() -> ! {
+    loop {
+        unsafe { libc::pause() };
+    }
+}
+
+/// A panic in PID 1 would hang the reader, so log it, show it and reboot to stock.
+/// `cleanup` runs first, for hardware that must not stay on.
+pub fn install_panic_hook(cleanup: fn()) {
+    std::panic::set_hook(Box::new(move |info| {
+        cleanup();
+        say!("panic: {info}");
+        show("err crash");
+        if std::process::id() == 1 {
+            sys::sync();
+            msleep(3000);
+            sys::reboot();
+        }
+    }));
+}

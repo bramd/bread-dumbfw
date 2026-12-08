@@ -48,8 +48,7 @@ fi
 
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
 ${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
-${CROSS}gcc $CFLAGS -pthread "$TOP/fw/dumbfw.c" "$TOP/fw/common.c" -o "$WORK/dumbfw-arm"
-${CROSS}gcc $CFLAGS "$TOP/fw/keytest.c" "$TOP/fw/common.c" -o "$WORK/keytest-arm"
+sh "$TOP/scripts/build-fw.sh"
 for program in bread-model fw_printenv dumbfw-arm keytest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1

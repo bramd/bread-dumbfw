@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: MIT
+//! Dumb firmware: makes the reader a USB HID braille display speaking HumanWare's
+//! HID protocol, as BRLTTY's "hw" driver and NVDA's brailliantB driver expect it.
+//!
+//! The HID function is implemented in userspace on FunctionFS, not with the kernel's
+//! f_hid: both drivers send cells with a SET_REPORT control request and require an
+//! OUT endpoint too, and f_hid (6.6) stalls SET_REPORT when an OUT endpoint exists.
+//! FunctionFS also lets us answer GET_REPORT for the capabilities report.
+//!
+//! As PID 1 on the reader it also does the init duties (see reader_init). Run as a
+//! normal program (the QEMU test), it only bridges the gadget.
+
+use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
+use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, MSC_SCAN};
+use dumbfw::{cells, msleep, now, say, show, STICK};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::sync::{Condvar, Mutex, OnceLock};
+
+const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
+const FFS: &str = "/dev/ffs-hid";
+const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
+/// Not a HumanWare key: Home is our exit and never reaches the host.
+const HOME_CODE: u8 = 255;
+
+struct Model {
+    eeprom: &'static str, // bread-model output
+    pid: u16,
+    product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
+}
+
+const MODELS: &[Model] = &[
+    Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X" },
+    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X" },
+    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40" },
+    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40" }, // guess: no known PID of its own
+    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20" },
+    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne" },
+    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware" },
+];
+
+struct Shared {
+    pressed: [u8; 256], // scans held, by HumanWare code (two space bars share 10)
+    keys_dirty: bool,
+    host_owns_cells: bool,
+    cellbuf: [u8; 40],
+}
+
+struct Fw {
+    state: Mutex<Shared>,
+    keys_changed: Condvar,
+    display: Option<File>,
+    report_desc: Vec<u8>,
+}
+
+static FW: OnceLock<Fw> = OnceLock::new();
+
+fn fw() -> &'static Fw {
+    FW.get().expect("firmware state")
+}
+
+fn status(text: &str) {
+    let st = fw().state.lock().unwrap();
+    if !st.host_owns_cells {
+        show(text);
+    }
+    drop(st);
+    say!("status: {text}");
+}
+
+fn handle_output(r: &[u8]) {
+    let n = cells();
+    match r {
+        [REP_CELLS, _, offset, count, data @ ..] => {
+            let offset = *offset as usize;
+            if offset >= n {
+                return;
+            }
+            let count = (*count as usize).min(n - offset).min(data.len());
+            let mut st = fw().state.lock().unwrap();
+            st.cellbuf[offset..offset + count].copy_from_slice(&data[..count]);
+            st.host_owns_cells = true;
+            if let Some(mut d) = fw().display.as_ref() {
+                if let Err(e) = d.write_all(&st.cellbuf[..n]) {
+                    say!("display write failed: {e}");
+                }
+            }
+        }
+        [REP_KEEP_AWAKE, ..] | [] => {}
+        [id, ..] => say!("ignored output report {id} ({} bytes)", r.len()),
+    }
+}
+
+fn put(dir: &str, name: &str, value: &str) -> Option<()> {
+    let path = format!("{dir}/{name}");
+    dumbfw::write_file(&path, value).map_err(|e| say!("cannot write {path}: {e}")).ok()
+}
+
+fn setup_gadget(m: &Model) -> Option<File> {
+    for dir in ["", "/strings/0x409", "/configs/c.1", "/configs/c.1/strings/0x409", "/functions/ffs.hid"] {
+        let _ = fs::create_dir(format!("{GADGET}{dir}"));
+    }
+    let strings = format!("{GADGET}/strings/0x409");
+    put(GADGET, "idVendor", "0x1c71")?;
+    put(GADGET, "idProduct", &format!("0x{:04x}", m.pid))?;
+    put(GADGET, "bcdDevice", "0x0100")?;
+    put(GADGET, "bcdUSB", "0x0200")?;
+    put(&strings, "manufacturer", "Humanware")?;
+    put(&strings, "product", m.product)?;
+    put(&strings, "serialnumber", hid::SERIAL)?;
+    put(&format!("{GADGET}/configs/c.1"), "MaxPower", "500")?;
+    put(&format!("{GADGET}/configs/c.1/strings/0x409"), "configuration", "HID")?;
+    let link = format!("{GADGET}/configs/c.1/ffs.hid");
+    if let Err(e) = std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.hid"), &link) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            say!("cannot link function: {e}");
+            return None;
+        }
+    }
+    let _ = fs::create_dir(FFS);
+    if let Err(e) = sys::mount("hid", FFS, "functionfs", 0, "") {
+        if e.raw_os_error() != Some(libc::EBUSY) {
+            say!("cannot mount functionfs: {e}");
+            return None;
+        }
+    }
+    let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).ok()?;
+    let descs = hid::ffs_descriptors(fw().report_desc.len());
+    let strs = hid::ffs_strings();
+    if raw_write(&ep0, &descs).ok() != Some(descs.len()) || raw_write(&ep0, &strs).ok() != Some(strs.len()) {
+        say!("FunctionFS descriptors rejected: {}", std::io::Error::last_os_error());
+        return None;
+    }
+    let udc = fs::read_dir("/sys/class/udc")
+        .ok()
+        .and_then(|mut d| d.find_map(|e| e.ok()))
+        .map(|e| e.file_name().to_string_lossy().into_owned());
+    let Some(udc) = udc else {
+        say("no USB device controller to bind");
+        return None;
+    };
+    put(GADGET, "UDC", &udc)?;
+    say!("gadget 1c71:{:04x} \"{}\" bound to {udc}", m.pid, m.product);
+    Some(ep0)
+}
+
+fn handle_setup(ep0: &File, req: &[u8]) {
+    let (kind, request) = (req[0], req[1]);
+    let value = u16::from_le_bytes([req[2], req[3]]);
+    let len = u16::from_le_bytes([req[6], req[7]]) as usize;
+    let reply = |data: &[u8]| {
+        if let Err(e) = raw_write(ep0, &data[..data.len().min(len)]) {
+            say!("ep0 reply failed: {e}");
+        }
+    };
+    match (kind, request) {
+        (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
+        (0xa1, 0x01) => match value {
+            // GET_REPORT
+            0x0301 => return reply(&hid::caps_report(cells())),
+            0x0104 => {
+                let r = hid::keys_report(&fw().state.lock().unwrap().pressed);
+                return reply(&r);
+            }
+            v => say!("GET_REPORT 0x{v:04x} not supported"),
+        },
+        (0x21, 0x09) if len <= 256 => {
+            // SET_REPORT
+            let mut buf = [0u8; 256];
+            if let Ok(n) = raw_read(ep0, &mut buf[..len]) {
+                handle_output(&buf[..n]);
+            }
+            return;
+        }
+        (0x21, 0x0a | 0x0b) => {
+            // SET_IDLE, SET_PROTOCOL: acknowledge
+            let _ = raw_read(ep0, &mut []);
+            return;
+        }
+        _ => {}
+    }
+    // FunctionFS stalls when the data stage is driven the wrong way.
+    if kind & 0x80 != 0 {
+        let _ = raw_read(ep0, &mut []);
+    } else {
+        let _ = raw_write(ep0, &[]);
+    }
+}
+
+fn open_ep(n: u32) -> Option<File> {
+    OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep{n}")).ok()
+}
+
+fn out_thread() {
+    let ep = open_ep(2);
+    let mut buf = [0u8; 64];
+    loop {
+        match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
+            Some(Ok(n)) if n > 0 => handle_output(&buf[..n]),
+            _ => msleep(100), // endpoint not enabled: host not configured yet
+        }
+    }
+}
+
+/// Sends the latest key state whenever it changes. Writes block until the host
+/// polls, so they live here and not in the main loop.
+fn in_thread() {
+    let ep = open_ep(1);
+    loop {
+        let r = {
+            let mut st = fw().keys_changed.wait_while(fw().state.lock().unwrap(), |s| !s.keys_dirty).unwrap();
+            st.keys_dirty = false;
+            hid::keys_report(&st.pressed)
+        };
+        if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) != Some(r.len()) {
+            msleep(100);
+            fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
+        }
+    }
+}
+
+fn mark_keys_dirty() {
+    fw().state.lock().unwrap().keys_dirty = true;
+    fw().keys_changed.notify_one();
+}
+
+struct Keys {
+    map: [u8; 128],
+    scan_down: [bool; 128],
+    reported: [bool; 128],
+    home_down: bool,
+    home_since: f64,
+}
+
+impl Keys {
+    fn handle_scan(&mut self, raw: i32) {
+        let scan = (raw & 0x7f) as usize;
+        let down = raw & 0x80 != 0;
+        let code = self.map[scan];
+        if code == 0 {
+            if !std::mem::replace(&mut self.reported[scan], true) {
+                say!("unmapped scan code {scan}");
+            }
+            return;
+        }
+        if self.scan_down[scan] == down {
+            return;
+        }
+        self.scan_down[scan] = down;
+        if code == HOME_CODE {
+            self.home_down = down;
+            self.home_since = now();
+            return;
+        }
+        let mut st = fw().state.lock().unwrap();
+        let held = &mut st.pressed[code as usize];
+        let changed = if down {
+            *held += 1;
+            *held == 1
+        } else {
+            *held = held.saturating_sub(1);
+            *held == 0
+        };
+        if changed {
+            st.keys_dirty = true;
+            fw().keys_changed.notify_one();
+        }
+    }
+}
+
+/// TUSB320 USB-C controller (I2C2, 0x60): register 9 bits 7:6 say which side we are.
+fn tusb_attached(tusb: Option<&File>) -> i32 {
+    tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
+}
+
+fn pick_model(forced: Option<&str>) -> &'static Model {
+    let name = match forced {
+        Some(f) => f.to_string(),
+        None => dumbfw::run(&["/usr/sbin/bread-model"]).unwrap_or_else(|| {
+            say("bread-model failed; choosing the model by cell count");
+            String::new()
+        }),
+    };
+    MODELS
+        .iter()
+        .find(|m| m.eeprom == name)
+        .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
+}
+
+fn save_stick_log(path: &str) {
+    let _ = dumbfw::append_file(path, b"\n==== dumbfw boot ====\n");
+    let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
+    dumbfw::dump_kernel_log(path);
+}
+
+fn main() {
+    let is_reader = std::process::id() == 1;
+    dumbfw::log_to("dumbfw", !is_reader);
+    dumbfw::install_panic_hook(|| {});
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let mut keymap_path = arg("--keymap").unwrap_or_else(|| KEYMAP_BUILTIN.into());
+    let forced_model = arg("--model");
+    if is_reader {
+        dumbfw::reader_init();
+    }
+    dumbfw::read_cells();
+    let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
+
+    // All stick I/O happens before the gadget is bound, so nothing on the USB side
+    // changes while the stick is mounted. The boot-time tests saw the stick mounted
+    // 1.9-4.3 s after init starts.
+    let mut have_stick = false;
+    if is_reader {
+        // shortcut: waits up to 15 s for a stick; a dual-boot from eMMC needs its own source for the key map.
+        for _ in 0..300 {
+            have_stick = dumbfw::mount_stick();
+            if have_stick {
+                break;
+            }
+            msleep(50);
+        }
+        let stick_map = format!("{STICK}/dumbfw-keymap.txt");
+        if !have_stick {
+            say("no stick with the leaven marker: built-in key map, no log saved");
+        } else if Path::new(&stick_map).exists() {
+            keymap_path = stick_map;
+        }
+    }
+    let mut keys = Keys { map: [0; 128], scan_down: [false; 128], reported: [false; 128], home_down: false, home_since: 0.0 };
+    match fs::read_to_string(&keymap_path) {
+        Ok(text) => {
+            let (map, n) = hid::parse_keymap(&text);
+            keys.map = map;
+            say!("keymap {keymap_path}: {n} keys");
+        }
+        Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
+    }
+    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40] };
+    let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
+    let model = pick_model(forced_model.as_deref());
+    if have_stick {
+        save_stick_log(&format!("{STICK}/dumbfw-log.txt"));
+        sys::umount(STICK);
+        sys::sync();
+    }
+
+    let Some(ep0) = setup_gadget(model) else {
+        status("err usb");
+        dumbfw::stop_here();
+    };
+    std::thread::spawn(out_thread);
+    std::thread::spawn(in_thread);
+    let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
+    status(if have_stick { "ready unplug usb" } else { "ready" });
+
+    let mut keypad: Option<File> = None;
+    let mut last_attach = -2;
+    let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
+    loop {
+        let mut p = [
+            libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: keypad.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+        ];
+        unsafe { libc::poll(p.as_mut_ptr(), 2, 250) };
+        if p[0].revents & libc::POLLIN != 0 {
+            let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
+            let n = raw_read(&ep0, &mut buf).unwrap_or(0);
+            for ev in buf[..n].chunks_exact(12) {
+                match ev[8] {
+                    4 => handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
+                    2 => {
+                        // FUNCTIONFS_ENABLE
+                        status("usb connected");
+                        mark_keys_dirty(); // host sees the current state, even if empty
+                    }
+                    3 => {
+                        // FUNCTIONFS_DISABLE
+                        fw().state.lock().unwrap().host_owns_cells = false;
+                        status("usb disconnected");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            keypad = None;
+        }
+        if p[1].revents & libc::POLLIN != 0 {
+            for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
+                if ev.kind == EV_MSC && ev.code == MSC_SCAN {
+                    keys.handle_scan(ev.value);
+                }
+                // leaven's own mapping of the confirm key, independent of our key map
+                if ev.kind == EV_KEY && (ev.code == KEY_BRL_DOT8 || ev.code == KEY_ENTER) {
+                    confirm_down = ev.value != 0;
+                    confirm_since = now();
+                }
+            }
+        }
+        // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
+        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
+        if is_reader && ((keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0)) {
+            fw().state.lock().unwrap().host_owns_cells = false;
+            status("rebooting");
+            sys::sync();
+            sys::reboot();
+        }
+        if now() - last_poll < 1.0 {
+            continue;
+        }
+        last_poll = now();
+        if keypad.is_none() {
+            keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
+            if keypad.is_some() {
+                say("keypad opened");
+            }
+        }
+        if is_reader {
+            let a = tusb_attached(tusb.as_ref());
+            if a != last_attach {
+                say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
+                if last_attach != -2 && a >= 0 {
+                    const TEXT: [&str; 4] = ["nothing attached", "usb device attached", "usb host attached", "usb accessory"];
+                    status(TEXT[a as usize]);
+                }
+                last_attach = a;
+            }
+        }
+    }
+}

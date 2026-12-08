@@ -1,4 +1,4 @@
-# Build and test environment for the dumb firmware: cross toolchain, QEMU and
+# Build and test environment for the dumb firmware: C and Rust cross toolchains, QEMU and
 # armhf Debian packages for BRLTTY in the test VM.
 FROM debian:trixie@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 ENV DEBIAN_FRONTEND=noninteractive
@@ -10,5 +10,6 @@ RUN dpkg --add-architecture armhf \
     libssl-dev cpio file kmod dpkg-dev \
     gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross \
     qemu-system-arm dosfstools mtools \
+    rustc cargo libstd-rust-dev:armhf \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/dumbfw

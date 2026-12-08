@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MIT
+//! Kernel interfaces the libc crate doesn't give in the layout we need. The
+//! structs are our own: on armhf, glibc's time_t is 64-bit, but the kernel's
+//! input_event keeps 32-bit fields.
+
+use std::ffi::CString;
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+
+pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
+    let c = |s: &str| CString::new(s).unwrap();
+    let (src, target, fstype, data) = (c(src), c(target), c(fstype), c(data));
+    let r = unsafe {
+        libc::mount(src.as_ptr(), target.as_ptr(), fstype.as_ptr(), flags, data.as_ptr().cast())
+    };
+    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+pub fn umount(target: &str) {
+    let target = CString::new(target).unwrap();
+    unsafe { libc::umount(target.as_ptr()) };
+}
+
+pub fn sync() {
+    unsafe { libc::sync() };
+}
+
+pub fn reboot() {
+    unsafe { libc::reboot(libc::RB_AUTOBOOT) };
+}
+
+pub fn kernel_log() -> Option<Vec<u8>> {
+    const SYSLOG_ACTION_READ_ALL: libc::c_int = 3;
+    const SYSLOG_ACTION_SIZE_BUFFER: libc::c_int = 10;
+    let size = unsafe { libc::klogctl(SYSLOG_ACTION_SIZE_BUFFER, std::ptr::null_mut(), 0) };
+    if size <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let n = unsafe { libc::klogctl(SYSLOG_ACTION_READ_ALL, buf.as_mut_ptr().cast(), size) };
+    (n > 0).then(|| {
+        buf.truncate(n as usize);
+        buf
+    })
+}
+
+/// read(2) and write(2) as single syscalls, also for 0 bytes: FunctionFS uses a
+/// zero-length transfer on ep0 to acknowledge or stall a control request.
+pub fn raw_read(f: &File, buf: &mut [u8]) -> io::Result<usize> {
+    let n = unsafe { libc::read(f.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+}
+
+pub fn raw_write(f: &File, buf: &[u8]) -> io::Result<usize> {
+    let n = unsafe { libc::write(f.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+}
+
+fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
+    if unsafe { libc::ioctl(f.as_raw_fd(), request as _, arg) } < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// _IOC from the kernel's asm-generic/ioctl.h.
+const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
+    dir << 30 | (size as u32) << 16 | kind << 8 | nr
+}
+
+/// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
+/// given offsets. Only pass status registers without read side effects: reading
+/// ISR (0x4c) would clear pending GPIO interrupts.
+pub fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
+    let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), 0xfffff000u32 as libc::off_t) };
+    if p == libc::MAP_FAILED {
+        return Err(io::Error::last_os_error());
+    }
+    let base = 0x200 + bank * 0x200;
+    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add((base + off) / 4).read_volatile() }).collect();
+    unsafe { libc::munmap(p, 4096) };
+    Ok(values)
+}
+
+// Input events.
+pub const EV_SYN: u16 = 0;
+pub const EV_KEY: u16 = 1;
+pub const EV_MSC: u16 = 4;
+pub const SYN_DROPPED: u16 = 3;
+pub const MSC_SCAN: u16 = 4;
+pub const KEY_ENTER: u16 = 28;
+pub const KEY_VOLUMEDOWN: u16 = 114;
+pub const KEY_VOLUMEUP: u16 = 115;
+pub const KEY_POWER: u16 = 116;
+pub const KEY_OK: u16 = 0x160;
+pub const KEY_BRL_DOT8: u16 = 0x1f8;
+/// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
+pub const INPUT_EVENT_SIZE: usize = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub struct InputEvent {
+    pub kind: u16,
+    pub code: u16,
+    pub value: i32,
+}
+
+impl InputEvent {
+    pub fn from_bytes(b: &[u8]) -> Self {
+        InputEvent {
+            kind: u16::from_ne_bytes([b[8], b[9]]),
+            code: u16::from_ne_bytes([b[10], b[11]]),
+            value: i32::from_ne_bytes([b[12], b[13], b[14], b[15]]),
+        }
+    }
+}
+
+pub fn key_name(code: u16) -> String {
+    match code {
+        KEY_POWER => "power".into(),
+        KEY_VOLUMEUP => "volume up".into(),
+        KEY_VOLUMEDOWN => "volume down".into(),
+        KEY_OK => "ok".into(),
+        c => format!("key {c}"),
+    }
+}
+
+// I2C (linux/i2c-dev.h, linux/i2c.h).
+const I2C_SLAVE: u32 = 0x0703;
+const I2C_SMBUS: u32 = 0x0720;
+
+#[repr(C)]
+struct I2cSmbusIoctlData {
+    read_write: u8,
+    command: u8,
+    size: u32,
+    data: *mut [u8; 34],
+}
+
+/// Opens the I2C bus whose device-tree node path contains `node` and selects `addr`.
+pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
+    for bus in 0..8 {
+        let link = format!("/sys/class/i2c-dev/i2c-{bus}/device/of_node");
+        let Ok(target) = std::fs::read_link(&link) else { continue };
+        if !target.to_string_lossy().contains(node) {
+            continue;
+        }
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/i2c-{bus}")).ok()?;
+        ioctl(&f, I2C_SLAVE, addr as usize as *mut u8).ok()?;
+        return Some(f);
+    }
+    None
+}
+
+pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
+    const I2C_SMBUS_READ: u8 = 1;
+    const I2C_SMBUS_BYTE_DATA: u32 = 2;
+    let mut data = [0u8; 34];
+    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
+    ioctl(f, I2C_SMBUS, &mut args).ok()?;
+    Some(data[0])
+}
+
+// GPIO character device, v2 uAPI (linux/gpio.h).
+#[repr(C)]
+struct GpioChipInfo {
+    name: [u8; 32],
+    label: [u8; 32],
+    lines: u32,
+}
+
+#[repr(C)]
+struct GpioV2LineAttribute {
+    id: u32,
+    padding: u32,
+    value: u64,
+}
+
+#[repr(C)]
+struct GpioV2LineConfigAttribute {
+    attr: GpioV2LineAttribute,
+    mask: u64,
+}
+
+#[repr(C)]
+struct GpioV2LineConfig {
+    flags: u64,
+    num_attrs: u32,
+    padding: [u32; 5],
+    attrs: [GpioV2LineConfigAttribute; 10],
+}
+
+#[repr(C)]
+struct GpioV2LineRequest {
+    offsets: [u32; 64],
+    consumer: [u8; 32],
+    config: GpioV2LineConfig,
+    num_lines: u32,
+    event_buffer_size: u32,
+    padding: [u32; 5],
+    fd: i32,
+}
+
+#[repr(C)]
+struct GpioV2LineValues {
+    bits: u64,
+    mask: u64,
+}
+
+const _: () = assert!(size_of::<GpioChipInfo>() == 68);
+const _: () = assert!(size_of::<GpioV2LineRequest>() == 592);
+const _: () = assert!(size_of::<GpioV2LineValues>() == 16);
+const GPIO_GET_CHIPINFO_IOCTL: u32 = ioc(2, 0xb4, 0x01, size_of::<GpioChipInfo>());
+const GPIO_V2_GET_LINE_IOCTL: u32 = ioc(3, 0xb4, 0x07, size_of::<GpioV2LineRequest>());
+const GPIO_V2_LINE_SET_VALUES_IOCTL: u32 = ioc(3, 0xb4, 0x0f, size_of::<GpioV2LineValues>());
+const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
+
+/// One output line, held while this lives. The kernel keeps the last value set.
+pub struct GpioOut(File);
+
+impl GpioOut {
+    /// Requests line `line` of the chip labelled `chip` as an output at `value`.
+    pub fn request(chip: &str, line: u32, value: bool) -> Option<GpioOut> {
+        for n in 0..16 {
+            let Ok(f) = File::open(format!("/dev/gpiochip{n}")) else { continue };
+            let mut info: GpioChipInfo = unsafe { std::mem::zeroed() };
+            if ioctl(&f, GPIO_GET_CHIPINFO_IOCTL, &mut info).is_err() {
+                continue;
+            }
+            let label = info.label.split(|&b| b == 0).next().unwrap_or(&[]);
+            if label != chip.as_bytes() {
+                continue;
+            }
+            let mut req: GpioV2LineRequest = unsafe { std::mem::zeroed() };
+            req.offsets[0] = line;
+            req.num_lines = 1;
+            req.consumer[..6].copy_from_slice(b"dumbfw");
+            req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
+            req.config.num_attrs = 1;
+            req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
+            req.config.attrs[0].attr.value = value as u64;
+            req.config.attrs[0].mask = 1;
+            ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
+            return Some(GpioOut(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) }));
+        }
+        None
+    }
+
+    pub fn set(&self, value: bool) -> bool {
+        let mut v = GpioV2LineValues { bits: value as u64, mask: 1 };
+        ioctl(&self.0, GPIO_V2_LINE_SET_VALUES_IOCTL, &mut v).is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ioctl_numbers_match_the_kernel_headers() {
+        assert_eq!(super::GPIO_GET_CHIPINFO_IOCTL, 0x8044_b401);
+        assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
+        assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
+    }
+}

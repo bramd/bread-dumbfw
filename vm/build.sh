@@ -28,11 +28,11 @@ for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS
 done
 $kmake -j"$JOBS" zImage >/dev/null
 
-# Userspace: Debian's armhf BRLTTY, our firmware and the test client.
+# Userspace: Debian's armhf BRLTTY, our firmware (Rust) and the test client (C).
 sh "$HERE/fetch-brltty.sh" "$WORK/armhf"
 A=$WORK/armhf
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
-${CROSS}gcc $CFLAGS -static -pthread -o "$WORK/dumbfw" "$TOP/fw/dumbfw.c" "$TOP/fw/common.c"
+sh "$TOP/scripts/build-fw.sh"
 ${CROSS}gcc $CFLAGS -I"$A/usr/include" -o "$WORK/hidtest" "$HERE/hidtest.c" \
     -L"$A/usr/lib/arm-linux-gnueabihf" -Wl,-rpath-link="$A/usr/lib/arm-linux-gnueabihf" -lbrlapi
 
@@ -45,10 +45,10 @@ cp "$A/bin/busybox" "$R/bin/busybox"
 cp "$A/usr/bin/brltty" "$R/usr/bin/"
 cp "$A/usr/lib/brltty/libbrlttybhw.so" "$R/usr/lib/brltty/"
 cp -r "$A/etc/brltty" "$R/etc/"
-cp "$WORK/dumbfw" "$R/usr/sbin/"
+cp "$WORK/dumbfw-arm" "$R/usr/sbin/dumbfw"
 cp "$WORK/hidtest" "$R/usr/bin/"
 cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
-# The reader default (dot 8 only): the PID 1 scenario must get its map from the stick.
+# The reader default (BI 40X): the PID 1 scenario must get its map from the stick.
 cp "$TOP/device/keymap.txt" "$R/etc/dumbfw/keymap.txt"
 cp "$HERE/pid1-init.sh" "$R/pid1-init"
 chmod 755 "$R/pid1-init"
@@ -64,13 +64,12 @@ mknod -m 666 "$R/dev/null" c 1 3
 ls -l "$WORK/vm-kernel/arch/arm/boot/zImage" "$WORK/vm-rootfs.cpio"
 
 # Key tester scenario: the reader's keytest as PID 1, plus the simulated user.
-${CROSS}gcc $CFLAGS -static -o "$WORK/keytest" "$TOP/fw/keytest.c" "$TOP/fw/common.c"
 ${CROSS}gcc $CFLAGS -static -o "$WORK/fakeuser" "$HERE/fakeuser.c"
 K=$WORK/vm-keytest-rootfs
 rm -rf "$K"
 mkdir -p "$K"/bin "$K"/usr/bin "$K"/usr/sbin "$K"/dev "$K"/proc "$K"/sys "$K"/run "$K"/tmp "$K"/mnt
 cp "$A/bin/busybox" "$K/bin/busybox"
-cp "$WORK/keytest" "$K/usr/sbin/"
+cp "$WORK/keytest-arm" "$K/usr/sbin/keytest"
 cp "$WORK/fakeuser" "$K/usr/bin/"
 cp "$HERE/keytest-init.sh" "$K/init"
 chmod 755 "$K/init"

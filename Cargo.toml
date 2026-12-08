@@ -1,0 +1,19 @@
+[package]
+name = "dumbfw"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Dumb USB HID braille firmware for HumanWare/APH readers"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+# PID 1 must not unwind: the panic hook reboots to stock instead.
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Stripped by scripts/build-fw.sh, after its checks that need the symbols.
