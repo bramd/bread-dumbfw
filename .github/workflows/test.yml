@@ -10,7 +10,8 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: dumbfw }
       - uses: actions/checkout@v4
-        with: { repository: LibreBraille/leaven, path: leaven }
+        # pinned: device/pack.py uses leaven's Python image builder, gone after this commit
+        with: { repository: LibreBraille/leaven, ref: 50b08ac69d445eeba9b5811d367e2f02ab78283a, path: leaven }
       - name: VM tests and reader images
         run: sh dumbfw/scripts/docker.sh all
       - uses: actions/upload-artifact@v4

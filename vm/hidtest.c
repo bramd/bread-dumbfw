@@ -182,6 +182,21 @@ int main(int argc, char **argv)
     scan(42, 0);
     while (next_key(&g1, &n1, &p1)) {}
 
+    /* Both space bars send Space: releasing one while the other is held keeps it pressed. */
+    scan(49, 1);
+    ok = next_key(&g1, &n1, &p1) && p1 && n1 == 10;
+    scan(50, 1);
+    scan(49, 0);
+    ok = ok && !next_key(&g1, &n1, &p1);
+    scan(50, 0);
+    ok = ok && next_key(&g1, &n1, &p1) && !p1 && n1 == 10;
+    check(ok, "two space bars share Space", NULL);
+    while (next_key(&g1, &n1, &p1)) {}
+
+    scan(123, 1); /* Home is the firmware's exit key, never sent to the host */
+    scan(123, 0);
+    check(!next_key(&g1, &n1, &p1), "home is not sent", NULL);
+
     scan(5, 1); /* not in the keymap: firmware drops it */
     scan(5, 0);
     check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);
@@ -192,11 +207,8 @@ done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     fflush(stdout);
     if (argc > 1 && !strcmp(argv[1], "--hold-exit")) {
-        /* The firmware's exit: dot 8 held for 5 s, as leaven's driver reports it
-         * (MSC_SCAN plus its own KEY_BRL_DOT8). The VM ends when the firmware reboots. */
-        emit(EV_MSC, MSC_SCAN, 48 | 0x80);
-        emit(EV_KEY, KEY_BRL_DOT8, 1);
-        emit(EV_SYN, SYN_REPORT, 0);
+        /* The firmware's exit: Home held for 2 s. The VM ends when the firmware reboots. */
+        scan(123, 1);
         sleep_ms(8000);
         printf("EXIT-HOLD: firmware did not reboot\n");
         fflush(stdout);

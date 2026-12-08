@@ -16,7 +16,8 @@ What is here:
 
 ## Build and test
 
-Needs Docker and a [leaven](https://github.com/LibreBraille/leaven) checkout next to this folder (`../leaven`).
+Needs Docker and a [leaven](https://github.com/LibreBraille/leaven) checkout next to this folder (`../leaven`)
+at commit `50b08ac`: later leaven replaced the Python image builder `device/pack.py` uses.
 
 ```sh
 sh scripts/docker.sh all      # VM tests, then both reader images
@@ -45,9 +46,9 @@ Nothing in it needs privileges or KVM.
   - The routing keys are pressed as a fast swipe, about 10 ms per key.
 - **`vm/run-pid1.sh`**:
   - The firmware runs as PID 1, as on the reader.
-  - It takes its key map from a virtual stick, not the built-in dot-8-only map.
+  - It takes its key map from a virtual stick, not the built-in BI 40X map.
   - It saves its log to the stick before binding USB.
-  - It passes the BRLTTY test, then reboots when dot 8 is held for 5 s.
+  - It passes the BRLTTY test, then reboots when Home is held for 2 s.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
@@ -63,10 +64,11 @@ into it, as with leaven and the boot-time tests.
 
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
-2. One prompt per key: `press dot1` … `press command6`, the four thumb keys and the
-   joystick. **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
+2. One prompt per key: dots, both space bars, `command1` … `command6`, the four thumb
+   keys, Home and the joystick. **Dot 8 skips a key your model doesn't have.** No key
+   for 20 s also skips.
 3. `routing left to right`: press every routing key once, from left to right.
-4. `other keys then wait`: press any key not asked for yet (home, power and the
+4. `other keys then wait`: press any key not asked for yet (power and the
    like, if they come through the keypad), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
 
@@ -77,14 +79,16 @@ On the stick:
 
 ### 2. Firmware (`out/flash-dumbfw`)
 
-Put `dumbfw-keymap.txt` from the key tester on the stick too. Without it, only dot 8 works.
+The built-in key map is the BI 40X one, recorded on a real reader. For other models,
+put `dumbfw-keymap.txt` from the key tester on the stick too.
 
 1. The cells show `boot`, then `ready unplug usb`. The boot log and `dmesg` are already
    saved to `dumbfw-log.txt` on the stick.
 2. Unplug the stick. The cells show what the USB-C port sees, for example
    `nothing attached` or `usb host attached`.
-3. To leave, **hold dot 8 for 5 s** (Enter on QWERTY models). The reader reboots to
-   stock. This uses leaven's own mapping of that key, so it works even without a key map.
+3. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
+   the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
+   without a key map, through leaven's own mapping of that key.
 
 **Don't connect a PC yet** (see question 1 below). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
@@ -137,7 +141,10 @@ These are applied once the TUSB320 reports that a host is attached.
   - `quiet lpj=1757184`
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
-- **No power-off yet.** Holding dot 8 reboots to stock, and stock handles power and charging.
+- **Second space bar and Home:** HumanWare's protocol has neither. Both space bars send
+  Space (held while either is down). Home stays on the reader as the exit key: code 255
+  in the key map, never sent to the host.
+- **No power-off yet.** Holding Home reboots to stock, and stock handles power and charging.
 - **Stick first, then USB.** All stick I/O (key map, config, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
@@ -157,10 +164,13 @@ Settled for now:
 - Presenting HumanWare's vendor ID and product names is fine.
 - Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
   so their PIDs and key maps are still guesses.
-- Hold dot 8 to reboot to stock is the MVP exit; no power-off.
+- Hold Home to reboot to stock is the MVP exit; no power-off.
 
 Still needed from a real reader:
-1. **USB-C switching:** run the key tester and send `keytest-log.txt`. On stock (leaven's
+1. **USB-C switching:** the BI 40X key tester log (stick in, under our kernel) shows
+   PB1 and PB2 as undriven inputs, PB1 high (pull-up), PB2 low (held low from outside),
+   and the TUSB320 attach state as 2 (sink), which is odd with a stick in. Still needed:
+   the same lines under stock. On stock (leaven's
    SSH), debugfs isn't mounted by default, so:
    ```sh
    mount -t debugfs none /sys/kernel/debug; cat /sys/kernel/debug/gpio

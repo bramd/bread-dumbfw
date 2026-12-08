@@ -1,5 +1,64 @@
-# Built-in key map until the key tester has run: leaven only documents dot 8 of
-# the 40-cell braille keyboard. Put the key tester's dumbfw-keymap.txt on the stick
-# to override this file.
-# scan  humanware-code  name
+# Built-in key map for the Brailliant BI 40X, from the key tester on a real reader.
+# Other models: put the key tester's dumbfw-keymap.txt on the stick to override this.
+# scan  humanware-code  name (255: home, the exit key)
+1 80 routing1
+2 81 routing2
+3 82 routing3
+4 83 routing4
+5 84 routing5
+6 85 routing6
+7 86 routing7
+8 87 routing8
+9 88 routing9
+10 89 routing10
+11 90 routing11
+12 91 routing12
+13 92 routing13
+14 93 routing14
+15 94 routing15
+16 95 routing16
+17 96 routing17
+18 97 routing18
+19 98 routing19
+20 99 routing20
+21 100 routing21
+22 101 routing22
+23 102 routing23
+24 103 routing24
+25 104 routing25
+26 105 routing26
+27 106 routing27
+28 107 routing28
+29 108 routing29
+30 109 routing30
+31 110 routing31
+32 111 routing32
+33 112 routing33
+34 113 routing34
+35 114 routing35
+36 115 routing36
+37 116 routing37
+38 117 routing38
+39 118 routing39
+40 119 routing40
+41 2 dot1
+42 3 dot2
+43 4 dot3
+44 5 dot4
+45 6 dot5
+46 7 dot6
+47 8 dot7
 48 9 dot8
+49 10 space
+50 10 space2
+51 11 command1
+52 12 command2
+53 13 command3
+54 14 command4
+55 15 command5
+56 16 command6
+119 17 thumb previous
+120 18 thumb left
+121 19 thumb right
+122 20 thumb next
+123 255 home

@@ -9,6 +9,7 @@
 47 8 dot7
 48 9 dot8
 49 10 space
+50 10 space2
 51 11 command1
 52 12 command2
 53 13 command3
@@ -59,3 +60,4 @@
 107 117 routing38
 108 118 routing39
 109 119 routing40
+123 255 home

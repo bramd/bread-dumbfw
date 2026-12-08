@@ -33,10 +33,11 @@ struct prompt { const char *name; unsigned int code; };
 /* HumanWare key codes from BRLTTY's brldefs-hw.h (HW_KEY_*). */
 static const struct prompt prompts[] = {
     {"dot1", 2}, {"dot2", 3}, {"dot3", 4}, {"dot4", 5}, {"dot5", 6}, {"dot6", 7},
-    {"dot7", 8}, {"dot8", 9}, {"space", 10},
+    {"dot7", 8}, {"dot8", 9}, {"space", 10}, {"space2", 10},
     {"command1", 11}, {"command2", 12}, {"command3", 13},
     {"command4", 14}, {"command5", 15}, {"command6", 16},
     {"thumb previous", 17}, {"thumb left", 18}, {"thumb right", 19}, {"thumb next", 20},
+    {"home", 255}, /* the firmware's exit key, not a HumanWare key */
     {"joystick up", 21}, {"joystick down", 22}, {"joystick left", 23},
     {"joystick right", 24}, {"joystick press", 25},
 };
@@ -195,7 +196,7 @@ static void write_keymap(void)
     char buf[8192];
     size_t len = snprintf(buf, sizeof buf,
                           "# dumbfw key map written by the key tester\n"
-                          "# scan  humanware-code  name\n");
+                          "# scan  humanware-code  name (255: home, the exit key)\n");
     /* A lost routing key shifts every later index, so say so in the file itself. */
     if (events_dropped)
         len += snprintf(buf + len, sizeof buf - len,

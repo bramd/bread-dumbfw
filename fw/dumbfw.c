@@ -65,7 +65,10 @@ static int display_fd = -1;
 static unsigned char keymap[128];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t keys_changed = PTHREAD_COND_INITIALIZER;
-static unsigned char pressed[256]; /* by HumanWare key code */
+static unsigned char pressed[256]; /* scans held, by HumanWare key code (two space bars share 10) */
+#define HOME_CODE 255 /* not a HumanWare key: Home is our exit and never reaches the host */
+static int home_down;
+static double home_since;
 static int keys_dirty, host_owns_cells;
 static unsigned char cellbuf[40];
 static unsigned char report_desc[128];
@@ -86,7 +89,8 @@ static void status(const char *text)
     say("status: %s", text);
 }
 
-/* Lines: "<scan> <humanware code> [name]". Unknown scans are reported once and dropped. */
+/* Lines: "<scan> <humanware code> [name]", code 255 for Home. Unknown scans are
+ * reported once and dropped. */
 static int load_keymap(const char *path)
 {
     FILE *f = fopen(path, "re");
@@ -399,6 +403,7 @@ static void *in_thread(void *arg)
 static void handle_scan(unsigned int raw)
 {
     static unsigned char reported[128];
+    static unsigned char scan_down[128];
     unsigned int scan = raw & 0x7f, down = !!(raw & 0x80);
     unsigned int code = keymap[scan];
     if (!code) {
@@ -406,9 +411,16 @@ static void handle_scan(unsigned int raw)
             say("unmapped scan code %u", scan);
         return;
     }
+    if (scan_down[scan] == down)
+        return;
+    scan_down[scan] = down;
+    if (code == HOME_CODE) {
+        home_down = down;
+        home_since = now();
+        return;
+    }
     pthread_mutex_lock(&lock);
-    if (pressed[code] != down) {
-        pressed[code] = down;
+    if (down ? pressed[code]++ == 0 : --pressed[code] == 0) {
         keys_dirty = 1;
         pthread_cond_signal(&keys_changed);
     }
@@ -636,8 +648,10 @@ int main(int argc, char **argv)
                 }
             }
         }
-        /* Exit: hold dot 8 (Enter on QWERTY models) for 5 s to reboot to stock. */
-        if (is_reader && confirm_down && now() - confirm_since >= 5) {
+        /* Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
+         * Dot 8 (Enter on QWERTY models) held 5 s also works without a key map. */
+        if (is_reader && ((home_down && now() - home_since >= 2) ||
+                          (confirm_down && now() - confirm_since >= 5))) {
             pthread_mutex_lock(&lock);
             host_owns_cells = 0;
             pthread_mutex_unlock(&lock);
