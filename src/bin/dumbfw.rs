@@ -343,9 +343,19 @@ fn main() {
     let model = pick_model(forced_model.as_deref());
     let route = sound::route(model.eeprom);
     // Played before the stick log is saved, so its mixer and playback results land in it.
+    // On its own thread with a time limit: a playback that never drains must not stop the boot.
     if let Some(r) = route {
-        sound::play_now(r, sound::Cue::Ready);
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            sound::play_now(r, sound::Cue::Ready);
+            let _ = done.send(());
+        });
+        if finished.recv_timeout(std::time::Duration::from_secs(3)).is_err() {
+            say("sound: Ready still playing after 3 s");
+        }
     }
+    let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
+    say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"));
         sys::umount(STICK);
@@ -362,7 +372,7 @@ fn main() {
     let beeper = route.map(sound::start);
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
-    let (mut keypad, mut buttons): (Option<File>, Option<File>) = (None, None);
+    let mut keypad: Option<File> = None;
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
