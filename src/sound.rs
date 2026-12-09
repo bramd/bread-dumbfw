@@ -9,6 +9,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 
 #[derive(Clone, Copy, Debug)]
@@ -132,28 +133,23 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
     }
 }
 
-fn speaker_off(route: Route) -> &'static [(&'static str, Value)] {
-    match route {
-        Route::Rt5640 => &[("Speaker Channel Switch", Value::Off)],
-        _ => &[("Lineout Switch", Value::Off), ("Headphone Switch", Value::Off)],
-    }
-}
-
 fn speaker(route: Route, cue: Cue) -> io::Result<()> {
-    let ctl = OpenOptions::new().read(true).write(true).open("/dev/snd/controlC0")?;
-    let controls = speaker_on(route);
-    let failed: Vec<String> = controls
-        .iter()
-        .filter_map(|(name, value)| set_control(&ctl, name, *value).err().map(|e| format!("{name}: {e}")))
-        .collect();
-    if let Some(first) = failed.first() {
-        crate::say!("sound: {} of {} controls not set, first {first}", failed.len(), controls.len());
+    // Set once and left on: switching the speaker off and on around each beep cut or
+    // lost beeps on a BI 40X, and the kernel powers the amp down between streams anyway.
+    static MIXER_SET: AtomicBool = AtomicBool::new(false);
+    if !MIXER_SET.load(Ordering::Relaxed) {
+        let ctl = OpenOptions::new().read(true).write(true).open("/dev/snd/controlC0")?;
+        let controls = speaker_on(route);
+        let failed: Vec<String> = controls
+            .iter()
+            .filter_map(|(name, value)| set_control(&ctl, name, *value).err().map(|e| format!("{name}: {e}")))
+            .collect();
+        match failed.first() {
+            Some(first) => crate::say!("sound: {} of {} controls not set, first {first}", failed.len(), controls.len()),
+            None => MIXER_SET.store(true, Ordering::Relaxed),
+        }
     }
-    let result = play(&tone_pcm(cue));
-    for (name, value) in speaker_off(route) {
-        let _ = set_control(&ctl, name, *value);
-    }
-    result
+    play(&tone_pcm(cue))
 }
 
 const RATE: u32 = 48000;

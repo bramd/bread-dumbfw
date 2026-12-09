@@ -94,7 +94,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    connected and falling for disconnected.
 4. Power, volume and OK buttons show their name on the cells (when the PC isn't
    showing braille) and do nothing else yet.
-5. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
+5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
+   the cells show `log saved`, then the stick can come out again.
+6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
    without a key map, through leaven's own mapping of that key.
 

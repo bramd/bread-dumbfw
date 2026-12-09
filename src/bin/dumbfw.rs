@@ -289,8 +289,8 @@ fn pick_model(forced: Option<&str>) -> &'static Model {
         .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
 }
 
-fn save_stick_log(path: &str) {
-    let _ = dumbfw::append_file(path, b"\n==== dumbfw boot ====\n");
+fn save_stick_log(path: &str, title: &str) {
+    let _ = dumbfw::append_file(path, format!("\n==== dumbfw {title} ====\n").as_bytes());
     let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
     dumbfw::dump_kernel_log(path);
 }
@@ -357,7 +357,7 @@ fn main() {
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {
-        save_stick_log(&format!("{STICK}/dumbfw-log.txt"));
+        save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
         sys::sync();
     }
@@ -373,6 +373,7 @@ fn main() {
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
     let mut keypad: Option<File> = None;
+    let mut log_saved = have_stick;
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
@@ -465,7 +466,18 @@ fn main() {
                 say("buttons opened");
             }
         }
+        // A stick plugged in later gets the whole session's log, so what happened
+        // while a PC was connected can be read too.
         if is_reader {
+            if !dumbfw::any_usb_disk() {
+                log_saved = false;
+            } else if !log_saved && dumbfw::mount_stick() {
+                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
+                sys::umount(STICK);
+                sys::sync();
+                log_saved = true;
+                status("log saved");
+            }
             let a = tusb_attached(tusb.as_ref());
             if a != last_attach {
                 say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
