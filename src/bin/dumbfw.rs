@@ -12,7 +12,7 @@
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, MSC_SCAN};
-use dumbfw::{cells, msleep, now, say, show, sound, STICK};
+use dumbfw::{cells, emmc, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -327,6 +327,32 @@ fn power_off(why: &str, route: Option<sound::Route>) {
     sys::reboot();
 }
 
+/// Installs or removes the eMMC boot, as asked by a file on the stick, which is deleted
+/// once done so the next stick boot doesn't repeat it.
+fn emmc_job(t: &str, model: &Model) {
+    // shortcut: BI 40X only, until a tester's model has booted this way.
+    if model.eeprom != "_HWBI40" {
+        say!("emmc: {t} ignored: only tried on the BI 40X");
+        status("emmc: bi40x only");
+        msleep(3000);
+        return;
+    }
+    let install = t == emmc::ON_STICK_INSTALL;
+    status(if install { "emmc installing" } else { "emmc removing" });
+    match if install { emmc::install(STICK) } else { emmc::uninstall() } {
+        Ok(()) => {
+            let _ = fs::remove_file(format!("{STICK}/{t}"));
+            say!("emmc: {t} done");
+            status(if install { "emmc installed" } else { "emmc removed" });
+        }
+        Err(e) => {
+            say!("emmc: {t} failed: {e}");
+            status("emmc failed");
+        }
+    }
+    msleep(3000);
+}
+
 fn pick_model(forced: Option<&str>) -> &'static Model {
     let name = match forced {
         Some(f) => f.to_string(),
@@ -365,8 +391,11 @@ fn main() {
     // changes while the stick is mounted. The boot-time tests saw the stick mounted
     // 1.9-4.3 s after init starts.
     let mut have_stick = false;
-    if is_reader {
-        // shortcut: waits up to 15 s for a stick; a dual-boot from eMMC needs its own source for the key map.
+    let from_emmc = is_reader && emmc::booted_from_emmc(&fs::read_to_string("/proc/cmdline").unwrap_or_default());
+    if from_emmc {
+        // shortcut: from eMMC the built-in key map is used; a stick's map would need copying at install.
+        say("booted from eMMC: no stick wait");
+    } else if is_reader {
         for _ in 0..300 {
             have_stick = dumbfw::mount_stick();
             if have_stick {
@@ -399,6 +428,9 @@ fn main() {
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {
+        if let Some(t) = emmc::trigger(STICK) {
+            emmc_job(t, model);
+        }
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
         sys::sync();
@@ -436,6 +468,9 @@ fn main() {
     let mut watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
+    if from_emmc {
+        std::thread::spawn(emmc::boot_succeeded);
+    }
     loop {
         if let Some(w) = watchdog.as_mut() {
             let _ = w.write_all(b"\0");

@@ -8,6 +8,7 @@ dir /sys 0755 0 0
 dir /run 0755 0 0
 dir /tmp 0755 0 0
 dir /mnt 0755 0 0
+dir /emmc 0755 0 0
 dir /var 0755 0 0
 dir /var/lock 0755 0 0
 dir /etc 0755 0 0
