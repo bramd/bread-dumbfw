@@ -174,7 +174,7 @@ pub fn tone_pcm(cue: Cue, lead_ms: usize) -> Vec<i16> {
         }
         pcm.extend(silence(30));
     }
-    pcm.extend(silence(100));
+    pcm.extend(silence(200));
     pcm
 }
 
