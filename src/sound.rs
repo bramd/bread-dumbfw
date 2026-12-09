@@ -287,15 +287,16 @@ fn hw_params() -> [u8; HW_PARAMS_SIZE] {
     int(10, 2); // CHANNELS
     int(11, RATE); // RATE
     int(13, 1024); // PERIOD_SIZE
-    int(15, 4); // PERIODS
+    int(15, 8); // PERIODS: atmel-pcm-dma takes no fewer than 8
     p
 }
 
 fn play(pcm: &[i16]) -> io::Result<()> {
-    let dev = OpenOptions::new().write(true).open("/dev/snd/pcmC0D0p")?;
+    let at = |step: &'static str| move |e: io::Error| io::Error::new(e.kind(), format!("{step}: {e}"));
+    let dev = OpenOptions::new().write(true).open("/dev/snd/pcmC0D0p").map_err(at("open"))?;
     let mut params = hw_params();
-    ioctl(&dev, SNDRV_PCM_IOCTL_HW_PARAMS, params.as_mut_ptr())?;
-    ioctl(&dev, SNDRV_PCM_IOCTL_PREPARE, std::ptr::null_mut())?;
+    ioctl(&dev, SNDRV_PCM_IOCTL_HW_PARAMS, params.as_mut_ptr()).map_err(at("hw_params"))?;
+    ioctl(&dev, SNDRV_PCM_IOCTL_PREPARE, std::ptr::null_mut()).map_err(at("prepare"))?;
     // snd_xferi: result, buffer pointer, frame count: 12 bytes on 32-bit ARM.
     #[repr(C)]
     struct Xferi {
@@ -304,8 +305,8 @@ fn play(pcm: &[i16]) -> io::Result<()> {
         frames: libc::c_ulong,
     }
     let mut x = Xferi { result: 0, buf: pcm.as_ptr(), frames: (pcm.len() / 2) as libc::c_ulong };
-    ioctl(&dev, SNDRV_PCM_IOCTL_WRITEI_FRAMES, (&mut x as *mut Xferi).cast())?;
-    ioctl(&dev, SNDRV_PCM_IOCTL_DRAIN, std::ptr::null_mut())
+    ioctl(&dev, SNDRV_PCM_IOCTL_WRITEI_FRAMES, (&mut x as *mut Xferi).cast()).map_err(at("write"))?;
+    ioctl(&dev, SNDRV_PCM_IOCTL_DRAIN, std::ptr::null_mut()).map_err(at("drain"))
 }
 
 #[cfg(test)]
