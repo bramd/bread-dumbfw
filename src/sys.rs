@@ -71,6 +71,17 @@ const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
     dir << 30 | (size as u32) << 16 | kind << 8 | nr
 }
 
+const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
+
+/// Opens /dev/watchdog with a 15 s timeout where the driver allows it (softdog's
+/// default is 60 s). Every write then restarts the countdown.
+pub fn open_watchdog() -> Option<File> {
+    let f = std::fs::OpenOptions::new().write(true).open("/dev/watchdog").ok()?;
+    let mut timeout: libc::c_int = 15;
+    let _ = ioctl(&f, WDIOC_SETTIMEOUT, &mut timeout);
+    Some(f)
+}
+
 /// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
 /// given offsets. Only pass status registers without read side effects: reading
 /// ISR (0x4c) would clear pending GPIO interrupts.
@@ -263,5 +274,6 @@ mod tests {
         assert_eq!(super::GPIO_GET_CHIPINFO_IOCTL, 0x8044_b401);
         assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
+        assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
     }
 }

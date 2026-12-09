@@ -380,13 +380,13 @@ fn main() {
     let mut last_attach = -2;
     let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
     let (mut power_down, mut power_since) = (false, 0.0);
-    // Fed every loop pass: if the loop hangs, the reader resets (to stock) about 15 s later.
-    let mut watchdog = OpenOptions::new().write(true).open("/dev/watchdog").ok();
+    // Fed every loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
+    let mut watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     loop {
         if let Some(w) = watchdog.as_mut() {
-            let _ = w.write_all(b" ");
+            let _ = w.write_all(b"\0");
         }
         let mut p = [
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },

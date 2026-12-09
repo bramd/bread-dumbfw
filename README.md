@@ -102,7 +102,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    without a key map, through leaven's own mapping of that key, and so does holding
    power for 3 s.
 
-If the firmware hangs, the SoC watchdog resets the reader to stock about 15 s later.
+If the firmware hangs, a watchdog resets the reader to stock 15 s later: the SoC one if
+the bootloader left it usable, otherwise the kernel's softdog (which can't catch a
+kernel hang).
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock.
 
