@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Common to all models: the SoC watchdog, so a hung firmware resets to stock.
+&watchdog {
+	status = "okay";
+};

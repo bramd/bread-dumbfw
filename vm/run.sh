@@ -4,9 +4,11 @@ set -eu
 WORK=$1
 log=$WORK/vm-test.log
 timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
-    -audiodev none,id=snd0 -device virtio-sound-pci,audiodev=snd0 \
+    -audiodev none,id=snd0 -device virtio-sound-pci,audiodev=snd0 -device i6300esb \
     -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-rootfs.cpio" \
     -append "console=ttyAMA0 rdinit=/init" </dev/null | tee "$log" || true
 grep -q 'DUMBFW-TEST RESULT: PASS' "$log"
 grep -q 'dumbfw: status: power' "$log" || { echo "FAIL: power button not seen by the firmware"; exit 1; }
 grep -q 'dumbfw: sound: Ready played' "$log" && grep -q 'dumbfw: sound: Connected played' "$log" || { echo "FAIL: ready or connect beep missing"; exit 1; }
+grep -q 'dumbfw: watchdog on' "$log" || { echo "FAIL: firmware did not open the watchdog"; exit 1; }
+grep -q '== watchdog: stopping the firmware' "$log" && ! grep -q 'WATCHDOG DID NOT FIRE' "$log" || { echo "FAIL: watchdog did not reset a hung firmware"; exit 1; }

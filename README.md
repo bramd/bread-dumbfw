@@ -52,7 +52,8 @@ Nothing in it needs privileges or KVM.
   - It saves its log to the stick before binding USB.
   - It passes the BRLTTY test, then reboots when Home is held for 2 s.
 - **`vm/run.sh`** also checks that a power button press reaches the firmware but not
-  BRLTTY, and that the connect beep plays on the VM's virtio sound card.
+  BRLTTY, that the connect beep plays on the VM's virtio sound card, and that a
+  stopped firmware trips the VM's watchdog (an i6300esb).
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
@@ -98,7 +99,12 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    the cells show `log saved`, then the stick can come out again.
 6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
-   without a key map, through leaven's own mapping of that key.
+   without a key map, through leaven's own mapping of that key, and so does holding
+   power for 3 s.
+
+If the firmware hangs, the SoC watchdog resets the reader to stock about 15 s later.
+If it finds neither the keypad nor the buttons within 20 s of boot, it shows
+`err no keys` and reboots to stock.
 
 **A PC works on the BI 40X** with the default config (NVDA, Windows). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.

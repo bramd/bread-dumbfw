@@ -11,7 +11,7 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, MSC_SCAN};
+use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, MSC_SCAN};
 use dumbfw::{cells, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -379,8 +379,15 @@ fn main() {
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
     let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
+    let (mut power_down, mut power_since) = (false, 0.0);
+    // Fed every loop pass: if the loop hangs, the reader resets (to stock) about 15 s later.
+    let mut watchdog = OpenOptions::new().write(true).open("/dev/watchdog").ok();
+    say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     loop {
+        if let Some(w) = watchdog.as_mut() {
+            let _ = w.write_all(b" ");
+        }
         let mut p = [
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&keypad), events: libc::POLLIN, revents: 0 },
@@ -434,6 +441,10 @@ fn main() {
                 if ev.kind == EV_KEY && ev.value == 1 {
                     status(&sys::key_name(ev.code));
                 }
+                if ev.kind == EV_KEY && ev.code == KEY_POWER {
+                    power_down = ev.value != 0;
+                    power_since = now();
+                }
             }
         }
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
@@ -443,8 +454,19 @@ fn main() {
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
-        if is_reader && ((keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0)) {
+        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map, and
+        // power held 3 s works without the keypad.
+        let held = (keys.home_down && now() - keys.home_since >= 2.0)
+            || (confirm_down && now() - confirm_since >= 5.0)
+            || (power_down && now() - power_since >= 3.0);
+        // With no keypad and no buttons there is no way to leave, so go back to stock.
+        let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
+        if no_input && is_reader {
+            say("no keypad or buttons 20 s after boot");
+            status("err no keys");
+            msleep(3000);
+        }
+        if is_reader && (held || no_input) {
             fw().state.lock().unwrap().host_owns_cells = false;
             status("rebooting");
             sys::sync();
