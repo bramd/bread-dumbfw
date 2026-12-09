@@ -14,11 +14,12 @@ What is here:
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
 | `device/` | Builds both reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
+| `third_party/leaven/` | The parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
 
 ## Build and test
 
-Needs Docker and a [leaven](https://github.com/LibreBraille/leaven) checkout next to this folder (`../leaven`)
-at commit `88e2275` (what CI pins): its ramdisk tool packs the reader RAM disks.
+Needs only Docker; the leaven parts are in `third_party/leaven/`. To build against
+another leaven checkout, set `LEAVEN=/path/to/leaven` inside the container.
 
 ```sh
 sh scripts/docker.sh all      # VM tests, then both reader images

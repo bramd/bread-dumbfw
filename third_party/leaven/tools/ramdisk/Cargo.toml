@@ -1,0 +1,13 @@
+[package]
+name = "ramdisk"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Pack the Leaven recovery ramdisk"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The pure-Rust backend, pinned by Cargo.lock, so the same entries always
+# compress to the same bytes whatever zlib the host has.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

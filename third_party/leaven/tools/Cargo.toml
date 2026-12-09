@@ -1,0 +1,3 @@
+[workspace]
+members = ["ramdisk"]
+resolver = "2"

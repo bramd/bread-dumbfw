@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+#include "bread-sama5d3-common.dtsi"
+#include "recovery-rt5640.dtsi"
+/ { model = "BI40 recovery"; };
+&braille_display { cell-count = <40>; };

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* SSC0's board wiring matches the upstream default TK/TF/TD pin group.
+ * #sound-dai-cells asks upstream atmel-ssc to register its ASoC DMA DAI.
+ */
+&ssc0 {
+	#sound-dai-cells = <0>;
+	pinctrl-0 = <&pinctrl_ssc0_tx>;
+	status = "okay";
+};

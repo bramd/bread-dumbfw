@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Original speaker description from board wiring facts in the stock DTB.
+ * This DTB also serves NLS piezo hardware: do not add codec enable GPIOs.
+ * Only the exact speaker EEPROM models may request playback.
+ */
+#include "recovery-speaker.dtsi"
+
+/ {
+	sound {
+		compatible = "braille-unlocker,da7213-speaker";
+		audio-cpu = <&ssc0>;
+		audio-codec = <&recovery_da7213>;
+	};
+};
+
+&pinctrl {
+	recovery {
+		audio_mclk_pins: audio-mclk-pins {
+			atmel,pins = <AT91_PIOD 30 AT91_PERIPH_B AT91_PINCTRL_NONE>;
+		};
+	};
+};
+
+&i2c0 {
+	recovery_da7213: codec@1a {
+		compatible = "dlg,da7213";
+		reg = <0x1a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_mclk_pins>;
+		clocks = <&pmc PMC_TYPE_SYSTEM 8>;
+		clock-names = "mclk";
+		/* Use the existing 12 MHz oscillator, without changing MCK/PLLA.
+		 * Upstream DA7213 automatically uses its SRM PLL in slave mode.
+		 */
+		assigned-clocks = <&pmc PMC_TYPE_PROGRAMMABLE 0>;
+		assigned-clock-parents = <&pmc PMC_TYPE_CORE PMC_MAIN>;
+		assigned-clock-rates = <12000000>;
+	};
+};

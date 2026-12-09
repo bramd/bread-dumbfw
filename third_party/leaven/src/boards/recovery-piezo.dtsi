@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* BR20 and QT40 stock DTBs both select PWMH3 on PB12, peripheral B,
+ * with pull-up. BR20 also supplies the speaker models' board image;
+ * retain its shipped default pinmux, but only the exact piezo EEPROM
+ * models may enable channel 3 in unlock-sound.sh.
+ */
+&pinctrl {
+	recovery {
+		piezo_pins: piezo-pins {
+			atmel,pins = <AT91_PIOB 12 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
+		};
+	};
+};
+
+&pwm0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&piezo_pins>;
+};

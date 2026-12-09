@@ -2,9 +2,11 @@
 # Builds the reader images into out/flash-dumbfw and out/flash-keytest. Runs in the
 # dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
 set -eu
+# A fixed version banner, so anyone's build can be checked against SHA256SUMS.
+export KBUILD_BUILD_TIMESTAMP=2026-01-01 KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=dumbfw KBUILD_BUILD_HOST=dumbfw
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$HERE/..
-LEAVEN=${LEAVEN:-$TOP/../leaven}
+LEAVEN=${LEAVEN:-$TOP/third_party/leaven}
 WORK=${WORK:-/work}
 OUT=$TOP/out
 JOBS=${JOBS:-$(nproc)}

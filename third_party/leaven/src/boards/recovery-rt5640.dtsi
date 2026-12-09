@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* BI40 uses SSC BCLK1 as the codec PLL reference; no MCLK is wired. */
+#include "recovery-speaker.dtsi"
+
+/ {
+	sound {
+		compatible = "braille-unlocker,rt5640-speaker";
+		audio-cpu = <&ssc0>;
+		audio-codec = <&recovery_rt5640>;
+	};
+};
+
+&pinctrl {
+	recovery {
+		audio_ldo_pins: audio-ldo-pins {
+			atmel,pins = <AT91_PIOA 4 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
+		};
+	};
+};
+
+&i2c2 {
+	recovery_rt5640: codec@1c {
+		compatible = "realtek,rt5640";
+		reg = <0x1c>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_ldo_pins>;
+		realtek,ldo1-en-gpios = <&pioA 4 GPIO_ACTIVE_HIGH>;
+	};
+};

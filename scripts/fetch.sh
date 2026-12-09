@@ -1,5 +1,5 @@
 # Sourced by the build scripts. fetch_source NAME DIR: unpacks source NAME of
-# leaven's sources.lock.json (SHA-256 checked) into DIR once, and prints DIR.
+# third_party/leaven/sources.lock.json (SHA-256 checked) into DIR once, and prints DIR.
 fetch_source() {
     lock=$LEAVEN/sources.lock.json
     url=$(jq -r ".sources.$1.url" "$lock")

@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* Original recovery board description. Only hardware facts were consulted in
+ * local stock DTBs; all SoC definitions come from upstream Linux.
+ * PMIC settings are preserved from the bootloader, never reprogrammed.
+ */
+#include "sama5d3.dtsi"
+
+/ {
+	compatible = "braille-unlocker,sama5d3-recovery", "atmel,sama5d3", "atmel,sama5";
+	aliases { mmc0 = &mmc0; };
+	chosen { stdout-path = "serial0:115200n8"; };
+	reboot-marker { compatible = "braille-unlocker,reboot-marker"; };
+	memory@20000000 { reg = <0x20000000 0x08000000>; };
+	vcc3v3: regulator-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "bootloader-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+	/* PC9 supplies USB as well as the display's high-voltage converter. */
+	vcc5v: regulator-5v {
+		compatible = "regulator-fixed";
+		regulator-name = "shared-usb-display-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pioC 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&slow_xtal { clock-frequency = <32768>; };
+&main_xtal { clock-frequency = <12000000>; };
+&dbgu { status = "okay"; };
+&mmc0 {
+	status = "okay";
+	vmmc-supply = <&vcc3v3>;
+	vqmmc-supply = <&vcc3v3>;
+	slot@0 {
+		reg = <0>;
+		bus-width = <8>;
+		non-removable;
+	};
+};
+
+&i2c0 {
+	status = "okay";
+	clock-frequency = <200000>;
+	eeprom@50 {
+		compatible = "atmel,24c01";
+		reg = <0x50>;
+		read-only;
+	};
+};
+
+&pinctrl {
+	recovery {
+		keypad_i2c_pins: keypad-i2c-pins {
+			atmel,pins = <AT91_PIOA 18 AT91_PERIPH_B AT91_PINCTRL_PULL_UP
+			              AT91_PIOA 19 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
+		};
+	};
+};
+
+&i2c2 {
+	status = "okay";
+	clock-frequency = <400000>;
+	pinctrl-0 = <&keypad_i2c_pins>;
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	keypad@8 {
+		compatible = "braille-unlocker,keypad";
+		reg = <8>;
+		reset-gpios = <&pioC 1 GPIO_ACTIVE_HIGH>;
+		boot0-gpios = <&pioE 23 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&spi1 {
+	status = "okay";
+	/delete-property/ dmas;
+	/delete-property/ dma-names;
+	braille_display: display@0 {
+		compatible = "braille-unlocker,display";
+		reg = <0>;
+		spi-max-frequency = <8000000>;
+		vdd5v-supply = <&vcc5v>;
+		supply200v-gpios = <&pioE 22 GPIO_ACTIVE_HIGH>;
+		latch-gpios = <&pioC 25 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&pioC {
+	usb-host-power {
+		gpio-hog;
+		gpios = <7 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "usb-host-power";
+	};
+};
+
+&usb1 { status = "okay"; num-ports = <3>; };
+&usb2 { status = "okay"; };

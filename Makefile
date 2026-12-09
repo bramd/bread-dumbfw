@@ -1,5 +1,5 @@
-# Runs inside the dumbfw-build container (see scripts/docker.sh), with the
-# parent folder (this checkout and leaven) at /src and a cache volume at /work.
+# Runs inside the dumbfw-build container (see scripts/docker.sh), with this
+# checkout at /src and a cache volume at /work.
 WORK ?= /work
 export WORK
 

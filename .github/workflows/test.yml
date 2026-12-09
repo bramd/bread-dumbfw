@@ -8,13 +8,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: { path: dumbfw }
-      - uses: actions/checkout@v4
-        # pinned, as leaven's sources.lock.json, drivers and ramdisk tool are build inputs
-        with: { repository: LibreBraille/leaven, ref: 88e2275837e646a3b12d2003575b722e59cfedcc, path: leaven }
       - name: VM tests and reader images
-        run: sh dumbfw/scripts/docker.sh all
+        run: sh scripts/docker.sh all
       - uses: actions/upload-artifact@v4
         with:
           name: dumbfw-images
-          path: dumbfw/out/
+          path: out/
