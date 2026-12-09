@@ -149,10 +149,10 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
             None => MIXER_SET.store(true, Ordering::Relaxed),
         }
     }
-    // The first playback powers up the codec's clocks and lost its start on a BI 40X;
-    // later beeps start straight away.
+    // Lead silence covers the amp powering up (BI 40X): without it the tone starts
+    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer.
     static PLAYED: AtomicBool = AtomicBool::new(false);
-    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 0 } else { 200 };
+    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 200 };
     play(&tone_pcm(cue, lead_ms))
 }
 
