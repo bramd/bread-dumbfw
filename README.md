@@ -95,14 +95,15 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 3. Connect the PC. Once the link has held for half a second, the reader beeps rising for
    connected and falling for disconnected.
 4. Power, volume and OK buttons show their name on the cells (when the PC isn't
-   showing braille). Releasing power then shows the battery charge, for example
-   `battery 86%`; volume and OK do nothing else yet.
+   showing braille). Releasing power shows the battery charge for 3 s, for example
+   `battery 86% charging`, even over the PC's braille; volume and OK do nothing else yet.
 5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
    without a key map, through leaven's own mapping of that key.
-7. **Hold power for 3 s** to switch the reader off. Pressing power again starts stock.
+7. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
+   go. Pressing power again starts stock.
 
 If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
@@ -167,9 +168,12 @@ it shows `battery empty` and switches off.
   in charge mode when USB power is present. We write that register directly. The
   bootloader locks the SoC watchdog off (WDT_MR is write-once), so softdog is ours.
   The BQ25895 charger keeps the settings stock's driver gave it (4.096 V, 1984 mA,
-  its own I2C watchdog off), so it charges without a driver here. The RT9428 fuel gauge
-  is read over `/dev/i2c-0` like a MAX17048 (charge in percent in register 0x04), read
-  only.
+  its own I2C watchdog off), so no driver is needed. On the BI 40X, stock's
+  `/etc/PowerManager.xml` enables charging by driving PA2 low and stops at 100%; unset,
+  the pin's pull-up keeps the charger off. We do the same, charging again below 95%
+  (stock's restart point is unknown). The RT9428 fuel gauge is read over `/dev/i2c-0`
+  like a MAX17048 (charge in percent in register 0x04), read only, and scaled by 1.17
+  like stock's `CapacityScaling`: stock shows 100% at a raw 86%.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.

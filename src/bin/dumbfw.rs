@@ -46,6 +46,7 @@ struct Shared {
     keys_dirty: bool,
     host_owns_cells: bool,
     cellbuf: [u8; 40],
+    notice_until: f64, // host's cells held back until then
 }
 
 struct Fw {
@@ -70,6 +71,25 @@ fn status(text: &str) {
     say!("status: {text}");
 }
 
+/// Like `status`, but shown even over the host's braille, for 3 s.
+fn notice(text: &str) {
+    let mut st = fw().state.lock().unwrap();
+    show(text);
+    if st.host_owns_cells {
+        st.notice_until = now() + 3.0;
+    }
+    drop(st);
+    say!("notice: {text}");
+}
+
+fn write_host_cells(st: &Shared) {
+    if let Some(mut d) = fw().display.as_ref() {
+        if let Err(e) = d.write_all(&st.cellbuf[..cells()]) {
+            say!("display write failed: {e}");
+        }
+    }
+}
+
 fn handle_output(r: &[u8]) {
     let n = cells();
     match r {
@@ -82,10 +102,8 @@ fn handle_output(r: &[u8]) {
             let mut st = fw().state.lock().unwrap();
             st.cellbuf[offset..offset + count].copy_from_slice(&data[..count]);
             st.host_owns_cells = true;
-            if let Some(mut d) = fw().display.as_ref() {
-                if let Err(e) = d.write_all(&st.cellbuf[..n]) {
-                    say!("display write failed: {e}");
-                }
+            if now() >= st.notice_until {
+                write_host_cells(&st);
             }
         }
         [REP_KEEP_AWAKE, ..] | [] => {}
@@ -276,13 +294,34 @@ fn tusb_attached(tusb: Option<&File>) -> i32 {
 }
 
 /// Charge in percent: the RT9428 fuel gauge works like a MAX17048, whole percent in the SOC register's high byte.
+/// Scaled by 1.17 like stock's CapacityScaling, as stock stops charging at a raw 86%.
 fn battery(gauge: Option<&File>) -> Option<u8> {
-    gauge.and_then(|f| sys::i2c_read_byte(f, 4))
+    gauge.and_then(|f| sys::i2c_read_byte(f, 4)).map(|raw| (raw as u32 * 117 / 100).min(100) as u8)
 }
 
-fn power_off(why: &str) {
+/// BQ25895 REG0B CHRG_STAT: 0 not charging, 1 pre-charge, 2 fast charging, 3 done.
+fn charge_state(charger: Option<&File>) -> Option<u8> {
+    charger.and_then(|f| sys::i2c_read_byte(f, 0x0b)).map(|r| (r >> 3) & 3)
+}
+
+/// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
+fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
+    let Some(r) = route else { return };
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        sound::play_now(r, cue);
+        let _ = done.send(());
+    });
+    if finished.recv_timeout(std::time::Duration::from_secs(3)).is_err() {
+        say!("sound: {cue:?} still playing after 3 s");
+    }
+}
+
+fn power_off(why: &str, route: Option<sound::Route>) {
     fw().state.lock().unwrap().host_owns_cells = false;
     status(why);
+    // Heard as soon as the hold counts, so the button can be let go.
+    play_and_wait(route, sound::Cue::Disconnected);
     let e = sys::power_off();
     say!("power off failed ({e}), rebooting instead");
     sys::reboot();
@@ -351,22 +390,12 @@ fn main() {
         }
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
     }
-    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40] };
+    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40], notice_until: 0.0 };
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
     let model = pick_model(forced_model.as_deref());
     let route = sound::route(model.eeprom);
     // Played before the stick log is saved, so its mixer and playback results land in it.
-    // On its own thread with a time limit: a playback that never drains must not stop the boot.
-    if let Some(r) = route {
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            sound::play_now(r, sound::Cue::Ready);
-            let _ = done.send(());
-        });
-        if finished.recv_timeout(std::time::Duration::from_secs(3)).is_err() {
-            say("sound: Ready still playing after 3 s");
-        }
-    }
+    play_and_wait(route, sound::Cue::Ready);
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {
@@ -384,6 +413,14 @@ fn main() {
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_for) = (None, 0);
+    let charger = if is_reader { sys::i2c_open("i2c@f0014000", 0x6a) } else { None };
+    // Stock's PowerManager.xml for the BI 40X: charging is enabled by PA2 low. Unset, the
+    // pin's reset pull-up keeps the charger off. Other models have no such entry.
+    let charge_off_pin = if is_reader && model.eeprom == "_HWBI40" { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
+    if is_reader && model.eeprom == "_HWBI40" && charge_off_pin.is_none() {
+        say("cannot drive PA2: the battery won't charge");
+    }
+    let (mut charge_on, mut last_charge_state) = (false, None);
     let beeper = route.map(sound::start);
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
@@ -457,10 +494,23 @@ fn main() {
                 }
                 if ev.kind == EV_KEY && ev.code == KEY_POWER {
                     if ev.value == 0 && power_down {
-                        status(&battery(gauge.as_ref()).map_or("battery unknown".into(), |b| format!("battery {b}%")));
+                        let charging = matches!(charge_state(charger.as_ref()), Some(1 | 2));
+                        notice(&match battery(gauge.as_ref()) {
+                            Some(b) => format!("battery {b}%{}", if charging { " charging" } else { "" }),
+                            None => "battery unknown".into(),
+                        });
                     }
                     power_down = ev.value != 0;
                     power_since = now();
+                }
+            }
+        }
+        {
+            let mut st = fw().state.lock().unwrap();
+            if st.notice_until != 0.0 && now() >= st.notice_until {
+                st.notice_until = 0.0;
+                if st.host_owns_cells {
+                    write_host_cells(&st);
                 }
             }
         }
@@ -474,7 +524,7 @@ fn main() {
         // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
         let held = (keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0);
         if is_reader && power_down && now() - power_since >= 3.0 {
-            power_off("power off");
+            power_off("power off", route);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
@@ -531,8 +581,22 @@ fn main() {
             // Stop cleanly before the battery's own protection cuts power; not while a cable may be charging it.
             empty_for = if b <= 2 && last_attach == 0 { empty_for + 1 } else { 0 };
             if empty_for >= 10 {
-                power_off("battery empty");
+                power_off("battery empty", route);
             }
+            // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
+            if let Some(pin) = &charge_off_pin {
+                let want = if b >= 100 { false } else if b < 95 { true } else { charge_on };
+                if want != charge_on && pin.set(!want) {
+                    charge_on = want;
+                    say!("charging {} at {b}%", if want { "enabled" } else { "disabled" });
+                }
+            }
+        }
+        let cs = charge_state(charger.as_ref());
+        if cs != last_charge_state {
+            const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
+            say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
+            last_charge_state = cs;
         }
         // A stick plugged in later gets the whole session's log, so what happened
         // while a PC was connected can be read too.
