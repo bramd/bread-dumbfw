@@ -160,7 +160,10 @@ const RATE: u32 = 48000;
 
 /// 48 kHz, 16-bit stereo, with 5 ms fades so the tones don't click.
 pub fn tone_pcm(cue: Cue) -> Vec<i16> {
-    let mut pcm = Vec::new();
+    let silence = |ms: usize| std::iter::repeat_n(0i16, 2 * RATE as usize * ms / 1000);
+    // The codec and speaker amp power up only once playback starts, which cut the start
+    // of short tones on a BI 40X; the tail keeps the end from being cut at power-down.
+    let mut pcm: Vec<i16> = silence(200).collect();
     for &(hz, ms) in cue.tones() {
         let n = (RATE * ms / 1000) as usize;
         let fade = (RATE / 200) as usize;
@@ -170,8 +173,9 @@ pub fn tone_pcm(cue: Cue) -> Vec<i16> {
             let s = (0.3 * 32767.0 * envelope * (2.0 * std::f32::consts::PI * hz as f32 * t).sin()) as i16;
             pcm.extend([s, s]);
         }
-        pcm.extend(std::iter::repeat_n(0, 2 * (RATE as usize * 30 / 1000))); // 30 ms gap
+        pcm.extend(silence(30));
     }
+    pcm.extend(silence(100));
     pcm
 }
 
