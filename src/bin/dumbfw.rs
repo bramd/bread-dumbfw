@@ -275,6 +275,19 @@ fn tusb_attached(tusb: Option<&File>) -> i32 {
     tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
 }
 
+/// Charge in percent: the RT9428 fuel gauge works like a MAX17048, whole percent in the SOC register's high byte.
+fn battery(gauge: Option<&File>) -> Option<u8> {
+    gauge.and_then(|f| sys::i2c_read_byte(f, 4))
+}
+
+fn power_off(why: &str) {
+    fw().state.lock().unwrap().host_owns_cells = false;
+    status(why);
+    let e = sys::power_off();
+    say!("power off failed ({e}), rebooting instead");
+    sys::reboot();
+}
+
 fn pick_model(forced: Option<&str>) -> &'static Model {
     let name = match forced {
         Some(f) => f.to_string(),
@@ -369,6 +382,8 @@ fn main() {
     std::thread::spawn(out_thread);
     std::thread::spawn(in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
+    let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
+    let (mut last_battery, mut empty_for) = (None, 0);
     let beeper = route.map(sound::start);
     status(if have_stick { "ready unplug usb" } else { "ready" });
 
@@ -435,13 +450,15 @@ fn main() {
             buttons = None;
         }
         if p[2].revents & libc::POLLIN != 0 {
-            // shortcut: shown and logged only; volume is meant for switching hosts once
-            // Bluetooth exists, power-off needs research into how stock handles power.
+            // shortcut: shown and logged only; volume is meant for switching hosts once Bluetooth exists.
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_KEY && ev.value == 1 {
                     status(&sys::key_name(ev.code));
                 }
                 if ev.kind == EV_KEY && ev.code == KEY_POWER {
+                    if ev.value == 0 && power_down {
+                        status(&battery(gauge.as_ref()).map_or("battery unknown".into(), |b| format!("battery {b}%")));
+                    }
                     power_down = ev.value != 0;
                     power_since = now();
                 }
@@ -454,11 +471,11 @@ fn main() {
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map, and
-        // power held 3 s works without the keypad.
-        let held = (keys.home_down && now() - keys.home_since >= 2.0)
-            || (confirm_down && now() - confirm_since >= 5.0)
-            || (power_down && now() - power_since >= 3.0);
+        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
+        let held = (keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0);
+        if is_reader && power_down && now() - power_since >= 3.0 {
+            power_off("power off");
+        }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
         if no_input && is_reader {
@@ -504,6 +521,17 @@ fn main() {
             buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
             if buttons.is_some() {
                 say("buttons opened");
+            }
+        }
+        if let Some(b) = battery(gauge.as_ref()) {
+            if last_battery != Some(b) {
+                say!("battery {b}%");
+                last_battery = Some(b);
+            }
+            // Stop cleanly before the battery's own protection cuts power; not while a cable may be charging it.
+            empty_for = if b <= 2 && last_attach == 0 { empty_for + 1 } else { 0 };
+            if empty_for >= 10 {
+                power_off("battery empty");
             }
         }
         // A stick plugged in later gets the whole session's log, so what happened

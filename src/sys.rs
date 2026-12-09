@@ -82,6 +82,24 @@ pub fn open_watchdog() -> Option<File> {
     Some(f)
 }
 
+/// Cuts power through the shutdown controller, as the bootloader's `shutdowncmd`
+/// does (stock powers off by resetting into it). SHDW_MR, which the power button
+/// wakes through, is left as the bootloader set it. Returns only on failure.
+pub fn power_off() -> io::Error {
+    sync();
+    let mem = match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem") {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_WRITE, libc::MAP_SHARED, mem.as_raw_fd(), 0xfffff000u32 as libc::off_t) };
+    if p == libc::MAP_FAILED {
+        return io::Error::last_os_error();
+    }
+    unsafe { (p as *mut u32).add(0xe10 / 4).write_volatile(0xa500_0001) }; // SHDW_CR: key, SHDW
+    crate::msleep(1000);
+    io::Error::new(io::ErrorKind::TimedOut, "still running 1 s after SHDW_CR")
+}
+
 /// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
 /// given offsets. Only pass status registers without read side effects: reading
 /// ISR (0x4c) would clear pending GPIO interrupts.

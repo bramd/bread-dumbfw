@@ -94,18 +94,20 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 3. Connect the PC. Once the link has held for half a second, the reader beeps rising for
    connected and falling for disconnected.
 4. Power, volume and OK buttons show their name on the cells (when the PC isn't
-   showing braille) and do nothing else yet.
+   showing braille). Releasing power then shows the battery charge, for example
+   `battery 86%`; volume and OK do nothing else yet.
 5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
-   without a key map, through leaven's own mapping of that key, and so does holding
-   power for 3 s.
+   without a key map, through leaven's own mapping of that key.
+7. **Hold power for 3 s** to switch the reader off. Pressing power again starts stock.
 
 If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
-`err no keys` and reboots to stock.
+`err no keys` and reboots to stock. At 2% battery for 10 s with no cable attached,
+it shows `battery empty` and switches off.
 
 **A PC works on the BI 40X** with the default config (NVDA, Windows). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.
@@ -159,7 +161,14 @@ If it finds neither the keypad nor the buttons within 20 s of boot, it shows
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's
   kernel ioctls, with no alsa-lib or `aplay` on the image; `src/sound.rs` checks its
   armhf struct layouts in tests, and the VM plays through a virtio sound card.
-- **No power-off yet.** Holding Home reboots to stock, and stock handles power and charging.
+- **Power and battery:** stock's kernel powers off by resetting into the bootloader,
+  which writes `0xA5000001` to the shutdown controller (`shutdowncmd`), or boots stock
+  in charge mode when USB power is present. We write that register directly. The
+  bootloader locks the SoC watchdog off (WDT_MR is write-once), so softdog is ours.
+  The BQ25895 charger keeps the settings stock's driver gave it (4.096 V, 1984 mA,
+  its own I2C watchdog off), so it charges without a driver here. The RT9428 fuel gauge
+  is read over `/dev/i2c-0` like a MAX17048 (charge in percent in register 0x04), read
+  only.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
@@ -181,7 +190,7 @@ Settled for now:
 - Presenting HumanWare's vendor ID and product names is fine.
 - Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
   so their PIDs and key maps are still guesses.
-- Hold Home to reboot to stock is the MVP exit; no power-off.
+- Hold Home to reboot to stock; hold power to switch off.
 
 Still needed from a real reader:
 1. **USB-C switching** (BI 40X, stock `/sys/kernel/debug/gpio`):
