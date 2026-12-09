@@ -90,7 +90,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    and `dmesg` are already saved to `dumbfw-log.txt` on the stick.
 2. Unplug the stick. The cells show what the USB-C port sees, for example
    `nothing attached` or `usb host attached`.
-3. Connect the PC. Once the link has held for a second, the reader beeps rising for
+3. Connect the PC. Once the link has held for half a second, the reader beeps rising for
    connected and falling for disconnected.
 4. Power, volume and OK buttons show their name on the cells (when the PC isn't
    showing braille) and do nothing else yet.

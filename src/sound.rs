@@ -149,24 +149,27 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
             None => MIXER_SET.store(true, Ordering::Relaxed),
         }
     }
-    play(&tone_pcm(cue))
+    // The first playback powers up the codec's clocks and lost its start on a BI 40X;
+    // later beeps start straight away.
+    static PLAYED: AtomicBool = AtomicBool::new(false);
+    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 0 } else { 200 };
+    play(&tone_pcm(cue, lead_ms))
 }
 
 const RATE: u32 = 48000;
 
 /// 48 kHz, 16-bit stereo, with 5 ms fades so the tones don't click.
-pub fn tone_pcm(cue: Cue) -> Vec<i16> {
+pub fn tone_pcm(cue: Cue, lead_ms: usize) -> Vec<i16> {
     let silence = |ms: usize| std::iter::repeat_n(0i16, 2 * RATE as usize * ms / 1000);
-    // The codec and speaker amp power up only once playback starts, which cut the start
-    // of short tones on a BI 40X; the tail keeps the end from being cut at power-down.
-    let mut pcm: Vec<i16> = silence(200).collect();
+    // The tail keeps the end of the last tone from being cut when the amp powers down.
+    let mut pcm: Vec<i16> = silence(lead_ms).collect();
     for &(hz, ms) in cue.tones() {
         let n = (RATE * ms / 1000) as usize;
         let fade = (RATE / 200) as usize;
         for i in 0..n {
             let envelope = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
             let t = i as f32 / RATE as f32;
-            let s = (0.3 * 32767.0 * envelope * (2.0 * std::f32::consts::PI * hz as f32 * t).sin()) as i16;
+            let s = (0.15 * 32767.0 * envelope * (2.0 * std::f32::consts::PI * hz as f32 * t).sin()) as i16;
             pcm.extend([s, s]);
         }
         pcm.extend(silence(30));
@@ -335,9 +338,9 @@ mod tests {
 
     #[test]
     fn tones_fade_in_and_out() {
-        let pcm = tone_pcm(Cue::Connected);
+        let pcm = tone_pcm(Cue::Connected, 0);
         assert_eq!(pcm[0], 0);
-        assert!(pcm.iter().any(|&s| s > 9000));
+        assert!(pcm.iter().any(|&s| s > 4500));
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
     }
 }

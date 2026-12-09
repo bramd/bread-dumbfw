@@ -375,7 +375,7 @@ fn main() {
     let mut keypad: Option<File> = None;
     let mut log_saved = have_stick;
     // BRLTTY resets the device right after finding it, so beep only once the USB
-    // state has held for a second.
+    // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
     let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
@@ -436,7 +436,7 @@ fn main() {
                 }
             }
         }
-        if usb_up != beeped_up && now() - usb_changed >= 1.0 {
+        if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
             if let Some(b) = &beeper {
                 let _ = b.send(if usb_up { sound::Cue::Connected } else { sound::Cue::Disconnected });
@@ -449,6 +449,24 @@ fn main() {
             status("rebooting");
             sys::sync();
             sys::reboot();
+        }
+        if is_reader {
+            let a = tusb_attached(tusb.as_ref());
+            if a != last_attach {
+                say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
+                // The UDC has no VBUS line in our DT, so it never sees the cable go:
+                // the USB-C controller reporting nothing attached is our disconnect.
+                // The cable is gone, so no settling time: beep now.
+                if a == 0 && usb_up {
+                    fw().state.lock().unwrap().host_owns_cells = false;
+                    (usb_up, usb_changed) = (false, 0.0);
+                }
+                if last_attach != -2 && a >= 0 {
+                    const TEXT: [&str; 4] = ["nothing attached", "usb device attached", "usb host attached", "usb accessory"];
+                    status(TEXT[a as usize]);
+                }
+                last_attach = a;
+            }
         }
         if now() - last_poll < 1.0 {
             continue;
@@ -477,21 +495,6 @@ fn main() {
                 sys::sync();
                 log_saved = true;
                 status("log saved");
-            }
-            let a = tusb_attached(tusb.as_ref());
-            if a != last_attach {
-                say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
-                // The UDC has no VBUS line in our DT, so it never sees the cable go:
-                // the USB-C controller reporting nothing attached is our disconnect.
-                if a == 0 && usb_up {
-                    fw().state.lock().unwrap().host_owns_cells = false;
-                    (usb_up, usb_changed) = (false, now());
-                }
-                if last_attach != -2 && a >= 0 {
-                    const TEXT: [&str; 4] = ["nothing attached", "usb device attached", "usb host attached", "usb accessory"];
-                    status(TEXT[a as usize]);
-                }
-                last_attach = a;
             }
         }
     }
