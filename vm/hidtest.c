@@ -173,6 +173,29 @@ static void key_test(const char *name, unsigned int code, int group, int number)
     check(got && !p && g == group && n == number, label, NULL);
 }
 
+static int cells_off(void)
+{
+    int off = -1;
+    FILE *f = fopen("/sys/class/misc/brailledisplay/device/cells_off", "r");
+    if (f) {
+        if (fscanf(f, "%d", &off) != 1)
+            off = -1;
+        fclose(f);
+    }
+    return off == 1;
+}
+
+/* The firmware runs with --sleep 20. */
+static int falls_asleep(void)
+{
+    for (int i = 0; i < 250; i++) {
+        if (cells_off())
+            return i > 100; /* not right away either */
+        sleep_ms(100);
+    }
+    return 0;
+}
+
 static void tap(unsigned int code, long ms)
 {
     scan(code, 1);
@@ -188,6 +211,71 @@ static void set_authorized(int on)
              "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || echo %d >$d/authorized; done", on);
     if (system(cmd))
         printf("set_authorized %d failed\n", on);
+}
+
+static void sleep_test(int buttons, const char *line1)
+{
+    int g, n, p;
+    unsigned char dots[CELLS];
+    memset(dots, 0x2a, sizeof dots);
+    brlapi_writeDots(dots);
+    int early = 0;
+    for (int i = 0; i < 50; i++) { /* new braille every half second keeps it awake */
+        dots[i % CELLS] ^= 0xff;
+        brlapi_writeDots(dots);
+        sleep_ms(500);
+        early |= cells_off();
+    }
+    check(!early, "sleep: new braille keeps awake", NULL);
+
+    int blinks = 0;
+    for (; blinks < 60 && !cells_off(); blinks++) {
+        dots[7] ^= 0xc0;
+        brlapi_writeDots(dots);
+        sleep_ms(500);
+    }
+    check(blinks > 20 && blinks < 60, "sleep: despite a blinking cursor", NULL);
+    for (int i = 0; i < 4; i++) {
+        dots[7] ^= 0xc0;
+        brlapi_writeDots(dots);
+        sleep_ms(500);
+    }
+    check(cells_off(), "sleep: blinking doesn't wake", NULL);
+
+    scan(51, 1); /* a chord: neither key does more than wake */
+    scan(52, 1);
+    check(display_matches(dots, 3000) && !cells_off(), "wake: key, newest braille", NULL);
+    scan(51, 0);
+    scan(52, 0);
+    check(!next_key(&g, &n, &p), "wake: the chord is not sent", NULL);
+    key_test("command 1 after waking", 51, 0, 11);
+
+    check(falls_asleep(), "sleep: no new braille", NULL);
+    memset(dots, 0x33, sizeof dots);
+    brlapi_writeDots(dots);
+    check(display_matches(dots, 3000), "wake: new braille", NULL);
+
+    check(falls_asleep(), "sleep: again", NULL);
+    tap(123, 100);
+    check(display_matches(dots, 3000), "wake: home", NULL);
+    sleep_ms(1000);
+    check(display_matches(dots, 0), "wake: home doesn't switch", NULL);
+
+    tap(123, 100);
+    check_shows(line1, "status line before sleeping");
+    check(falls_asleep(), "sleep: status line", NULL);
+    memset(dots, 0x44, sizeof dots);
+    brlapi_writeDots(dots);
+    sleep_ms(1500);
+    check(cells_off(), "sleep: status ignores braille", NULL);
+    struct input_event power[] = {
+        {.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, power, sizeof power) != sizeof power)
+        perror("buttons write");
+    check_shows(line1, "wake: power button, no battery");
+    tap(123, 100);
+    check(display_matches(dots, 3000), "home after waking: newest braille", NULL);
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -355,6 +443,9 @@ reader_keys:;
     check_shows("⠃⠁⠞⠞⠑⠗⠽ ⠥⠝⠅⠝⠕⠺⠝", "power: battery over the braille");
     check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
     check(display_matches(dots, 5000), "the braille returns", NULL);
+    int sleep_on = has_arg(argc, argv, "--sleep-test");
+    if (sleep_on)
+        sleep_test(buttons, line1);
 
     brlapi_leaveTtyMode();
     brlapi_closeConnection();
@@ -363,9 +454,17 @@ reader_keys:;
     if (system("killall brltty"))
         printf("killall brltty failed\n");
     sleep_ms(2000);
+    if (sleep_on) {
+        for (int i = 0; i < 250 && !cells_off(); i++)
+            sleep_ms(100);
+        check(cells_off(), "sleep: before disconnecting", NULL);
+    }
     set_authorized(0);
     check_shows(perkins_off ? "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⣿  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⠤  ⠤⠤⠤⠩      ⣎⣱", "disconnected: status line");
-    tap(61, 50);
+    if (sleep_on)
+        check(falls_asleep(), "sleep: before connecting", NULL);
+    else
+        tap(61, 50);
     sleep_ms(500);
     set_authorized(1);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");

@@ -45,6 +45,7 @@ cat >"$WORK/pid1-profile/userprofile/globalConfig.xml" <<'XML'
 	<Setting name="CursorVisibility">true</Setting>
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
 	<Setting name="SecondKeyboardLayout"/>
+	<Setting name="SleepTimeout">10</Setting>
 </BrailleReaderProfile>
 XML
 # Stock's own oddity kept: an offset that isn't a whole hour.
@@ -66,6 +67,7 @@ dumpe2fs -h "$profile" 2>/dev/null | grep -q needs_recovery || { echo "FAIL: tes
 before=$(sha256sum <"$profile")
 run -drive if=none,id=profile,format=raw,file="$profile" -device virtio-blk-pci,drive=profile
 grep -q 'settings: perkins off' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: setting not read"; fail=1; }
+grep -q 'settings: sleep after 10 min' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: sleep setting not read"; fail=1; }
 [ "$(sha256sum <"$profile")" = "$before" ] || { echo "FAIL: the profile partition was written to"; fail=1; }
 
 if [ $fail = 0 ]; then echo "PID1 RESULT: PASS"; else echo "PID1 RESULT: FAIL"; exit 1; fi

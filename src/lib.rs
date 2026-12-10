@@ -5,6 +5,7 @@ pub mod clock;
 pub mod emmc;
 pub mod hid;
 pub mod settings;
+pub mod sleep;
 pub mod sound;
 pub mod status;
 pub mod sys;

@@ -26,6 +26,8 @@ sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0
 sed -i 's|^\(\s*\)input_set_capability(k->input, EV_KEY, KEY_UNKNOWN);|&\n\1input_set_capability(k->input, EV_MSC, MSC_SCAN);|' \
     "$drivers/braille_keypad.c"
 [ "$(grep -c MSC_SCAN "$drivers/braille_keypad.c")" = 2 ] || { echo "keypad patch did not apply" >&2; exit 1; }
+# Display: cells_off, so the cells can sleep. leaven only turns them off at shutdown.
+patch -s "$drivers/braille_display.c" "$HERE/display-off.patch"
 for dts in "$LEAVEN"/src/boards/*.dts*; do
     cp "$dts" "$linux/arch/arm/boot/dts/microchip/"
 done

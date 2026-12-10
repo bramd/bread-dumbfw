@@ -106,11 +106,16 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 4. Releasing power shows the battery charge for 3 s, for example `battery 86% charging`,
    even over the PC's braille. Volume and OK are only logged for now.
-5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
+5. The cells sleep after the time set in stock ("sleep timeout", 5 minutes by default):
+   on the status line without a key press, with a PC without a key press or new braille.
+   A blinking cursor doesn't count. Sleeping is only the cells and their voltage off; USB
+   stays connected. Any key wakes them and does nothing else. So do new braille, a
+   connection made or lost, and a charger plugged in or out.
+6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
-6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
+7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
    the stock menu. This needs Home in the key map; without it, switch the reader off.
-7. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
+8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
    go. Pressing power again starts stock.
 
 If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
@@ -171,6 +176,11 @@ it shows `battery empty` and switches off.
   on the cells. The battery, charger, USB-C controller and clock are read at most once a
   second, plus once when Home, a thumb key or the connection changes the view. The cells
   are only written when their content changes.
+- **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
+  blinking cursor (one cell going back and forth). `device/display-off.patch` adds
+  `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
+  already uses at shutdown. The next write turns them on. A wake-up by key swallows the
+  whole chord; holding Home or power still works from sleep.
 - **Clock:** the BI 40X has a DS1337 on I2C, read directly; the other models use the
   SoC's clock through the kernel's driver, as in their stock DTs (untested). It is read
   only while its time is on the cells, and never set. It keeps UTC: stock's `userTime.xml`

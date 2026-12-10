@@ -17,7 +17,7 @@ const CONFIG_MAX: u64 = 256 * 1024;
 const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
 
 /// The settings in use. The defaults are those of stock's DefaultSettingsValues.xml.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// Keep the braille keyboard from the host, as stock's terminal does.
     pub disable_perkins: bool,
@@ -25,6 +25,14 @@ pub struct Settings {
     pub bluetooth: bool,
     /// Seconds from the hardware clock to local time, summer time included.
     pub utc_offset: Option<i64>,
+    /// Minutes without activity until the cells go off; 0 is never.
+    pub sleep_minutes: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { disable_perkins: false, bluetooth: false, utc_offset: None, sleep_minutes: 5 }
+    }
 }
 
 impl Settings {
@@ -35,6 +43,7 @@ impl Settings {
             bluetooth: bool_value(config, "BluetoothEnabled").unwrap_or(default.bluetooth)
                 && !bool_value(config, "AirplaneMode").unwrap_or(false),
             utc_offset: utc_offset(user_time),
+            sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
         }
     }
 
@@ -122,6 +131,7 @@ pub fn load() -> Settings {
     };
     say!("settings: {}", settings.perkins_text());
     say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
+    say!("settings: sleep after {} min (0 is never)", settings.sleep_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
         None => say("settings: no usable time offset, so no clock"),
@@ -170,6 +180,14 @@ mod tests {
         };
         assert!(on("true", "false") && on("1", "0") && on("true", ""));
         assert!(!on("false", "false") && !on("", "false") && !on("true", "true"));
+    }
+
+    #[test]
+    fn sleep_minutes() {
+        let minutes = |v: &str| Settings::from_xml(&format!("<Setting name=\"SleepTimeout\">{v}</Setting>"), "").sleep_minutes;
+        assert_eq!((minutes("30"), minutes("0")), (30, 0));
+        assert_eq!((minutes(""), minutes("-1"), minutes("x")), (5, 5, 5));
+        assert_eq!(Settings::from_xml("", "").sleep_minutes, 5);
     }
 
     #[test]

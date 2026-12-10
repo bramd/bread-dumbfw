@@ -10,11 +10,11 @@ mount -t configfs configfs /sys/kernel/config
 mkdir -p /var/lib/BrlAPI /run/brltty /var/lib/brltty
 export LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf
 echo "== dumbfw VM test, kernel $(uname -r)"
-/usr/sbin/dumbfw --keymap /etc/dumbfw/vm-keymap.txt --model _HWBI40 >/run/dumbfw.log 2>&1 &
+/usr/sbin/dumbfw --keymap /etc/dumbfw/vm-keymap.txt --model _HWBI40 --sleep 20 >/run/dumbfw.log 2>&1 &
 sleep 1
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /run/brltty >/run/brltty.log 2>&1 &
-/usr/bin/hidtest
+/usr/bin/hidtest --sleep-test
 rc=$?
 echo "== usb devices"
 for d in /sys/bus/usb/devices/*; do
