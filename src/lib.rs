@@ -3,6 +3,7 @@
 
 pub mod emmc;
 pub mod hid;
+pub mod settings;
 pub mod sound;
 pub mod sys;
 

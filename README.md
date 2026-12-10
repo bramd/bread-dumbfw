@@ -161,6 +161,13 @@ it shows `battery empty` and switches off.
   model with the stock DT's pins and pin settings. Volume is meant for switching hosts
   once Bluetooth exists. The exception is volume down on the BI 40X: keypad scan 124,
   code 254 in the key map, and like the others never sent to the host.
+- **Stock's settings:** `src/settings.rs` reads `userprofile/globalConfig.xml` from stock's
+  profile partition (`mmcblk0p6`) at boot and follows its "disable perkins in terminal"
+  (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars are not sent to the
+  host, the same keys stock's 2.6 terminal drops. If anything can't be read, stock's
+  default applies: all keys are sent. Nothing is ever written there. Stock formats that
+  partition when it fails to mount, so the kernel is told to refuse writes to it first;
+  a read-only ext4 mount alone can still write.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's

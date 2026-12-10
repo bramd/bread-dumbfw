@@ -73,6 +73,14 @@ const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
 
 const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
 
+const BLKROSET: u32 = ioc(0, 0x12, 93, 0);
+
+/// Makes the kernel refuse writes to a block device, until the next boot.
+pub fn set_block_read_only(dev: &str) -> io::Result<()> {
+    let mut on: libc::c_int = 1;
+    ioctl(&File::open(dev)?, BLKROSET, &mut on)
+}
+
 /// Opens /dev/watchdog with a 15 s timeout where the driver allows it (softdog's
 /// default is 60 s). Every write then restarts the countdown.
 pub fn open_watchdog() -> Option<File> {
@@ -323,5 +331,6 @@ mod tests {
         assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
+        assert_eq!(super::BLKROSET, 0x125d);
     }
 }

@@ -9,7 +9,7 @@ RUN dpkg --add-architecture armhf \
     ca-certificates curl xz-utils bzip2 jq python3 gcc libc6-dev make bc bison flex \
     libssl-dev cpio file kmod dpkg-dev \
     gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf libc6-dev-armhf-cross \
-    qemu-system-arm dosfstools mtools \
+    qemu-system-arm dosfstools e2fsprogs mtools \
     rustc cargo libstd-rust-dev:armhf \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/dumbfw

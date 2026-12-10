@@ -12,6 +12,7 @@
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN};
+use dumbfw::settings::{self, Settings};
 use dumbfw::{cells, emmc, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -49,6 +50,7 @@ struct Shared {
     host_owns_cells: bool,
     cellbuf: [u8; 40],
     notice_until: f64, // host's cells held back until then
+    settings: Settings,
 }
 
 struct Fw {
@@ -268,6 +270,10 @@ impl Keys {
         if self.scan_down[scan] == down {
             return;
         }
+        // Only the press: a key held while the setting changes still gets its release.
+        if down && fw().state.lock().unwrap().settings.blocks(code) {
+            return;
+        }
         self.scan_down[scan] = down;
         if code == HOME_CODE {
             self.home_down = down;
@@ -427,7 +433,8 @@ fn main() {
         }
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
     }
-    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40], notice_until: 0.0 };
+    let settings = if is_reader { settings::load() } else { Settings::default() };
+    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40], notice_until: 0.0, settings };
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
     let model = pick_model(forced_model.as_deref());
     let route = sound::route(model.eeprom);

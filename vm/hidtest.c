@@ -125,8 +125,17 @@ static void key_test(const char *name, unsigned int code, int group, int number)
     check(got && !p && g == group && n == number, label, NULL);
 }
 
+static int has_arg(int argc, char **argv, const char *name)
+{
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], name))
+            return 1;
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    int perkins_off = has_arg(argc, argv, "--perkins-off");
     uinput = make_keypad();
     check(uinput >= 0, "uinput keypad created", strerror(errno));
     int buttons = make_buttons();
@@ -181,16 +190,28 @@ int main(int argc, char **argv)
     check(display_matches(dots, 5000), "cells: full and edge cells", NULL);
 
     /* VM keymap (vm/keymap.txt): scans to HumanWare codes. */
-    key_test("dot 1", 41, 0, 2);
-    key_test("dot 8", 48, 0, 9);
-    key_test("space", 49, 0, 10);
+    int g1, n1, p1, g2, n2, p2;
+    if (perkins_off) {
+        /* Dots 1-8 and both space bars; the keys after this must still arrive. */
+        for (unsigned int code = 41; code <= 50; code++) {
+            scan(code, 1);
+            scan(code, 0);
+        }
+        check(!next_key(&g1, &n1, &p1), "perkins off: dots and space are not sent", NULL);
+    } else {
+        key_test("dot 1", 41, 0, 2);
+        key_test("dot 8", 48, 0, 9);
+        key_test("space", 49, 0, 10);
+    }
     key_test("command 1", 51, 0, 11);
     key_test("thumb left", 61, 0, 18);
     key_test("routing 1", 70, 1, 0);
     key_test("routing 40", 109, 1, 39);
 
+    if (perkins_off)
+        goto reader_keys;
+
     /* Chord: two keys held together reach BRLTTY as two presses. */
-    int g1, n1, p1, g2, n2, p2;
     scan(41, 1);
     scan(42, 1);
     int ok = next_key(&g1, &n1, &p1) && next_key(&g2, &n2, &p2) && p1 && p2 &&
@@ -211,6 +232,7 @@ int main(int argc, char **argv)
     check(ok, "two space bars share Space", NULL);
     while (next_key(&g1, &n1, &p1)) {}
 
+reader_keys:
     scan(123, 1); /* Home is the firmware's exit key, never sent to the host */
     scan(123, 0);
     check(!next_key(&g1, &n1, &p1), "home is not sent", NULL);
@@ -237,7 +259,7 @@ int main(int argc, char **argv)
 done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     fflush(stdout);
-    if (argc > 1 && !strcmp(argv[1], "--hold-exit")) {
+    if (has_arg(argc, argv, "--hold-exit")) {
         /* The firmware's exit: Home held for 2 s. The VM ends when the firmware reboots. */
         scan(123, 1);
         sleep_ms(8000);
