@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT
+//! The kernel's Bluetooth stack without BlueZ's daemon: its management socket
+//! (include/net/bluetooth/mgmt.h) and L2CAP sockets.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::time::{Duration, Instant};
+
+const BTPROTO_L2CAP: libc::c_int = 0;
+const BTPROTO_HCI: libc::c_int = 1;
+
+/// Management commands.
+pub mod op {
+    pub const READ_INFO: u16 = 0x0004;
+    pub const SET_POWERED: u16 = 0x0005;
+    pub const SET_DISCOVERABLE: u16 = 0x0006;
+    pub const SET_CONNECTABLE: u16 = 0x0007;
+    pub const SET_BONDABLE: u16 = 0x0009;
+    pub const SET_SIMPLE_PAIRING: u16 = 0x000b;
+    pub const SET_CLASS: u16 = 0x000e;
+    pub const SET_NAME: u16 = 0x000f;
+    pub const PIN_REFUSE: u16 = 0x0017;
+    pub const SET_IO_CAPABILITY: u16 = 0x0018;
+    pub const CONFIRM: u16 = 0x001c;
+    pub const SET_SECURE_CONNECTIONS: u16 = 0x002d;
+    pub const GET_CONNECTION_INFO: u16 = 0x0031;
+}
+
+/// Management events. After each comes the peer: address and address type, 7 bytes.
+/// In NEW_LINK_KEY one byte goes before it.
+pub mod ev {
+    pub const COMMAND_COMPLETE: u16 = 0x0001;
+    pub const COMMAND_STATUS: u16 = 0x0002;
+    pub const NEW_LINK_KEY: u16 = 0x0009;
+    pub const CONNECTED: u16 = 0x000b;
+    pub const DISCONNECTED: u16 = 0x000c;
+    pub const CONNECT_FAILED: u16 = 0x000d;
+    pub const PIN_REQUEST: u16 = 0x000e;
+    pub const CONFIRM_REQUEST: u16 = 0x000f;
+    pub const PAIRING_FAILED: u16 = 0x0011;
+}
+
+/// Address, lowest byte first, and address type (0: classic).
+pub type Peer = [u8; 7];
+
+fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
+
+fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
+    let fd = check(unsafe { libc::socket(libc::AF_BLUETOOTH, kind | libc::SOCK_CLOEXEC, protocol) })?;
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn readable(f: &File, timeout: Duration) -> io::Result<bool> {
+    let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    match check(unsafe { libc::poll(&mut p, 1, timeout.as_micros().div_ceil(1000) as libc::c_int) }) {
+        Ok(n) => Ok(n > 0),
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// One packet, or None when none came in time. An empty one means the peer closed.
+pub fn receive(f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+    if !readable(f, timeout)? {
+        return Ok(None);
+    }
+    let mut buf = vec![0; 2048];
+    let n = (&*f).read(&mut buf)?;
+    buf.truncate(n);
+    Ok(Some(buf))
+}
+
+// ---- Management ----
+
+pub struct Mgmt {
+    socket: File,
+    device: u16,
+    events: VecDeque<(u16, Vec<u8>)>,
+}
+
+fn half(data: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([data[at], data[at + 1]])
+}
+
+impl Mgmt {
+    /// For hci device number `device`.
+    pub fn open(device: u16) -> io::Result<Mgmt> {
+        #[repr(C)]
+        struct Address {
+            family: u16,
+            device: u16,
+            channel: u16,
+        }
+        let socket = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
+        // No device, control channel.
+        let a = Address { family: libc::AF_BLUETOOTH as u16, device: 0xffff, channel: 3 };
+        check(unsafe { libc::bind(socket.as_raw_fd(), (&raw const a).cast(), size_of::<Address>() as u32) })?;
+        Ok(Mgmt { socket, device, events: VecDeque::new() })
+    }
+
+    fn read(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
+        let packet = receive(&self.socket, timeout).map_err(|e| format!("management socket: {e}"))?;
+        Ok(packet.filter(|p| p.len() >= 6).map(|p| (half(&p, 0), p[6..].to_vec())))
+    }
+
+    /// The next event that does not answer a command.
+    pub fn event(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
+        match self.events.pop_front() {
+            Some(e) => Ok(Some(e)),
+            None => self.read(timeout),
+        }
+    }
+
+    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
+        let mut packet = Vec::new();
+        for v in [opcode, self.device, params.len() as u16] {
+            packet.extend(v.to_le_bytes());
+        }
+        packet.extend_from_slice(params);
+        (&self.socket).write_all(&packet).map_err(|e| format!("management socket: {e}"))?;
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match self.read(left)? {
+                Some((ev::COMMAND_COMPLETE | ev::COMMAND_STATUS, data)) => {
+                    if data.len() >= 3 && half(&data, 0) == opcode {
+                        return if data[2] == 0 { Ok(data[3..].to_vec()) } else { Err(format!("management status {:02x}", data[2])) };
+                    }
+                }
+                Some(event) => self.events.push_back(event),
+                None if left.is_zero() => return Err("no answer from the kernel".into()),
+                None => (),
+            }
+        }
+    }
+}
+
+/// SET_NAME's parameters: the name, and an empty short one.
+pub fn name_params(name: &str) -> Vec<u8> {
+    let mut v = name.as_bytes().to_vec();
+    v.truncate(248);
+    v.resize(260, 0);
+    v
+}
+
+/// What a link key was made with, from its type.
+pub fn key_kind(kind: u8) -> &'static str {
+    match kind {
+        0..=2 => "PIN",
+        3 => "debug",
+        4 => "P-192, not authenticated",
+        5 => "P-192, authenticated",
+        7 => "P-256 (Secure Connections), not authenticated",
+        8 => "P-256 (Secure Connections), authenticated",
+        _ => "unknown",
+    }
+}
+
+// ---- L2CAP ----
+
+pub const PSM_SDP: u16 = 1;
+
+#[repr(C)]
+struct L2capAddress {
+    family: u16,
+    psm: u16,
+    address: [u8; 6],
+    cid: u16,
+    address_type: u8,
+}
+
+impl L2capAddress {
+    fn new(address: [u8; 6], psm: u16) -> Self {
+        L2capAddress { family: libc::AF_BLUETOOTH as u16, psm: psm.to_le(), address, cid: 0, address_type: 0 }
+    }
+}
+
+/// Waits for connections to a service. `accept` once it is readable.
+pub struct Listener(File);
+
+impl Listener {
+    pub fn new(psm: u16) -> io::Result<Listener> {
+        let s = socket(libc::SOCK_SEQPACKET, BTPROTO_L2CAP)?;
+        let a = L2capAddress::new([0; 6], psm);
+        check(unsafe { libc::bind(s.as_raw_fd(), (&raw const a).cast(), size_of::<L2capAddress>() as u32) })?;
+        check(unsafe { libc::listen(s.as_raw_fd(), 5) })?;
+        Ok(Listener(s))
+    }
+
+    pub fn accept(&self, timeout: Duration) -> io::Result<Option<File>> {
+        if !readable(&self.0, timeout)? {
+            return Ok(None);
+        }
+        let fd = check(unsafe { libc::accept4(self.0.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) })?;
+        Ok(Some(unsafe { File::from_raw_fd(fd) }))
+    }
+}
+
+/// L2CAP echo requests over an existing connection, like l2ping.
+pub struct Echo {
+    socket: File,
+    ident: u8,
+}
+
+impl Echo {
+    pub fn new(peer: &Peer) -> io::Result<Echo> {
+        let s = socket(libc::SOCK_RAW, BTPROTO_L2CAP)?;
+        let limit = libc::timeval { tv_sec: 5, tv_usec: 0 };
+        let len = size_of::<libc::timeval>() as u32;
+        check(unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const limit).cast(), len) })?;
+        let a = L2capAddress::new(peer[..6].try_into().unwrap(), 0);
+        check(unsafe { libc::connect(s.as_raw_fd(), (&raw const a).cast(), size_of::<L2capAddress>() as u32) })?;
+        Ok(Echo { socket: s, ident: 199 })
+    }
+
+    /// The round trip, or None when the answer did not come or was damaged.
+    pub fn ping(&mut self, data: &[u8], timeout: Duration) -> io::Result<Option<Duration>> {
+        const REQUEST: u8 = 0x08;
+        const ANSWER: u8 = 0x09;
+        // The kernel's own requests use the numbers below 129.
+        self.ident = if self.ident >= 254 { 200 } else { self.ident + 1 };
+        let mut packet = vec![REQUEST, self.ident];
+        packet.extend((data.len() as u16).to_le_bytes());
+        packet.extend_from_slice(data);
+        let begin = Instant::now();
+        (&self.socket).write_all(&packet)?;
+        while let Some(p) = receive(&self.socket, timeout.saturating_sub(begin.elapsed()))? {
+            if p.is_empty() {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            if p.len() >= 4 && p[0] == ANSWER && p[1] == self.ident {
+                return Ok(Some(begin.elapsed()).filter(|_| p[4..] == *data));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Answers a service discovery request as a device without services.
+pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
+    let (kind, body): (u8, &[u8]) = match request.first()? {
+        0x02 => (0x03, &[0, 0, 0, 0, 0]),       // service search: 0 in all, 0 here, no more
+        0x04 => (0x01, &[0, 2]),                // attributes: no such record
+        0x06 => (0x07, &[0, 2, 0x35, 0, 0]),    // both: 2 bytes, an empty list, no more
+        _ => (0x01, &[0, 3]),                   // error: bad request
+    };
+    let mut v = vec![kind, *request.get(1)?, *request.get(2)?, 0, body.len() as u8];
+    v.extend_from_slice(body);
+    Some(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_layouts() {
+        assert_eq!(size_of::<L2capAddress>(), 14);
+        let name = name_params("ab");
+        assert_eq!((name.len(), &name[..3]), (260, &[b'a', b'b', 0][..]));
+        assert_eq!(name_params(&"x".repeat(300))[247..250], [b'x', 0, 0]);
+    }
+
+    #[test]
+    fn sdp_answers() {
+        let request = [0x06, 0x12, 0x34, 0, 15, 0x35, 3, 0x19, 0x11, 0x24, 0xff, 0xff, 0x35, 5, 0x0a, 0, 0, 0xff, 0xff, 0];
+        assert_eq!(sdp_nothing(&request).unwrap(), [0x07, 0x12, 0x34, 0, 5, 0, 2, 0x35, 0, 0]);
+        assert_eq!(sdp_nothing(&[0x02, 0, 1]).unwrap(), [0x03, 0, 1, 0, 5, 0, 0, 0, 0, 0]);
+        assert_eq!(sdp_nothing(&[0x04, 0, 1]).unwrap(), [0x01, 0, 1, 0, 2, 0, 2]);
+        assert_eq!(sdp_nothing(&[0x06, 0]), None);
+        assert_eq!(sdp_nothing(&[]), None);
+    }
+}

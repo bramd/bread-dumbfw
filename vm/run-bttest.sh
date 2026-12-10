@@ -48,7 +48,7 @@ bad() { echo "FAIL: $1"; fail=1; }
 want() { grep -qE -- "$1" "$out" || bad "not in the log: $1"; }
 
 echo "== working chip"
-run ''
+run bttest_pair=30
 finished
 grep 'fakechip: ' "$WORK/bttest-vm.log" || true
 cat "$out"
@@ -57,13 +57,19 @@ want 'chip off, 115200 baud, flow control off: nothing'
 want 'boot loader messages, first \[Chip\(5041\), Request\(10\)'
 want 'strap: bluetooth on the serial port'
 want 'sdio-d-junk.bin: not used'
-want 'a-good over serial: bluetooth 5.0, lmp subversion 1234, firmware 99 15 5c 10; 3000000 baud, 0 serial errors; 2 classic and 3 LE devices; visible: classic on, LE on, 1 connections, 1 data packets; kernel: hci0 up .* features \[ff, fe'
-want 'b-good over sdio: bluetooth 5.0, .* 3000000 baud, 0 serial errors; 2 classic and 3 LE devices$'
+want 'a-good over serial: bluetooth 5.0, lmp subversion 1234, firmware 99 15 5c 10; 3000000 baud, 0 serial errors; 2 classic and 3 LE devices; kernel: 1 connections from 1 devices, 1 at once, 1 times paired, 0 failed'
+want 'b-good over sdio: bluetooth 5.0, .* 3000000 baud, 0 serial errors; 2 classic and 3 LE devices; loopback 1000 of 1000 packets of 1021 bytes back, 0 damaged, .* without sdio 0 errors; 20 of 20 restarts ok'
+want 'cells: pair: BI40X test [0-9]+ s - 1 paired'
+want 'device 1: paired, key P-256'
+want 'device 1: signal -42 dBm'
+want 'device 1: 100 echoes, 0 lost'
+want 'sdp request: 06 00 01 00 0f 35 03 19 11 24'
+grep -q 'service answer of 10 bytes, kind 7' "$WORK/bttest-vm.log" || bad "no service answer"
 want 'c-broken over sdio: FAILED: ready for data at'
 want 'load: done in .* resent: 1, odd_lengths: 0'
 want 'cells: done: 2 of 3 work - remove usb'
 # The log must not identify the reader or the devices around it.
-if grep -iE '11:22:33|33:22:11|01:02:03|06:05:04' "$out"; then bad "an address in the log"; fi
+if grep -iE '11.22.33|33.22.11|01.02.03.04|06.05.04|secret|77.77.77' "$out"; then bad "an address, name or key in the log"; fi
 
 echo "== dead chip"
 run 'dead radio.absent=1'

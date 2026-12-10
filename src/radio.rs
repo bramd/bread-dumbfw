@@ -76,6 +76,11 @@ pub struct Loaded {
     /// Requests for another length than the image's own layout.
     pub odd_lengths: usize,
     pub restarts: usize,
+    /// SDIO only. Waiting until the chip takes data and says how much, sending it, and
+    /// waiting for the firmware to start.
+    pub waited: Duration,
+    pub sent: Duration,
+    pub started: Duration,
 }
 
 const MAX_RESENT: usize = 50;
@@ -451,19 +456,22 @@ const DATA_PORT: u32 = 0x10000;
 const FIRMWARE_READY: u16 = 0xfedc;
 const MAX_WANTED: usize = 2312;
 
-/// Polls until `check` gives a value.
-fn poll<T>(what: &str, limit: Duration, pause: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
-    let end = Instant::now() + limit;
+/// Polls until `check` gives a value. The kernel's tick makes every sleep 10 ms or more,
+/// and the chip is ready far sooner, so this only sleeps once the chip is slow.
+fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
+    let begin = Instant::now();
     loop {
         // Looked at before the check, so a slow check still counts once after the deadline.
-        let late = Instant::now() > end;
+        let waited = begin.elapsed();
         if let Some(v) = check().map_err(|e| format!("{what}: {e}"))? {
             return Ok(v);
         }
-        if late {
+        if waited > limit {
             return Err(format!("{what}: timeout"));
         }
-        std::thread::sleep(pause);
+        if waited > Duration::from_millis(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -493,7 +501,6 @@ pub fn load_sdio(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(us
     let mut next = 0;
     let mut last = 0..0;
     let second = Duration::from_secs(1);
-    let short = Duration::from_micros(20);
     // Like mwifiex, no look at the length register after the last block: the firmware
     // that starts then may use it for something else.
     while next < image.size() {
@@ -501,10 +508,11 @@ pub fn load_sdio(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(us
         if begin.elapsed() > MAX_LOAD {
             return Err(format!("too slow, {at}: {stats:?}"));
         }
-        poll(&format!("ready for data {at}"), second, short, || {
+        let waiting = Instant::now();
+        poll(&format!("ready for data {at}"), second, || {
             Ok((sdio.read(reg::CARD_STATUS)? & 0x09 == 0x09).then_some(()))
         })?;
-        let wanted = poll(&format!("length wanted {at}"), second, short, || {
+        let wanted = poll(&format!("length wanted {at}"), second, || {
             let len = u16::from_le_bytes([sdio.read(reg::WANTED_0)?, sdio.read(reg::WANTED_1)?]) as usize;
             Ok((len > 0).then_some(len))
         })?;
@@ -527,22 +535,27 @@ pub fn load_sdio(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(us
         };
         let mut block = image.data[range.clone()].to_vec();
         block.resize(block.len().next_multiple_of(256), 0);
+        stats.waited += waiting.elapsed();
+        let sending = Instant::now();
         if let Err(e) = sdio.send(DATA_PORT, &block) {
             let _ = sdio.write(reg::CONFIG, 0x04); // end the broken transfer
             return Err(format!("sending {at}: {e}"));
         }
+        stats.sent += sending.elapsed();
         stats.pieces += 1;
         next = range.end;
         last = range;
         progress(next);
     }
     stats.bytes = next;
+    let starting = Instant::now();
     let mut status = 0;
-    poll("firmware start", Duration::from_secs(10), Duration::from_millis(20), || {
+    poll("firmware start", Duration::from_secs(10), || {
         status = firmware_status(sdio)?;
         Ok((status == FIRMWARE_READY).then_some(()))
     })
     .map_err(|e| format!("{e}, status {status:04x}, {stats:?}"))?;
+    stats.started = starting.elapsed();
     Ok(stats)
 }
 

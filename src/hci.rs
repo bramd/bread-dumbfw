@@ -16,18 +16,11 @@ const COMMAND_STATUS: u8 = 0x0f;
 pub mod op {
     pub const INQUIRY: u16 = 0x0401;
     pub const INQUIRY_CANCEL: u16 = 0x0402;
-    pub const DISCONNECT: u16 = 0x0406;
-    pub const ACCEPT_CONNECTION: u16 = 0x0409;
-    pub const NO_LINK_KEY: u16 = 0x040c;
-    pub const NO_PIN: u16 = 0x040e;
     pub const SET_EVENT_MASK: u16 = 0x0c01;
     pub const RESET: u16 = 0x0c03;
     pub const WRITE_NAME: u16 = 0x0c13;
     pub const READ_NAME: u16 = 0x0c14;
-    pub const WRITE_SCAN_ENABLE: u16 = 0x0c1a;
-    pub const WRITE_CLASS: u16 = 0x0c24;
     pub const WRITE_INQUIRY_MODE: u16 = 0x0c45;
-    pub const WRITE_INQUIRY_RESPONSE: u16 = 0x0c52;
     pub const READ_TX_POWER: u16 = 0x0c58;
     pub const WRITE_LE_HOST: u16 = 0x0c6d;
     pub const READ_VERSION: u16 = 0x1001;
@@ -36,13 +29,12 @@ pub mod op {
     pub const READ_MORE_FEATURES: u16 = 0x1004;
     pub const READ_BUFFERS: u16 = 0x1005;
     pub const READ_ADDRESS: u16 = 0x1009;
+    /// 1: the chip sends all data back.
+    pub const WRITE_LOOPBACK: u16 = 0x1802;
     pub const LE_SET_EVENT_MASK: u16 = 0x2001;
     pub const LE_READ_BUFFERS: u16 = 0x2002;
     pub const LE_READ_FEATURES: u16 = 0x2003;
-    pub const LE_ADVERTISING_PARAMS: u16 = 0x2006;
     pub const LE_READ_TX_POWER: u16 = 0x2007;
-    pub const LE_ADVERTISING_DATA: u16 = 0x2008;
-    pub const LE_ADVERTISING_ENABLE: u16 = 0x200a;
     pub const LE_SCAN_PARAMS: u16 = 0x200b;
     pub const LE_SCAN_ENABLE: u16 = 0x200c;
     pub const LE_READ_STATES: u16 = 0x201c;
@@ -56,7 +48,7 @@ pub mod op {
 #[derive(Debug, PartialEq)]
 enum Packet {
     Event(u8, Vec<u8>),
-    Data(usize),
+    Data(Vec<u8>),
 }
 
 /// Takes the first whole packet out of `buf`. Counts bytes that start none.
@@ -71,7 +63,8 @@ fn take_packet(buf: &mut Vec<u8>, skipped: &mut usize) -> Option<Packet> {
     if buf.len() < header + len {
         return None;
     }
-    let packet = if buf[0] == EVENT { Packet::Event(buf[1], buf[header..header + len].to_vec()) } else { Packet::Data(len) };
+    let body = buf[header..header + len].to_vec();
+    let packet = if buf[0] == EVENT { Packet::Event(buf[1], body) } else { Packet::Data(body) };
     buf.drain(..header + len);
     Some(packet)
 }
@@ -82,34 +75,61 @@ pub struct Hci<'a> {
     events: VecDeque<(u8, Vec<u8>)>,
     /// Bytes outside any packet: noise, or a wrong speed.
     pub skipped: usize,
-    /// Data packets from a connected device; their contents are dropped.
-    pub data_packets: usize,
+    data: VecDeque<Vec<u8>>,
 }
 
 impl<'a> Hci<'a> {
     pub fn new(uart: &'a mut dyn Uart) -> Self {
         uart.discard_input();
-        Hci { uart, buf: Vec::new(), events: VecDeque::new(), skipped: 0, data_packets: 0 }
+        Hci { uart, buf: Vec::new(), events: VecDeque::new(), skipped: 0, data: VecDeque::new() }
     }
 
-    fn read_event(&mut self, end: Instant) -> Result<Option<(u8, Vec<u8>)>, String> {
+    fn read_packet(&mut self, end: Instant) -> Result<Option<Packet>, String> {
         loop {
-            match take_packet(&mut self.buf, &mut self.skipped) {
-                Some(Packet::Event(code, data)) => return Ok(Some((code, data))),
-                Some(Packet::Data(_)) => {
-                    self.data_packets += 1;
-                    continue;
-                }
-                None => (),
+            if let Some(packet) = take_packet(&mut self.buf, &mut self.skipped) {
+                return Ok(Some(packet));
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Ok(None);
             }
-            let mut part = [0u8; 512];
+            let mut part = [0u8; 2048];
             let n = self.uart.read(&mut part, left.as_millis() as u64 + 1).map_err(|e| format!("read: {e}"))?;
             self.buf.extend_from_slice(&part[..n]);
         }
+    }
+
+    fn read_event(&mut self, end: Instant) -> Result<Option<(u8, Vec<u8>)>, String> {
+        while let Some(packet) = self.read_packet(end)? {
+            match packet {
+                Packet::Event(code, data) => return Ok(Some((code, data))),
+                Packet::Data(data) => self.data.push_back(data),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn send_data(&mut self, handle: u16, data: &[u8]) -> Result<(), String> {
+        const START: u16 = 0x2000;
+        let mut packet = vec![ACL];
+        packet.extend((handle & 0x0fff | START).to_le_bytes());
+        packet.extend((data.len() as u16).to_le_bytes());
+        packet.extend_from_slice(data);
+        self.uart.write(&packet).map_err(|e| format!("write: {e}"))
+    }
+
+    /// The next data packet. Drops the events before it.
+    pub fn receive_data(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
+        let end = Instant::now() + timeout;
+        if let Some(data) = self.data.pop_front() {
+            return Ok(Some(data));
+        }
+        while let Some(packet) = self.read_packet(end)? {
+            if let Packet::Data(data) = packet {
+                return Ok(Some(data));
+            }
+        }
+        Ok(None)
     }
 
     /// The next event that does not answer a command.
@@ -118,10 +138,6 @@ impl<'a> Hci<'a> {
             Some(e) => Ok(Some(e)),
             None => self.read_event(Instant::now() + timeout),
         }
-    }
-
-    pub fn drop_events(&mut self) {
-        self.events.clear();
     }
 
     /// Sends a command and returns its answer without the status byte. A command the
@@ -185,14 +201,6 @@ pub fn found_devices(code: u8, data: &[u8]) -> Vec<Found> {
     }
 }
 
-/// Advertising data or an extended inquiry response that holds a full name.
-pub fn name_data(flags: Option<u8>, name: &str) -> Vec<u8> {
-    let mut v = flags.map_or(vec![], |f| vec![2, 0x01, f]);
-    v.extend([name.len() as u8 + 1, 0x09]);
-    v.extend(name.bytes());
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,12 +249,15 @@ mod tests {
         assert_eq!(hci.skipped, 2);
         assert_eq!(hci.command(op::INQUIRY, &[1, 2, 3]).unwrap(), []);
         assert_eq!(hci.command(op::NXP_FIRMWARE, &[]).unwrap_err(), "status 01");
-        assert_eq!(hci.data_packets, 1);
+        assert_eq!(hci.receive_data(Duration::ZERO).unwrap(), Some(vec![7, 7]));
+        assert_eq!(hci.receive_data(Duration::ZERO).unwrap(), None);
         let short = Duration::from_millis(20);
         assert_eq!(hci.command_within(op::RESET, &[], short).unwrap_err(), "no answer");
         assert_eq!(hci.event(short).unwrap(), Some((0x10, vec![0x42])));
         assert_eq!(hci.event(short).unwrap(), None);
+        hci.send_data(0x0123, &[5, 6]).unwrap();
         assert_eq!(port.sent[1], [1, 0x01, 0x04, 3, 1, 2, 3]);
+        assert_eq!(port.sent[4], [2, 0x23, 0x21, 2, 0, 5, 6]);
     }
 
     #[test]
@@ -270,11 +281,5 @@ mod tests {
                 found_devices(code, &le[..n]);
             }
         }
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(name_data(Some(4), "ab"), [2, 1, 4, 3, 9, b'a', b'b']);
-        assert_eq!(name_data(None, "ab"), [3, 9, b'a', b'b']);
     }
 }

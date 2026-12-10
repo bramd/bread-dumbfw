@@ -12,7 +12,7 @@ What is here:
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start; in QEMU with a simulated chip |
-| `src/radio.rs`, `src/hci.rs` | The chip's serial port and SDIO, firmware loading, and Bluetooth HCI commands | `cargo test`, with simulated boot loaders that make errors |
+| `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
 | `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
@@ -59,6 +59,8 @@ Nothing in it needs privileges or KVM.
     serial port, `vm/fake_sdio.h` behind the real `/dev/radio` driver).
   - The chip loads firmware over serial and SDIO, reports checksum errors, refuses a
     broken file, and passes to the kernel's own Bluetooth stack.
+  - A simulated phone connects, pairs, asks for services and answers echoes. No address,
+    name or key may be in the log.
   - With a dead chip the tester still finishes, and says so. If the chip hangs, the
     watchdog resets the reader, and the log on the stick ends at that step.
   - Not covered: the reader's SDIO controller, serial port, pins and clock, and the radio.
@@ -150,16 +152,21 @@ files to try in a folder `bttest` on the stick. They are not in this repository:
 | `uart-helper.bin` | the serial port, before each of those | NXP's `helper_uart_3000000.bin` |
 | `sdio-NAME.bin` | SDIO, WiFi and Bluetooth together | Laird's `88W8997_60_sdio_uart_v*.bin` ([releases](https://github.com/Ezurio/Sterling-60-Release-Packages/releases)), or stock's own from `/lib/firmware/lrdmwl` |
 
-It needs no keys and takes a few minutes. The cells show the step, such as
-`4 of 5 laird-5.5.59.5 load 60%`. With the first firmware that works they show
-`see phone: BI40X test` and the seconds left: for a minute a phone should find
-`BI40X test`, and `BI40X test LE` in an app that lists LE devices. Pairing isn't built, so
-connecting fails. `done: … work - remove usb` is the end; without the stick the reader
-reboots to stock.
+It needs no keys and takes about five minutes per file. The cells show the step, such as
+`3 of 3 laird-5.5.59.5 load 60%`. Firmware over SDIO is tested further: data sent through
+the chip and back, Bluetooth without the SDIO side, and 20 restarts as fast as they go.
+
+With the first firmware that works the cells show `pair: BI40X test 180 s - 0 paired`.
+**For those three minutes, find and pair `BI40X test` with a phone or PC**, several if you
+like; any code asked about can be accepted. The device may disconnect right after: the
+tester offers no services. Use a device that isn't paired with the reader in stock,
+because stock probably has the same Bluetooth address, and remove `BI40X test` from the
+device afterwards. The reader forgets the pairing. `done: … work - remove usb` is the end;
+without the stick the reader reboots to stock.
 
 `bttest-log.txt` on the stick has every step, with a summary at the end. Of the
-reader's address it only has the vendor half, and of devices around only their
-number and signal strength. The log is written step by step, and a step that hangs
+reader's address it only has the vendor half, and of other devices only their number,
+signal strength and delay, and which services they ask for. The log is written step by step, and a step that hangs
 resets the reader to stock.
 
 **A PC works on the BI 40X** with the default config (NVDA, Windows). The reader has one USB-C port:

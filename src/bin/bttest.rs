@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! Bluetooth tester for the BI 40X: PID 1 of a USB-booted image. Starts the WiFi/Bluetooth
-//! chip in every way we know with the firmware files on the stick, tries its radio, and
-//! logs what happens. Needs no keys.
+//! chip in every way we know with the firmware files on the stick, tests it and its radio,
+//! lets a phone or PC pair, and logs what happens. Needs no keys.
 //!
 //! Reads from the stick: bttest/uart-helper.bin, bttest/uart-NAME.bin, bttest/sdio-NAME.bin.
 //! Writes to the stick: bttest-log.txt, without addresses or names of devices around.
 
+use dumbfw::bluez::{self, ev, Echo, Listener, Mgmt, Peer};
 use dumbfw::hci::{self, op, Hci};
 use dumbfw::radio::{self, reg, Image, Loaded, Radio, Sdio, Tty, Uart};
 use dumbfw::{cells, msleep, now, read_file, show, sys, STICK};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,9 @@ const MMC_DRIVER: &str = "/sys/bus/platform/drivers/atmel_mci";
 const SLOW: u32 = 115200;
 const FAST: u32 = 3000000;
 const NAME: &str = "BI40X test";
-const VISIBLE_SECONDS: u64 = 60;
+const PAIR_SECONDS: u64 = 180;
+/// How long the chip stays off before each restart, in ms.
+const RESTARTS: [u64; 20] = [300, 300, 300, 300, 300, 300, 300, 300, 100, 100, 100, 100, 30, 30, 30, 30, 10, 10, 10, 10];
 
 static LOG: Mutex<String> = Mutex::new(String::new());
 static KERNEL_LOG_DONE: Mutex<usize> = Mutex::new(0);
@@ -182,10 +185,10 @@ impl Tester {
         }
     }
 
-    fn power_off(&mut self) {
+    fn power_off(&mut self, ms: u64) {
         self.bind_sdio(false);
         self.set_power(false);
-        msleep(300);
+        msleep(ms);
         if let Err(e) = self.set_mode(SLOW, false) {
             log(&e);
         }
@@ -194,7 +197,7 @@ impl Tester {
 
     /// Off and on again, so every attempt starts with the chip's own boot loader.
     fn power_cycle(&mut self) {
-        self.power_off();
+        self.power_off(300);
         self.set_power(true);
         msleep(100);
     }
@@ -203,12 +206,12 @@ impl Tester {
         let radio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         for attempt in 1..=3 {
             self.bind_sdio(true);
-            for _ in 0..20 {
+            for _ in 0..200 {
                 if let Ok(i) = radio.info() {
                     log!("sdio: chip {:04x}:{:04x}, {} functions, {} Hz, {} bits, attempt {attempt}", i.vendor, i.device, i.functions, i.clock_hz, i.bus_width);
                     return Ok(radio);
                 }
-                msleep(100);
+                msleep(5);
             }
             log!("sdio: no chip found, attempt {attempt}");
             self.bind_sdio(false);
@@ -255,7 +258,7 @@ impl Tester {
 
     fn check_serial_boot(&mut self) {
         self.status(40, "chip off");
-        self.power_off();
+        self.power_off(300);
         self.log_lines("chip off");
         self.listen("chip off", SLOW, false, 500);
         self.status(40, "chip on - listening");
@@ -414,107 +417,284 @@ impl Tester {
         Err("lost bluetooth when changing speed".into())
     }
 
-    /// A minute in which a phone should see the reader, over classic Bluetooth and LE.
-    fn be_visible(&mut self) -> String {
-        feed(60);
-        let mut hci = Hci::new(&mut self.uart);
-        let mut name = [0u8; 248];
-        name[..NAME.len()].copy_from_slice(NAME.as_bytes());
-        let mut response = [0u8; 241]; // byte 0: no error correction
-        let data = hci::name_data(None, NAME);
-        response[1..=data.len()].copy_from_slice(&data);
-        let mut advertising = [0u8; 32];
-        let data = hci::name_data(Some(0x04), "BI40X test LE"); // flags: LE only
-        advertising[0] = data.len() as u8;
-        advertising[1..=data.len()].copy_from_slice(&data);
-
-        let mut all = |commands: &[(&str, u16, &[u8])]| {
-            commands.iter().filter(|(what, opcode, params)| try_command(&mut hci, what, *opcode, params).is_none()).count() == 0
-        };
-        let classic = all(&[
-            ("name", op::WRITE_NAME, &name),
-            ("class keyboard", op::WRITE_CLASS, &[0x40, 0x05, 0x00]),
-            ("inquiry response", op::WRITE_INQUIRY_RESPONSE, &response),
-            ("visible and connectable", op::WRITE_SCAN_ENABLE, &[3]),
-        ]);
-        let le = all(&[
-            // Every 100 ms, not connectable, public address, all channels.
-            ("le advertising parameters", op::LE_ADVERTISING_PARAMS, &[0xa0, 0, 0xa0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0]),
-            ("le advertising data", op::LE_ADVERTISING_DATA, &advertising),
-            ("le advertising on", op::LE_ADVERTISING_ENABLE, &[1]),
-        ]);
-
-        let (mut connections, mut left_shown) = (0, 0);
-        let begin = Instant::now();
-        while begin.elapsed().as_secs() < VISIBLE_SECONDS {
-            let left = (VISIBLE_SECONDS - begin.elapsed().as_secs()).div_ceil(5) * 5;
-            if left != left_shown {
-                left_shown = left;
-                step(30, &format!("see phone: {NAME} {left} s"));
-            }
-            let (code, data) = match hci.event(Duration::from_millis(500)) {
-                Ok(Some(event)) => event,
-                Ok(None) => continue,
-                Err(e) => {
-                    log(&e);
-                    break;
-                }
-            };
-            let mut reply = |opcode: u16, extra: &[u8]| {
-                let params = [data.get(..6).unwrap_or_default(), extra].concat();
-                log!("answered {opcode:04x}: {:?}", hci.command(opcode, &params).map(|_| "ok"));
-            };
-            match code {
-                0x04 if data.len() >= 10 => {
-                    log!("a device wants to connect, link type {}", data[9]);
-                    reply(op::ACCEPT_CONNECTION, &[1]);
-                }
-                0x03 if data.len() >= 3 => {
-                    connections += (data[0] == 0) as u32;
-                    log!("connection complete, status {:02x}", data[0]);
-                }
-                0x05 if data.len() >= 4 => log!("disconnected, reason {:02x}", data[3]),
-                0x17 => {
-                    log("asked for a link key, we have none");
-                    reply(op::NO_LINK_KEY, &[]);
-                }
-                0x16 => {
-                    log("asked for a PIN, pairing is not built yet");
-                    reply(op::NO_PIN, &[]);
-                }
-                _ => log!("event {code:02x}, {} bytes", data.len()),
-            }
-        }
-        try_command(&mut hci, "le advertising off", op::LE_ADVERTISING_ENABLE, &[0]);
-        try_command(&mut hci, "invisible", op::WRITE_SCAN_ENABLE, &[0]);
-        format!("visible: classic {}, LE {}, {connections} connections, {} data packets", on_off(classic), on_off(le), hci.data_packets)
+    /// Everything there is to know before dumbfw can use this firmware over SDIO.
+    fn test_more(&mut self, fw: &Firmware) -> String {
+        self.status(60, "data test");
+        let data = loopback_test(&mut Hci::new(&mut self.uart)).unwrap_or_else(|e| format!("failed: {e}"));
+        log!("loopback: {data}");
+        self.status(60, "without sdio");
+        let detached = self.without_sdio();
+        log!("without sdio: {detached}");
+        format!("loopback {data}; without sdio {detached}; {}", self.restarts(fw))
     }
 
-    /// Hands the running chip to the kernel's Bluetooth stack, as stock does.
+    /// Whether Bluetooth goes on when the SDIO side, only needed for loading, is let go.
+    fn without_sdio(&mut self) -> String {
+        self.bind_sdio(false);
+        msleep(500);
+        let mut hci = Hci::new(&mut self.uart);
+        let off = match hci.command(op::RESET, &[]) {
+            Ok(_) => format!("{} errors", serial_test(&mut hci)),
+            Err(e) => format!("bluetooth: {e}"),
+        };
+        let back = self.open_sdio().and_then(|mut r| radio::firmware_status(&mut r).map_err(|e| e.to_string()));
+        let answer = Hci::new(&mut self.uart).command(op::READ_VERSION, &[]).map(|_| "ok");
+        log!("sdio attached again: firmware status {back:x?}, bluetooth {answer:?}");
+        off
+    }
+
+    /// Power off to Bluetooth answering, as fast as it goes. Gives the ms from power on
+    /// until the chip is on SDIO, the firmware runs, and Bluetooth answers.
+    fn quick_start(&mut self, fw: &Firmware, off_ms: u64) -> Result<[u128; 3], String> {
+        self.power_off(off_ms);
+        self.set_mode(FAST, true)?;
+        let begin = Instant::now();
+        self.set_power(true);
+        let mut radio = self.open_sdio()?;
+        let found = begin.elapsed().as_millis();
+        let loaded = radio::load_sdio(&mut radio, &fw.image, &mut |_| ())?;
+        let runs = begin.elapsed().as_millis();
+        let mut hci = Hci::new(&mut self.uart);
+        while let Err(e) = hci.command_within(op::RESET, &[], Duration::from_millis(100)) {
+            if begin.elapsed().as_millis() > runs + 3000 {
+                return Err(format!("firmware runs, bluetooth: {e}"));
+            }
+        }
+        let answers = begin.elapsed().as_millis();
+        log!("off {off_ms} ms: on sdio after {found} ms, runs {runs} ms, answers {answers} ms, {loaded:?}");
+        Ok([found, runs, answers])
+    }
+
+    fn restarts(&mut self, fw: &Firmware) -> String {
+        let mut times = Vec::new();
+        for (i, off_ms) in RESTARTS.into_iter().enumerate() {
+            self.status(60, &format!("restart {} of {}", i + 1, RESTARTS.len()));
+            match self.quick_start(fw, off_ms) {
+                Ok(t) => times.push(t[2]),
+                Err(e) => log!("off {off_ms} ms: FAILED: {e}"),
+            }
+        }
+        times.sort_unstable();
+        let at = |i: usize| times.get(i).copied().unwrap_or(0);
+        let text = format!("{} of {} restarts ok, {} to {} ms, median {}", times.len(), RESTARTS.len(), at(0), at(times.len().saturating_sub(1)), at(times.len() / 2));
+        log(&text);
+        text
+    }
+
+    /// Hands the running chip to the kernel's Bluetooth stack, as stock does, and lets
+    /// devices pair with it.
     fn kernel_stack(&mut self) -> String {
         self.status(60, "kernel");
         let reset = Hci::new(&mut self.uart).command(op::RESET, &[]);
         log!("reset before the kernel takes over: {reset:x?}");
         msleep(200);
-        let result = match sys::bluetooth_attach(self.uart.file()) {
-            Err(e) => format!("attach: {e}"),
-            Ok(device) => {
-                let begin = Instant::now();
-                loop {
-                    match sys::bluetooth_up(device) {
-                        Ok(info) => break format!("hci{device} up after {} ms, {info}", begin.elapsed().as_millis()),
-                        Err(e) if begin.elapsed() > Duration::from_secs(20) => break format!("hci{device} stays down: {e}"),
-                        Err(_) => msleep(500),
-                    }
-                }
-            }
-        };
+        // Before any device can connect.
+        let services = Listener::new(bluez::PSM_SDP).inspect_err(|e| log!("sdp: {e}")).ok();
+        let result = sys::bluetooth_attach(self.uart.file())
+            .map_err(|e| format!("attach: {e}"))
+            .and_then(|device| set_up_kernel(device as u16))
+            .and_then(|mut mgmt| let_pair(&mut mgmt, services))
+            .unwrap_or_else(|e| format!("FAILED: {e}"));
         if let Err(e) = sys::bluetooth_detach(self.uart.file()) {
             log!("detach: {e}");
         }
         log!("kernel: {result}");
         result
     }
+}
+
+/// Switches the kernel's stack on, with the pairing that dumbfw would use.
+fn set_up_kernel(device: u16) -> Result<Mgmt, String> {
+    use bluez::op;
+    let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
+    let begin = Instant::now();
+    // Refused until the kernel has asked the chip what it is.
+    let info = loop {
+        match mgmt.command(op::READ_INFO, &[]) {
+            Ok(info) => break info,
+            Err(e) if begin.elapsed() > Duration::from_secs(20) => return Err(format!("hci{device}: {e}")),
+            Err(_) => msleep(50),
+        }
+    };
+    log!("kernel: hci{device} known after {} ms, settings {}", begin.elapsed().as_millis(), hex(info.get(9..17).unwrap_or_default()));
+    // No keys on this side, so pairing needs no comparing of numbers. A peripheral,
+    // keyboard.
+    const NO_INPUT_OUTPUT: u8 = 3;
+    let name = bluez::name_params(NAME);
+    let commands: [(&str, u16, &[u8]); 9] = [
+        ("simple pairing", op::SET_SIMPLE_PAIRING, &[1]),
+        ("secure connections", op::SET_SECURE_CONNECTIONS, &[1]),
+        ("bondable", op::SET_BONDABLE, &[1]),
+        ("io capability", op::SET_IO_CAPABILITY, &[NO_INPUT_OUTPUT]),
+        ("name", op::SET_NAME, &name),
+        ("class keyboard", op::SET_CLASS, &[5, 0x40]),
+        ("power", op::SET_POWERED, &[1]),
+        ("connectable", op::SET_CONNECTABLE, &[1]),
+        ("visible", op::SET_DISCOVERABLE, &[1, 0, 0]),
+    ];
+    for (what, opcode, params) in commands {
+        let answer = mgmt.command(opcode, params);
+        log!("kernel: {what}: {:?}", answer.as_ref().map(|a| hex(&a[..a.len().min(4)])));
+        // Without the others, something still works.
+        if matches!(opcode, op::SET_POWERED | op::SET_CONNECTABLE | op::SET_DISCOVERABLE) {
+            answer.map_err(|e| format!("{what}: {e}"))?;
+        }
+    }
+    log!("kernel: ready after {} ms", begin.elapsed().as_millis());
+    Ok(mgmt)
+}
+
+/// Tells devices that ask for our services that there are none, and logs the questions:
+/// they show what a host looks for.
+fn serve_sdp(listener: Listener, stop: &AtomicBool) {
+    let short = Duration::from_millis(200);
+    let mut clients = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        match listener.accept(if clients.is_empty() { short } else { Duration::ZERO }) {
+            Ok(Some(client)) => {
+                log("sdp: a device asks for services");
+                clients.push(client);
+            }
+            Ok(None) => (),
+            Err(e) => {
+                log!("sdp: {e}");
+                msleep(200);
+            }
+        }
+        clients.retain(|client| match bluez::receive(client, Duration::from_millis(50)) {
+            Ok(None) => true,
+            Ok(Some(request)) if !request.is_empty() => {
+                log!("sdp request: {}", hex(&request));
+                use std::io::Write;
+                bluez::sdp_nothing(&request).is_some_and(|answer| (&*client).write_all(&answer).is_ok())
+            }
+            _ => false,
+        });
+    }
+}
+
+/// Echoes over the air: delay and loss of a real link.
+fn ping(peer: Peer, number: usize, stop: &AtomicBool) {
+    // At once, while there is a connection: otherwise this would make one.
+    let mut echo = match Echo::new(&peer) {
+        Ok(e) => e,
+        Err(e) => return log!("device {number}: echo: {e}"),
+    };
+    msleep(3000); // pairing first
+    let (mut times, mut lost) = (Vec::new(), 0);
+    for i in 0..100u8 {
+        if stop.load(Ordering::Relaxed) || lost == 5 {
+            break;
+        }
+        // About a braille line with its headers.
+        let data: Vec<u8> = (0..44).map(|b| b ^ i).collect();
+        match echo.ping(&data, Duration::from_secs(1)) {
+            Ok(Some(t)) => times.push(t),
+            Ok(None) => lost += 1,
+            Err(e) => {
+                log!("device {number}: echo: {e}");
+                break;
+            }
+        }
+        msleep(20);
+    }
+    times.sort_unstable();
+    let ms = |i: usize| times.get(i).map_or(0.0, |t| t.as_secs_f64() * 1000.0);
+    log!("device {number}: {} echoes, {lost} lost, {:.1} to {:.1} ms, median {:.1}", times.len(), ms(0), ms(times.len().saturating_sub(1)), ms(times.len() / 2));
+}
+
+/// Minutes in which a phone or PC can find the reader and pair. The keys are dropped, and
+/// addresses and names of devices stay out of the log: there they are numbers.
+fn let_pair(mgmt: &mut Mgmt, services: Option<Listener>) -> Result<String, String> {
+    let seconds = std::fs::read_to_string("/proc/cmdline")
+        .ok()
+        .and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("bttest_pair=")?.parse().ok()))
+        .unwrap_or(PAIR_SECONDS);
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        if let Some(listener) = services {
+            threads.spawn(|| serve_sdp(listener, &stop));
+        }
+        let result = watch_pairing(mgmt, seconds, |peer, number| {
+            let stop = &stop;
+            threads.spawn(move || ping(peer, number, stop));
+        });
+        stop.store(true, Ordering::Relaxed);
+        feed(60);
+        result
+    })
+}
+
+fn watch_pairing(mgmt: &mut Mgmt, seconds: u64, mut on_connect: impl FnMut(Peer, usize)) -> Result<String, String> {
+    use bluez::op;
+    let mut known: Vec<Peer> = Vec::new();
+    let mut connected: Vec<Peer> = Vec::new();
+    let (mut connections, mut at_once, mut paired, mut failed) = (0, 0, 0, 0);
+    let mut shown = String::new();
+    let mut next_info = Instant::now();
+    let begin = Instant::now();
+    while begin.elapsed().as_secs() < seconds {
+        let left = (seconds - begin.elapsed().as_secs()).div_ceil(5) * 5;
+        let text = format!("pair: {NAME} {left} s - {paired} paired");
+        if text != shown {
+            step(30, &text);
+            shown = text;
+        }
+        if Instant::now() >= next_info {
+            next_info = Instant::now() + Duration::from_secs(5);
+            for peer in &connected {
+                let number = known.iter().position(|k| k == peer).unwrap_or(0) + 1;
+                match mgmt.command(op::GET_CONNECTION_INFO, peer) {
+                    Ok(i) if i.len() >= 10 => log!("device {number}: signal {} dBm, we send at {} of {} dBm", i[7] as i8, i[8] as i8, i[9] as i8),
+                    other => log!("device {number}: connection info {:?}", other.map(|i| i.len())),
+                }
+            }
+        }
+        let Some((code, data)) = mgmt.event(Duration::from_millis(500))? else { continue };
+        let at = (code == ev::NEW_LINK_KEY) as usize;
+        let from_device = matches!(
+            code,
+            ev::NEW_LINK_KEY | ev::CONNECTED | ev::DISCONNECTED | ev::CONNECT_FAILED | ev::PIN_REQUEST | ev::CONFIRM_REQUEST | ev::PAIRING_FAILED
+        );
+        let peer = data.get(at..at + 7).and_then(|p| Peer::try_from(p).ok());
+        let Some(peer) = peer.filter(|_| from_device) else {
+            log!("kernel event {code:02x}, {} bytes", data.len());
+            continue;
+        };
+        let number = known.iter().position(|k| *k == peer).unwrap_or_else(|| {
+            known.push(peer);
+            known.len() - 1
+        }) + 1;
+        let detail = data.get(at + 7).copied().unwrap_or(0);
+        match code {
+            ev::CONNECTED => {
+                connections += 1;
+                connected.push(peer);
+                at_once = at_once.max(connected.len());
+                log!("device {number}: connected, {} at once", connected.len());
+                on_connect(peer, number);
+            }
+            ev::DISCONNECTED => {
+                connected.retain(|c| *c != peer);
+                log!("device {number}: disconnected, reason {detail} (1 timeout, 2 us, 3 them, 4 pairing)");
+            }
+            ev::CONNECT_FAILED => log!("device {number}: connecting failed, status {detail:02x}"),
+            ev::NEW_LINK_KEY => {
+                paired += 1;
+                log!("device {number}: paired, key {}", bluez::key_kind(detail));
+            }
+            ev::PAIRING_FAILED => {
+                failed += 1;
+                log!("device {number}: pairing failed, status {detail:02x}");
+            }
+            ev::CONFIRM_REQUEST => log!("device {number}: confirmed: {:?}", mgmt.command(op::CONFIRM, &peer).map(|_| "ok")),
+            _ => log!("device {number}: wants a PIN, refused: {:?}", mgmt.command(op::PIN_REFUSE, &peer).map(|_| "ok")),
+        }
+    }
+    for (what, opcode, params) in [("invisible", op::SET_DISCOVERABLE, &[0, 0, 0][..]), ("power off", op::SET_POWERED, &[0])] {
+        log!("kernel: {what}: {:?}", mgmt.command(opcode, params).map(|_| "ok"));
+    }
+    Ok(format!("{connections} connections from {} devices, {at_once} at once, {paired} times paired, {failed} failed", known.len()))
 }
 
 fn try_command(hci: &mut Hci, what: &str, opcode: u16, params: &[u8]) -> Option<Vec<u8>> {
@@ -592,6 +772,44 @@ fn serial_test(hci: &mut Hci) -> usize {
     }
     log!("{sent} long names in {:.2} s, {damaged} errors, {} stray bytes", begin.elapsed().as_secs_f64(), hci.skipped);
     lost + damaged
+}
+
+/// Sends data the chip returns: the serial port at full load, both ways at once.
+fn loopback_test(hci: &mut Hci) -> Result<String, String> {
+    const PACKETS: usize = 1000;
+    const UNDERWAY: usize = 4; // the chip has buffers for 5 or more
+    let buffers = hci.command(op::READ_BUFFERS, &[])?;
+    let size = buffers.get(..2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]) as usize).clamp(27, 1021);
+    hci.command(op::WRITE_LOOPBACK, &[1])?;
+    // The chip now reports connections with itself; 1 is the kind for data.
+    let handle = loop {
+        match hci.event(Duration::from_secs(2))? {
+            Some((0x03, d)) if d.len() >= 11 && d[0] == 0 && d[9] == 1 => break u16::from_le_bytes([d[1], d[2]]),
+            Some(_) => (),
+            None => return Err("no connection with itself".into()),
+        }
+    };
+    let packet = |i: usize| -> Vec<u8> { (0..size).map(|b| (b * 31 + i * 7) as u8).collect() };
+    let (mut sent, mut back, mut damaged) = (0, 0, 0);
+    let begin = Instant::now();
+    let mut silent = false;
+    while back < PACKETS && !silent {
+        while sent < PACKETS && sent - back < UNDERWAY {
+            hci.send_data(handle, &packet(sent))?;
+            sent += 1;
+        }
+        match hci.receive_data(Duration::from_secs(1))? {
+            Some(data) => {
+                damaged += (data != packet(back)) as usize;
+                back += 1;
+            }
+            None => silent = true,
+        }
+    }
+    let seconds = begin.elapsed().as_secs_f64();
+    let end = hci.command(op::WRITE_LOOPBACK, &[0]).and_then(|_| hci.command(op::RESET, &[])).map(|_| "ok");
+    log!("loopback off: {end:?}, {} stray bytes", hci.skipped);
+    Ok(format!("{back} of {sent} packets of {size} bytes back, {damaged} damaged, {:.0} kB/s each way", (back * size) as f64 / seconds / 1000.0))
 }
 
 /// Best signal per device. The addresses stay in memory.
@@ -703,7 +921,7 @@ fn run(uart: Tty) {
     log_kernel();
 
     let mut results = Vec::new();
-    let mut shown_to_phone = false;
+    let mut paired = false;
     let attempts = serial.iter().map(|f| (f, true)).chain(sdio.iter().map(|f| (f, false)));
     for (i, (fw, over_serial)) in attempts.enumerate() {
         t.title = format!("{} of {total} {}", i + 3, fw.name);
@@ -727,11 +945,15 @@ fn run(uart: Tty) {
         let result = started.and_then(|(baud, flow)| t.explore(baud, flow));
         let works = result.is_ok();
         let mut text = result.unwrap_or_else(|e| format!("FAILED: {e}"));
-        if works && !shown_to_phone {
-            shown_to_phone = true;
-            let visible = t.be_visible();
-            let kernel = t.kernel_stack();
-            let _ = write!(text, "; {visible}; kernel: {kernel}");
+        if works && !over_serial {
+            let _ = write!(text, "; {}", t.test_more(fw));
+        }
+        if works && !paired {
+            paired = true;
+            // The tests above may have left the chip in any state.
+            let again = if over_serial { Ok((FAST, true)) } else { t.start_sdio(fw) };
+            let kernel = again.map_or_else(|e| format!("FAILED: {e}"), |_| t.kernel_stack());
+            let _ = write!(text, "; kernel: {kernel}");
         }
         t.status(20, if works { "works" } else { "failed" });
         results.push((works, format!("{} over {}: {text}", fw.name, if over_serial { "serial" } else { "sdio" })));
@@ -740,7 +962,7 @@ fn run(uart: Tty) {
         msleep(2000);
     }
     feed(60);
-    t.power_off();
+    t.power_off(300);
     log("==== summary");
     results.iter().for_each(|(_, line)| log(line));
     log_kernel();

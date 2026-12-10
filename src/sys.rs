@@ -244,13 +244,9 @@ pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
     i2c_read(f, reg, I2C_SMBUS_WORD_DATA).map(|d| u16::from_be_bytes([d[0], d[1]]))
 }
 
-// The kernel's Bluetooth stack on a serial port (drivers/bluetooth/hci_uart.h and
-// net/bluetooth/hci_sock.h).
+// The kernel's Bluetooth stack on a serial port (drivers/bluetooth/hci_uart.h).
 const HCIUARTSETPROTO: u32 = ioc(1, b'U' as u32, 200, 4);
 const HCIUARTGETDEVICE: u32 = ioc(2, b'U' as u32, 202, 4);
-const HCIDEVUP: u32 = ioc(1, b'H' as u32, 201, 4);
-const HCIDEVDOWN: u32 = ioc(1, b'H' as u32, 202, 4);
-const HCIGETDEVINFO: u32 = ioc(2, b'H' as u32, 211, 4);
 
 fn set_line_discipline(tty: &File, mut number: libc::c_int) -> io::Result<()> {
     ioctl(tty, libc::TIOCSETD as u32, &mut number)
@@ -269,34 +265,6 @@ pub fn bluetooth_attach(tty: &File) -> io::Result<i32> {
 
 pub fn bluetooth_detach(tty: &File) -> io::Result<()> {
     set_line_discipline(tty, 0)
-}
-
-/// Starts the hci device, which makes the kernel set the chip up; then stops it again.
-/// Returns what the kernel found, without the address.
-pub fn bluetooth_up(device: i32) -> io::Result<String> {
-    const BTPROTO_HCI: libc::c_int = 1;
-    let fd = unsafe { libc::socket(libc::AF_BLUETOOTH, libc::SOCK_RAW | libc::SOCK_CLOEXEC, BTPROTO_HCI) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let socket = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    let number = device as usize as *mut u8;
-    match ioctl(&socket, HCIDEVUP, number) {
-        Err(e) if e.raw_os_error() != Some(libc::EALREADY) => return Err(e),
-        _ => (),
-    }
-    // struct hci_dev_info: dev_id, name, address, flags at 16, features at 21, ACL size
-    // and count at 44, statistics from 52 (received and sent errors first).
-    let mut info = [0u32; 23];
-    info[0] = device as u32;
-    ioctl(&socket, HCIGETDEVINFO, &mut info)?;
-    let bytes: Vec<u8> = info.iter().flat_map(|w| w.to_ne_bytes()).collect();
-    let result = format!(
-        "flags {:x}, features {:02x?}, acl {} x {}, errors {} received {} sent",
-        info[4], &bytes[21..29], info[11] >> 16, info[11] & 0xffff, info[13], info[14]
-    );
-    let _ = ioctl(&socket, HCIDEVDOWN, number);
-    if info[4] & 1 == 1 { Ok(result) } else { Err(io::Error::other(format!("not up: {result}"))) }
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).
@@ -401,6 +369,5 @@ mod tests {
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
         assert_eq!(super::BLKROSET, 0x125d);
         assert_eq!([super::HCIUARTSETPROTO, super::HCIUARTGETDEVICE], [0x4004_55c8, 0x8004_55ca]);
-        assert_eq!([super::HCIDEVUP, super::HCIDEVDOWN, super::HCIGETDEVINFO], [0x4004_48c9, 0x4004_48ca, 0x8004_48d3]);
     }
 }
