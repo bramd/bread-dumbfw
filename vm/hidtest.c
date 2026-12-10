@@ -482,8 +482,15 @@ reader_keys:;
     check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
     check(cells_off(), "power: cells sleep at once", NULL);
     tap(51, 50);
-    check(display_matches(dots, 3000), "a key: the braille returns", NULL);
-    check(!next_key(&g1, &n1, &p1), "that key is not sent", NULL);
+    tap(123, 100);
+    memset(dots, 0x66, sizeof dots);
+    brlapi_writeDots(dots);
+    check(!next_key(&g1, &n1, &p1), "cells off: keys are not sent", NULL);
+    check(cells_off(), "cells off: keys and braille don't wake", NULL);
+    if (write(buttons, power, sizeof power) != sizeof power)
+        perror("buttons write");
+    check(display_matches(dots, 3000), "power again: the newest braille", NULL);
+    key_test("command 1 after power", 51, 0, 11);
     if (write(buttons, power, 2 * sizeof power[0]) != 2 * sizeof power[0])
         perror("buttons write");
     sleep_ms(1500);

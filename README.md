@@ -106,12 +106,14 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the names and gaps are shorter.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 4. Volume and OK are only logged for now.
-5. **Press power** (under 1 s) to let the cells sleep at once. They also sleep after the
-   time set in stock ("sleep timeout", 5 minutes by default): on the status line without
-   a key press, with a PC without a key press or new braille. A blinking cursor doesn't
-   count. Sleeping is only the cells and their voltage off; USB stays connected. Any key
-   wakes them and does nothing else. So do new braille, a connection made or lost, and a
-   charger plugged in or out.
+5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
+   between nothing else wakes them and no key reaches the PC; holding Home or power still
+   works, and only a message that the reader stops is shown. The cells also sleep after
+   the time set in stock ("sleep timeout", 5 minutes by default): on the status line
+   without a key press, with a PC without a key press or new braille. A blinking cursor
+   doesn't count. Any key wakes them from that and does nothing else. So do new braille, a
+   connection made or lost, and a charger plugged in or out. Either way only the cells and
+   their voltage are off; USB stays connected.
 6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to

@@ -7,11 +7,13 @@ pub struct Sleep {
     timeout: Option<f64>,
     active: f64,
     asleep: bool,
+    /// By the user, with power: only power wakes the cells again.
+    by_user: bool,
 }
 
 impl Sleep {
     pub fn new(timeout: Option<f64>, now: f64) -> Sleep {
-        Sleep { timeout, active: now, asleep: false }
+        Sleep { timeout, active: now, asleep: false, by_user: false }
     }
 
     pub fn asleep(&self) -> bool {
@@ -21,16 +23,23 @@ impl Sleep {
     /// Something that keeps the cells awake; returns whether it woke them.
     pub fn activity(&mut self, now: f64) -> bool {
         self.active = now;
-        std::mem::take(&mut self.asleep)
+        !self.by_user && std::mem::take(&mut self.asleep)
+    }
+
+    /// Wakes them even if the user turned them off; returns whether they were asleep.
+    pub fn wake(&mut self, now: f64) -> bool {
+        self.by_user = false;
+        self.activity(now)
     }
 
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
-        self.timeout.is_some_and(|t| now - self.active >= t) && self.start()
+        self.timeout.is_some_and(|t| now - self.active >= t) && !std::mem::replace(&mut self.asleep, true)
     }
 
-    /// Sleeps now, whatever the timeout; returns whether the cells were still awake.
-    pub fn start(&mut self) -> bool {
+    /// The user turns the cells off; returns whether they were still awake.
+    pub fn turn_off(&mut self) -> bool {
+        self.by_user = true;
         !std::mem::replace(&mut self.asleep, true)
     }
 }
@@ -74,8 +83,10 @@ mod tests {
         assert!(!s.due(1099.0) && s.due(1100.0));
         let mut never = Sleep::new(None, 0.0);
         assert!(!never.due(1e9) && !never.asleep());
-        assert!(never.start() && !never.start() && never.asleep());
-        assert!(never.activity(1e9));
+        assert!(never.turn_off() && !never.turn_off());
+        assert!(!never.activity(1e9) && never.asleep());
+        assert!(never.wake(1e9) && !never.asleep() && !never.wake(1e9));
+        assert!(!s.turn_off() && !s.activity(1200.0) && s.asleep()); // also when it slept already
     }
 
     #[test]

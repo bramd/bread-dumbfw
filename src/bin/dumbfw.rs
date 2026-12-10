@@ -91,10 +91,20 @@ impl Shared {
         }
     }
 
-    /// Keeps the cells awake; returns whether they were asleep. If so they are still off,
-    /// until the next refresh.
+    /// Keeps the cells awake, or wakes them unless the user turned them off; returns whether
+    /// it woke them. If so they are still off, until the next refresh.
     fn activity(&mut self) -> bool {
         let woke = self.sleep.activity(now());
+        self.woken(woke)
+    }
+
+    /// Wakes the cells whoever turned them off: for power, and before the reader stops.
+    fn wake(&mut self) -> bool {
+        let woke = self.sleep.wake(now());
+        self.woken(woke)
+    }
+
+    fn woken(&mut self, woke: bool) -> bool {
         if woke {
             self.shown = None;
             say("cells: awake");
@@ -193,6 +203,7 @@ fn notice(text: &str) {
 
 /// Shown until something else replaces it: errors, installing, switching off.
 fn announce(text: &str) {
+    fw().state.lock().unwrap().wake();
     message(text, f64::INFINITY);
 }
 
@@ -373,9 +384,9 @@ struct Keys {
     map: [u8; 128],
     scan_down: [bool; 128],
     sent: [bool; 128],  // the host knows it is down
-    muted: [bool; 128], // down since it woke the cells, or pressed along with such a key
+    muted: [bool; 128], // pressed while the cells were off, or along with such a key
     reported: [bool; 128],
-    woke_button: Option<u16>, // a button held since it woke the cells
+    woke_button: Option<u16>, // a button held since the cells were off
     home_down: bool,
     home_since: f64,
     view_changed: bool, // the main loop updates the cells
@@ -406,14 +417,18 @@ impl Keys {
         let scan = (raw & 0x7f) as usize;
         let down = raw & 0x80 != 0;
         let code = self.map[scan];
-        let woke = down && fw().state.lock().unwrap().activity();
-        self.view_changed |= woke;
+        let asleep = down && {
+            let mut st = fw().state.lock().unwrap();
+            let asleep = st.sleep.asleep();
+            self.view_changed |= st.activity();
+            asleep
+        };
         if self.scan_down[scan] == down {
             return;
         }
         self.scan_down[scan] = down;
-        // What wakes the cells does nothing else: the whole chord, until all its keys are up.
-        let muted = if down { woke || self.woke_button.is_some() || self.muted.contains(&true) } else { self.muted[scan] };
+        // With the cells off a key wakes them at most: the whole chord, until all its keys are up.
+        let muted = if down { asleep || self.woke_button.is_some() || self.muted.contains(&true) } else { self.muted[scan] };
         self.muted[scan] = down && muted;
         if code == 0 {
             if !std::mem::replace(&mut self.reported[scan], true) {
@@ -745,9 +760,12 @@ fn main() {
                     continue;
                 }
                 if ev.value == 1 {
-                    if fw().state.lock().unwrap().activity() {
-                        (keys.view_changed, keys.woke_button) = (true, Some(ev.code));
+                    let mut st = fw().state.lock().unwrap();
+                    if st.sleep.asleep() {
+                        keys.woke_button = Some(ev.code);
                     }
+                    keys.view_changed |= if ev.code == KEY_POWER { st.wake() } else { st.activity() };
+                    drop(st);
                     say!("button {}", sys::key_name(ev.code));
                 }
                 let woke = keys.woke_button == Some(ev.code);
@@ -758,7 +776,7 @@ fn main() {
                     // Longer is a power-off that was called off.
                     if ev.value == 0 && power_down && !woke && ev.time - power_since < 1.0 {
                         let mut st = fw().state.lock().unwrap();
-                        if st.sleep.start() {
+                        if st.sleep.turn_off() {
                             st.cells_off();
                         }
                     }
