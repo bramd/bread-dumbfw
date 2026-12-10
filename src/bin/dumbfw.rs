@@ -730,23 +730,7 @@ fn main() {
                 }
             }
         }
-        if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-            keypad = None;
-        }
-        if p[1].revents & libc::POLLIN != 0 {
-            for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
-                match (ev.kind, ev.code) {
-                    (EV_MSC, MSC_SCAN) => keys.handle_scan(ev.value, ev.time),
-                    (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
-                    (EV_SYN, SYN_DROPPED) => {
-                        say("keypad events lost");
-                        keys.release_all();
-                        confirm_down = false;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        // Before the keypad: a button let go must not count as held along with a later key.
         if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
             buttons = None;
         }
@@ -782,6 +766,23 @@ fn main() {
                     }
                     power_down = ev.value != 0;
                     power_since = ev.time;
+                }
+            }
+        }
+        if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+            keypad = None;
+        }
+        if p[1].revents & libc::POLLIN != 0 {
+            for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
+                match (ev.kind, ev.code) {
+                    (EV_MSC, MSC_SCAN) => keys.handle_scan(ev.value, ev.time),
+                    (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
+                    (EV_SYN, SYN_DROPPED) => {
+                        say("keypad events lost");
+                        keys.release_all();
+                        confirm_down = false;
+                    }
+                    _ => {}
                 }
             }
         }
