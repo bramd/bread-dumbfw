@@ -104,13 +104,24 @@ pub fn power_off() -> io::Error {
 /// given offsets. Only pass status registers without read side effects: reading
 /// ISR (0x4c) would clear pending GPIO interrupts.
 pub fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
+    let base = 0x200 + bank * 0x200;
+    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
+}
+
+/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
+pub fn read_soc_id() -> io::Result<(u32, u32)> {
+    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
+    Ok((ids[0], ids[1]))
+}
+
+/// Reads 32-bit registers at the given offsets in one page of physical memory.
+fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
     let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), 0xfffff000u32 as libc::off_t) };
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
     if p == libc::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
-    let base = 0x200 + bank * 0x200;
-    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add((base + off) / 4).read_volatile() }).collect();
+    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add(off / 4).read_volatile() }).collect();
     unsafe { libc::munmap(p, 4096) };
     Ok(values)
 }
@@ -159,6 +170,7 @@ pub fn key_name(code: u16) -> String {
 
 // I2C (linux/i2c-dev.h, linux/i2c.h).
 const I2C_SLAVE: u32 = 0x0703;
+const I2C_SLAVE_FORCE: u32 = 0x0706;
 const I2C_SMBUS: u32 = 0x0720;
 
 #[repr(C)]
@@ -171,6 +183,16 @@ struct I2cSmbusIoctlData {
 
 /// Opens the I2C bus whose device-tree node path contains `node` and selects `addr`.
 pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
+    i2c_open_with(I2C_SLAVE, node, addr)
+}
+
+/// Like `i2c_open`, also for a chip a kernel driver is using. Only for reading
+/// registers without side effects.
+pub fn i2c_open_shared(node: &str, addr: u32) -> Option<File> {
+    i2c_open_with(I2C_SLAVE_FORCE, node, addr)
+}
+
+fn i2c_open_with(select: u32, node: &str, addr: u32) -> Option<File> {
     for bus in 0..8 {
         let link = format!("/sys/class/i2c-dev/i2c-{bus}/device/of_node");
         let Ok(target) = std::fs::read_link(&link) else { continue };
@@ -178,19 +200,29 @@ pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
             continue;
         }
         let f = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/i2c-{bus}")).ok()?;
-        ioctl(&f, I2C_SLAVE, addr as usize as *mut u8).ok()?;
+        ioctl(&f, select, addr as usize as *mut u8).ok()?;
         return Some(f);
     }
     None
 }
 
-pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
+fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
     const I2C_SMBUS_READ: u8 = 1;
-    const I2C_SMBUS_BYTE_DATA: u32 = 2;
     let mut data = [0u8; 34];
-    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
+    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size, data: &mut data };
     ioctl(f, I2C_SMBUS, &mut args).ok()?;
-    Some(data[0])
+    Some(data)
+}
+
+pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
+    const I2C_SMBUS_BYTE_DATA: u32 = 2;
+    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])
+}
+
+/// A 16-bit register of a chip that sends the high byte first.
+pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
+    const I2C_SMBUS_WORD_DATA: u32 = 3;
+    i2c_read(f, reg, I2C_SMBUS_WORD_DATA).map(|d| u16::from_be_bytes([d[0], d[1]]))
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).

@@ -82,6 +82,9 @@ On the stick:
 - `dumbfw-keymap.txt` is the key map. Keep it: the firmware reads it from the stick.
 - `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the USB-C
   switch state: TUSB320 registers, PIO A/B levels and `/sys/kernel/debug/gpio`.
+  Its `chip ids` section tells hardware versions apart: SoC, cell type, USB-C
+  controller, charger, fuel gauge, keypad firmware, codec and eMMC, without serial
+  numbers. It is written before the first prompt.
 
 ### 2. Firmware (`out/flash-dumbfw`)
 

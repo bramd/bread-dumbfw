@@ -2,7 +2,7 @@
 //! Key tester: PID 1 of a USB-booted image. Prompts for each key on the cells and
 //! records the keypad controller's raw scan codes, so the dumb firmware gets a
 //! complete key map without vendor files. Also records, read-only, the USB-C switch
-//! state the bootloader leaves behind.
+//! state the bootloader leaves behind and which chips and revisions the reader has.
 //!
 //! Writes to the stick: dumbfw-keymap.txt (the firmware's format), keytest-log.txt.
 
@@ -256,6 +256,72 @@ fn capture_usb_state(log: &mut String, label: &str) {
     }
 }
 
+/// Read-only: chip IDs and revisions, to tell hardware versions apart. Leaves out the
+/// serial numbers in the EEPROM and eMMC, so the log can be shared.
+fn capture_chip_ids(log: &mut String) {
+    const I2C0: &str = "i2c@f0014000";
+    const I2C2: &str = "i2c@f801c000";
+    log.push_str("--- chip ids (--: no answer)\n");
+    let model = dumbfw::read_file("/proc/device-tree/model").unwrap_or_default();
+    let _ = writeln!(log, "board file: {}", model.trim_end_matches('\0'));
+    match sys::read_soc_id() {
+        Ok((cidr, exid)) => {
+            let _ = writeln!(log, "soc: cidr {cidr:08x} exid {exid:08x} (SAMA5D31: exid 00444300), revision {}", cidr & 0x1f);
+        }
+        Err(e) => {
+            let _ = writeln!(log, "soc: /dev/mem read failed: {e}");
+        }
+    }
+
+    // Same paths as bread-model. Byte 68 is the cell type, also when bread-model refuses it.
+    let eeprom = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+    match eeprom {
+        Some(e) if e.len() > 68 => {
+            let _ = writeln!(
+                log,
+                "eeprom: format {} cells {} keyboard {} model {} cell type {} (0 KGS_HV513, 1 KGS_HV509, 2 HW_HV509, 255 unset)",
+                e[4], e[5], e[6], e[7], e[68]
+            );
+        }
+        _ => log.push_str("eeprom: --\n"),
+    }
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let cells_model = cmdline.split_whitespace().find(|t| t.starts_with("cells_model="));
+    let _ = writeln!(log, "bootloader: {}", cells_model.unwrap_or("no cells_model"));
+
+    let byte = |f: &Option<File>, reg| {
+        f.as_ref().and_then(|f| sys::i2c_read_byte(f, reg)).map_or("--".into(), |v| format!("{v:02x}"))
+    };
+    let word = |f: &Option<File>, reg| {
+        f.as_ref().and_then(|f| sys::i2c_read_word(f, reg)).map_or("----".into(), |v| format!("{v:04x}"))
+    };
+    // Linux reads the revision at 0xa0 on the TUSB320L only.
+    let usbc = sys::i2c_open(I2C2, 0x60);
+    let _ = writeln!(log, "usb-c tusb320: reg a0 {} (revision on the TUSB320L)", byte(&usbc, 0xa0));
+    let charger = sys::i2c_open(I2C0, 0x6a);
+    let _ = writeln!(log, "charger bq2589x: reg 14 {} (bits 5:3 part: 7 BQ25895, 3 BQ25890, 0 BQ25896; bits 1:0 revision)", byte(&charger, 0x14));
+    let gauge = sys::i2c_open(I2C0, 0x36);
+    let _ = writeln!(log, "fuel gauge rt9428: reg 08 {} (version on the MAX17048)", word(&gauge, 0x08));
+    // The kernel's drivers hold the next two.
+    let keypad = sys::i2c_open_shared(I2C2, 0x08);
+    let _ = writeln!(log, "keypad stm32: reg 00 {} (high digit: keyboard type) reg 01 {} (firmware version)", byte(&keypad, 0), byte(&keypad, 1));
+    let codec = sys::i2c_open_shared(I2C2, 0x1c);
+    let _ = writeln!(
+        log,
+        "codec rt5640: reg 00 {} (bits 2:1: 0 RT5639, 2 RT5640, 3 RT5642) fd {} fe {} ff {} (RT5640 family: 6231)",
+        word(&codec, 0x00), word(&codec, 0xfd), word(&codec, 0xfe), word(&codec, 0xff)
+    );
+
+    log.push_str("emmc:");
+    for name in ["name", "manfid", "oemid", "date", "hwrev", "fwrev", "prv", "rev"] {
+        let value = dumbfw::read_file(&format!("/sys/block/mmcblk0/device/{name}"));
+        let _ = write!(log, " {name} {}", value.as_deref().unwrap_or("--"));
+    }
+    log.push('\n');
+}
+
 fn main() {
     if std::process::id() != 1 {
         std::process::exit(1);
@@ -287,6 +353,13 @@ fn main() {
             break;
         }
         msleep(50);
+    }
+    // After the wait: the keypad driver resets its controller while it starts. Written
+    // at once, so it is on the stick even if the test is cut short.
+    capture_chip_ids(&mut log);
+    match dumbfw::append_file(&log_path(), log.as_bytes()) {
+        Ok(()) => log.clear(),
+        Err(e) => say!("writing {} failed: {e}", log_path()),
     }
     match keypad {
         None => {
