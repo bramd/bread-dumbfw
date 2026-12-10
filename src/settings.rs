@@ -4,7 +4,7 @@
 
 use crate::{now, partition, say};
 
-const PART: &str = "/dev/mmcblk0p6";
+pub const PART: &str = "/dev/mmcblk0p6";
 const CONFIG: &str = "userprofile/globalConfig.xml";
 const USER_TIME: &str = "userprofile/userTime.xml";
 /// The larger one, globalConfig.xml, is about 4 kB.

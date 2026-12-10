@@ -60,6 +60,7 @@ static int make_buttons(void)
         return -1;
     ioctl(fd, UI_SET_EVBIT, EV_KEY);
     ioctl(fd, UI_SET_KEYBIT, KEY_POWER);
+    ioctl(fd, UI_SET_KEYBIT, KEY_VOLUMEUP);
     struct uinput_setup setup = {.id = {.bustype = BUS_HOST}, .name = "dumbfw-buttons"};
     if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
         close(fd);
@@ -420,6 +421,181 @@ static void switch_test(void)
     check_shows(STATUS("⠤", "⣎⣱"), "both switched");
 }
 
+#define NAME2 "⠏⠓⠕⠝⠑"
+#define NAME4 "⡞⠑⠎⠞⠄⠎ ⡏⡉ ⠷⠆⠾"
+#define EMPTY "⠑⠍⠏⠞⠽"
+#define SAYS(slot, device) slot "⠱ " device
+#define CONNECTION_KEY 78 /* the first of three */
+#define BT1 "⠃⠞⠂"
+#define BT2 "⠃⠞⠆"
+#define BT3 "⠃⠞⠒"
+#define BT4 "⠃⠞⠲"
+#define BT5 "⠃⠞⠢"
+#define SLOT(name, bluetooth, keyboard) "⡃⡊ ⠲⠴⡭  " name " " bluetooth "  ⠤⠤⠤⠩      " keyboard
+#define BRAILLE_DISPLAY "⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽"
+
+/* Home with command key 1 to 6. */
+static void home_command(int n, long ms)
+{
+    scan(123, 1);
+    scan(50 + n, 1);
+    sleep_ms(ms);
+    scan(50 + n, 0);
+    scan(123, 0);
+}
+
+static void volume_up(int buttons)
+{
+    struct input_event ev[] = {
+        {.type = EV_KEY, .code = KEY_VOLUMEUP, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_VOLUMEUP, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, ev, sizeof ev) != sizeof ev)
+        perror("buttons write");
+}
+
+/* The braille keyboard: Home with one space bar. */
+static void home_space(unsigned int space, long ms)
+{
+    scan(123, 1);
+    scan(space, 1);
+    sleep_ms(ms);
+    scan(space, 0);
+    scan(123, 0);
+}
+
+/* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
+ * 4. No device can connect yet. Ends with slot 5 active and a device in slot 2 only. */
+static void slots_test(int buttons)
+{
+    unsigned char on[CELLS], off[CELLS];
+    check(shows(SLOT(BT2, "⠤", "⣮⣵"), 60000), "remembered: slot 2", NULL);
+    sleep_ms(12000);
+    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "a PC there from the start doesn't take over");
+
+    volume_up(buttons);
+    check_says("bluetooth starting", 5000);
+    check(shows(SAYS(BT4, NAME4), 20000), "volume up: past the empty slot 3", NULL);
+    sleep_ms(2000);
+    check(shows(SAYS(BT4, NAME4), 0), "for 3 s", NULL);
+    sleep_ms(1500);
+    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "slot 4: a device, not connected");
+    tap(CONNECTION_KEY, 50);
+    check_shows(NAME4, "routing key: its name");
+    sleep_ms(3500);
+    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "slot 4 after its name");
+    tap(CONNECTION_KEY + 2, 50);
+    check_shows(NAME4, "the last of the three routing keys");
+
+    /* Quickly: the kernel used to lose a command now and then. */
+    braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠝");
+    braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
+    int switched = 0;
+    for (int i = 0; i < 40; i++) {
+        tap(BLUETOOTH_KEY, 20);
+        switched += display_matches(off, 3000);
+        sleep_ms(200); /* saving */
+        tap(BLUETOOTH_KEY, 20);
+        switched += display_matches(on, 3000);
+        sleep_ms(200);
+    }
+    check(switched == 80, "bluetooth off and on 40 times", NULL);
+
+    volume_up(buttons);
+    check_says("usb", 2000);
+    sleep_ms(3000);
+    check_shows(BRAILLE_DISPLAY, "usb: connected");
+    tap(123, 100);
+    check_shows(STATUS("⣤", "⣮⣵"), "usb: status line");
+    tap(CONNECTION_KEY, 50);
+    sleep_ms(500);
+    check_shows(STATUS("⣤", "⣮⣵"), "usb has no name to show");
+    volume_up(buttons);
+    check_shows(SAYS(BT2, NAME2), "volume up: round to slot 2");
+    tap(124, 50);
+    check_says("usb", 2000);
+    tap(124, 50);
+    check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
+
+    home_command(3, 100);
+    check_shows(SAYS(BT3, EMPTY), "home and command 3");
+    sleep_ms(3500);
+    check_shows(SLOT(BT3, "⣤", "⣮⣵"), "slot 3: empty");
+    home_command(6, 100);
+    check_says("usb", 2000);
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "home and command 6: usb");
+    home_space(49, 100);
+    check_says("perkins on", 2000);
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "home and space: home does nothing else");
+    home_space(50, 2500);
+    sleep_ms(500);
+    check_shows(BRAILLE_DISPLAY, "home and space for 2.5 s does nothing");
+    home_space(50, 100);
+    check_says("perkins off", 2000);
+    sleep_ms(500);
+    home_command(1, 2500);
+    check_shows(SAYS(BT1, EMPTY), "held for 2.5 s: slot 1, and no reboot");
+    scan(123, 1);
+    scan(52, 1);
+    scan(53, 1);
+    sleep_ms(100);
+    scan(53, 0);
+    scan(52, 0);
+    scan(123, 0);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "two command keys do nothing");
+
+    set_authorized(0);
+    sleep_ms(1500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "slot 1: usb leaves");
+    set_authorized(1);
+    check_says("usb", 5000);
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "usb took over from an idle slot");
+
+    scan(123, 1);
+    scan(54, 1);
+    check_says("pairing", 5000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT4, "⣉", "⣮⣵"), "command 4 held: pairing");
+    scan(54, 0);
+    scan(123, 0);
+    set_authorized(0);
+    sleep_ms(1500);
+    set_authorized(1);
+    sleep_ms(1500);
+    check_shows(SLOT(BT4, "⣉", "⣮⣵"), "pairing goes on");
+    tap(KEYBOARD_KEY, 50);
+    check_says("pairing stopped", 2000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT4, "⣤", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
+    home_command(5, 3300);
+    check_says("pairing", 1000);
+    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "pairing slot 5", NULL);
+    volume_up(buttons);
+    check_says("pairing stopped", 2000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
+
+    airplane_chord(100);
+    check_says("airplane mode on", 5000);
+    sleep_ms(500);
+    home_command(2, 100);
+    check_says("airplane mode is on", 2000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "airplane mode: slot 2, bluetooth stays off");
+    home_command(2, 3300);
+    check_says("airplane mode is on", 2000);
+    sleep_ms(3500);
+    airplane_chord(100);
+    check_says("airplane mode off", 5000);
+    sleep_ms(7000);
+    check_shows(SLOT(BT2, "⣶", "⣮⣵"), "slot 2 kept its device");
+    home_command(5, 100); /* saved though the reader restarts right away */
+    check_shows(SAYS(BT5, EMPTY), "slot 5");
+}
+
 /* A dead chip, and a profile partition marked as damaged. */
 static void failure_test(void)
 {
@@ -432,6 +608,11 @@ static void failure_test(void)
     check_says("perkins on unsaved", 5000);
     sleep_ms(3000);
     check_shows(STATUS("⠤", "⣎⣱"), "unsaved, but switched");
+    home_command(2, 100);
+    check_says("bluetooth starting", 2000);
+    check_says("bluetooth failed", 30000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");
     airplane_chord(100);
     check_says("airplane mode on unsaved", 5000);
 }
@@ -452,6 +633,10 @@ int main(int argc, char **argv)
     int buttons = make_buttons();
     check(buttons >= 0, "uinput buttons created", strerror(errno));
 
+    if (has_arg(argc, argv, "--slots")) {
+        slots_test(buttons);
+        goto done;
+    }
     int switches = has_arg(argc, argv, "--switches");
     if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--saving")) {
         /* Without BRLTTY: connected, so Home switches to the status. */
@@ -605,6 +790,14 @@ reader_keys:;
     scan(124, 1);
     scan(124, 0);
     check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
+    check_says("usb", 0); /* there is nothing else to go to */
+    if (has_arg(argc, argv, "--sleep-test")) {
+        home_command(1, 100);
+        check_says("no bluetooth yet", 2000);
+        check(!next_key(&g1, &n1, &p1), "home and command 1 are not sent", NULL);
+        sleep_ms(3000);
+        key_test("command 1 without home", 51, 0, 11);
+    }
 
     scan(5, 1); /* not in the keymap: firmware drops it */
     scan(5, 0);

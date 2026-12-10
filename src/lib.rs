@@ -7,6 +7,7 @@ pub mod clock;
 pub mod emmc;
 pub mod hci;
 pub mod hid;
+pub mod hosts;
 pub mod partition;
 pub mod radio;
 pub mod settings;
@@ -103,14 +104,31 @@ pub fn nabcc(c: char) -> u8 {
         'a'..='z' => LETTERS[c as usize - 'a' as usize],
         'A'..='Z' => LETTERS[c as usize - 'A' as usize] | 0x40,
         '0'..='9' => DIGITS[c as usize - '0' as usize],
-        ' ' => 0,
-        '.' => 0x28,
-        '-' => 0x24,
-        ':' => 0x31,
-        '%' => 0x29,
-        _ => 0x3f,
+        ' '..='~' => SIGNS.iter().find(|s| s.0 == c).map_or(0, |s| s.1),
+        // For names of devices.
+        '‘' | '’' => nabcc('\''),
+        '“' | '”' => nabcc('"'),
+        '–' | '—' => nabcc('-'),
+        '\u{a0}' => 0,
+        _ => match LATIN.iter().find(|l| l.1.contains(c)) {
+            Some((plain, _)) => nabcc(*plain),
+            None => 0x3f,
+        },
     }
 }
+
+const SIGNS: [(char, u8); 32] = [
+    ('!', 0x2e), ('"', 0x10), ('#', 0x3c), ('$', 0x2b), ('%', 0x29), ('&', 0x2f), ('\'', 0x04), ('(', 0x37),
+    (')', 0x3e), ('*', 0x21), ('+', 0x2c), (',', 0x20), ('-', 0x24), ('.', 0x28), ('/', 0x0c), (':', 0x31),
+    (';', 0x30), ('<', 0x23), ('=', 0x3f), ('>', 0x1c), ('?', 0x39), ('@', 0x48), ('[', 0x6a), ('\\', 0x73),
+    (']', 0x7b), ('^', 0x58), ('_', 0x38), ('`', 0x08), ('{', 0x2a), ('|', 0x33), ('}', 0x3b), ('~', 0x18),
+];
+
+/// Letters shown without their accent.
+const LATIN: [(char, &str); 14] = [
+    ('a', "àáâãäå"), ('c', "ç"), ('e', "èéêë"), ('i', "ìíîï"), ('n', "ñ"), ('o', "òóôõöø"), ('u', "ùúûü"),
+    ('A', "ÀÁÂÃÄÅ"), ('C', "Ç"), ('E', "ÈÉÊË"), ('I', "ÌÍÎÏ"), ('N', "Ñ"), ('O', "ÒÓÔÕÖØ"), ('U', "ÙÚÛÜ"),
+];
 
 /// Padded with blanks so shorter text fully replaces what was shown before.
 pub fn text_cells(text: &str) -> [u8; 40] {
@@ -333,6 +351,12 @@ mod tests {
         let cells = super::text_cells("xX%:-⢎⡱⠀⣿");
         assert_eq!(cells[..9], [0x2d, 0x6d, 0x29, 0x31, 0x24, 0x8e, 0x71, 0, 0xff]);
         assert!(cells[9..].iter().all(|&c| c == 0));
+        assert_eq!(super::text_cells("Zoë’s (2)")[..9], super::text_cells("Zoe's (2)")[..9]);
+        // Each sign of ASCII has its own cell.
+        let mut all: Vec<u8> = (' '..='~').map(super::nabcc).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 95);
     }
 
     #[test]

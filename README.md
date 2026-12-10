@@ -16,6 +16,7 @@ What is here:
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack. Nothing can connect yet | In QEMU with a simulated chip |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
+| `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille | `cargo test`; in QEMU without Bluetooth devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
 | `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
@@ -60,6 +61,8 @@ Nothing in it needs privileges or KVM.
   - The keyboard, Bluetooth and airplane mode are switched with keys. The simulated chip
     really starts and stops, its firmware is loaded once, and again after it crashes, and
     stock's file changes in those settings only.
+  - The slots, pairing mode, volume keys and remembered connection work with keys, without
+    devices. Connected devices are only covered by `cargo test`.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - Five times the VM is killed while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
@@ -121,14 +124,18 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    connected and falling for disconnected. Disconnected, the status line returns.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
-   - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
-     USB-C port took the wrong role; Bluetooth on ⣤ or off ⠤ (nothing can connect to it
-     yet); the battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20
-     cells the names and gaps are shorter.
+   - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
+     battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
+     names and gaps are shorter.
+     - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
+       role, or `bt1` to `bt5` for a Bluetooth slot.
+     - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
+       connected, ⣉ pairing.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it for 3 s, and it is saved in stock's settings:
-   - The keyboard (either of its two cells): `perkins on` or `perkins off`.
+   - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
+     space bar, under 1 s, does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip
      needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed` nothing is saved. In airplane
      mode it stays off: `airplane mode is on`.
@@ -142,7 +149,23 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 
    When the reader starts with Bluetooth on, there is no message: its symbol is ⠤ until the
    chip is ready.
-4. Volume and OK are only logged for now.
+4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). **No
+   device can pair or connect yet**: the slots, messages and pairing mode are there, the
+   Bluetooth behind them is not.
+   - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
+     Press Home first. `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the
+     braille of that device, or the status line if it isn't connected. A slot turns Bluetooth on, except in airplane mode.
+   - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
+   - **Volume up and down** go round `bt1` to `bt5` and `usb`, past slots without a device.
+   - **Hold Home with command 1 to 5 for 3 s** to pair: the slot's old device is removed,
+     `pairing` shows for 3 s, and then the status line with, say, `bt4 ⣉`. Any key or button stops it and does nothing
+     else, and so do 3 minutes without a device: `pairing stopped`.
+   - When the device in use disconnects, the status line returns.
+   - A PC that is plugged in takes over if the slot in use isn't connected.
+   - The connection in use is remembered when the reader restarts. A PC that is already
+     plugged in doesn't take over from it in the first 10 s.
+
+   OK is only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC; holding Home or power still
    works, and only a message that the reader stops is shown. The cells also sleep after
@@ -239,9 +262,15 @@ resets the reader to stock.
   as the exit key: code 255 in the key map, never sent to the host.
 - **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
-  model with the stock DT's pins and pin settings. Volume is meant for switching hosts
-  once Bluetooth exists. The exception is volume down on the BI 40X: keypad scan 124,
-  code 254 in the key map, and like the others never sent to the host.
+  model with the stock DT's pins and pin settings. The exception is volume down on the
+  BI 40X: keypad scan 124, code 254 in the key map, and like the others never sent to the
+  host.
+- **Connections:** `src/hosts.rs` has the slots, pairing mode and each host's own braille,
+  so that switching shows it at once. Only the active host gets keys. The slots and the
+  active one are in `userprofile/dumbfw-slots.txt` on stock's profile partition, saved 2 s
+  after a change or before a restart. Stock's own list of devices
+  (`wirelessprofile/known_hid_devices.json`) has no slots, and stock drops fields it
+  doesn't know. Names and addresses of devices never go to the log.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
   on the cells. The battery and charger are read at each new second, plus once when Home,
   a thumb key or the connection changes the view; the USB-C controller at least four times
@@ -282,7 +311,8 @@ resets the reader to stock.
   is loaded over SDIO the first time Bluetooth goes on. That takes 3 s, 2 of which the
   firmware needs to start. After that, on and off only switch the radio: the chip keeps
   its power and firmware. If it stops answering, its power goes off and the firmware is
-  loaded again. A setting is saved only after the radio has really gone on or off. The
+  loaded again. `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that made that
+  happen now and then. A setting is saved only after the radio has really gone on or off. The
   chip is powered off before a reboot, so stock finds it as after a cold start.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo

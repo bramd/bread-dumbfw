@@ -4,8 +4,9 @@
 # 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
 #    so it must come out byte for byte the same.
 # 3. Switching the keyboard, Bluetooth and airplane mode, saved in stock's file.
-# 4. A dead chip and a damaged profile partition: nothing is written.
-# 5. The power failing while settings are saved.
+# 4. Bluetooth slots, pairing mode and the remembered connection, without devices.
+# 5. A dead chip and a damaged profile partition: nothing is written.
+# 6. The power failing while settings are saved.
 # Usage: run-pid1.sh WORK_DIR
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -118,6 +119,23 @@ compare 's/\(Bluetooth.*\)true/\1false/; s/\(Perkins.*\)1/\10/' "$profile" || ba
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'User: *1000 .*' || bad "another owner"
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'Mode: *0640' || bad "other permissions"
 debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep dumbfw && bad "a temporary file is left"
+
+echo "== slots"
+slots=$tree/userprofile/dumbfw-slots.txt
+printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$slots"
+sed -i '/Bluetooth/s/true/false/' "$config"
+make_profile
+make_stick
+run slots $with_profile
+debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
+printf 'active bt5\nbt2 00:00:5E:00:53:02 phone\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
+if grep -aE '00:00:5E|dumbfw: .*(phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
+[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
+compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
+e2fsck -fn "$profile" || bad "the profile partition is damaged"
+rm "$slots"
+sed -i '/Bluetooth/s/false/true/' "$config"
+# The file doesn't exist yet in the next one, nor on a reader.
 
 echo "== dead chip, damaged profile partition"
 make_profile

@@ -64,7 +64,8 @@ fn has_errors(part: &str) -> io::Result<bool> {
     Ok(u16::from_le_bytes(state) & ERROR_FS != 0)
 }
 
-/// Replaces the text file `name` by what `change` makes of it; None leaves it alone. The
+/// Replaces the text file `name` by what `change` makes of it; None leaves it alone. A
+/// missing file counts as an empty one, but its folder must be there. The
 /// partition is only writable and mounted meanwhile. Afterwards the file is read back.
 pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
     let _mounted = lock();
@@ -91,11 +92,14 @@ pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) 
 
 /// A new file takes the old one's place once it is on the disk.
 fn replace(path: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<Option<String>, String> {
-    let old = fs::symlink_metadata(path).map_err(err("file"))?;
-    if !old.is_file() {
-        return Err("not a plain file".into());
-    }
-    let Some(text) = change(&read_text(path, max)?)? else { return Ok(None) };
+    let old = match fs::symlink_metadata(path) {
+        Ok(old) if !old.is_file() => return Err("not a plain file".into()),
+        Ok(old) => Some(old),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(err("file")(e)),
+    };
+    let old_text = if old.is_some() { read_text(path, max)? } else { String::new() };
+    let Some(text) = change(&old_text)? else { return Ok(None) };
     if text.len() as u64 > max {
         return Err("the new file is too large".into());
     }
@@ -104,8 +108,10 @@ fn replace(path: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<Stri
     let written = (|| {
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         f.write_all(text.as_bytes())?;
-        fchown(&f, Some(old.uid()), Some(old.gid()))?;
-        f.set_permissions(old.permissions())?;
+        if let Some(old) = &old {
+            fchown(&f, Some(old.uid()), Some(old.gid()))?;
+            f.set_permissions(old.permissions())?;
+        }
         f.sync_all()?;
         fs::rename(&new, path)
     })();
@@ -156,9 +162,12 @@ mod tests {
         assert!(replace(&path, 10, |_| Err("no".into())).is_err());
         assert!(replace(&path, 10, |_| Ok(Some("x".repeat(11)))).is_err());
         assert!(replace(&path, 3, |_| unreachable!()).is_err());
-        assert!(replace(&format!("{path}.missing"), 10, |_| unreachable!()).is_err());
+        assert_eq!(replace(&format!("{path}.missing"), 10, |old| Err(format!("<{old}>"))), Err("<>".into()));
+        assert!(replace(&format!("{path}.no/folder"), 10, |_| Ok(Some("x".into()))).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "old+new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(replace(&format!("{path}.missing"), 10, |_| Ok(Some("x".into()))), Ok(Some("x".into())));
+        assert_eq!(fs::read_to_string(format!("{path}.missing")).unwrap(), "x");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
