@@ -12,8 +12,10 @@
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN};
+use dumbfw::clock::Clock;
 use dumbfw::settings::{self, Settings};
-use dumbfw::{cells, emmc, msleep, now, say, show, sound, STICK};
+use dumbfw::status::{self, Info, Link};
+use dumbfw::{cells, emmc, msleep, now, say, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -23,34 +25,111 @@ use std::sync::{Condvar, Mutex, OnceLock};
 const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
 const FFS: &str = "/dev/ffs-hid";
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
-/// Not a HumanWare key: Home is our exit and never reaches the host.
+/// Not a HumanWare key: Home switches to the status and back, or held, is our exit.
 const HOME_CODE: u8 = 255;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 const VOLUME_DOWN_CODE: u8 = 254;
+
+/// HumanWare codes: previous, left, right, next.
+const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
+/// On the cells while connected, until the screen reader sends braille.
+const FALLBACK: &str = "braille display";
 
 struct Model {
     eeprom: &'static str, // bread-model output
     pid: u16,
     product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
+    short: &'static str,   // on the status line: 3 cells on 20-cell models
 }
 
 const MODELS: &[Model] = &[
-    Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X" },
-    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X" },
-    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40" },
-    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40" }, // guess: no known PID of its own
-    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20" },
-    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne" },
-    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware" },
+    Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X" },
+    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "20X" },
+    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" },
+    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" }, // guess: no known PID of its own
+    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "C20" },
+    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "ONE" },
+    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "NLS" },
 ];
 
 struct Shared {
     pressed: [u8; 256], // scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,
-    host_owns_cells: bool,
-    cellbuf: [u8; 40],
-    notice_until: f64, // host's cells held back until then
+    connected: bool,   // a host has configured us, short drops ignored
+    on_status: bool,   // Home: the status line, though connected
+    line: usize,       // of the status lines
+    cellbuf: [u8; 40], // the host's braille, or FALLBACK until it sends any
+    host_wrote: bool,
+    message: Option<(String, f64)>, // over everything else, until then
+    shown: Option<[u8; 40]>,        // on the cells now
+    info: Info,
     settings: Settings,
+}
+
+impl Shared {
+    fn new(settings: Settings) -> Shared {
+        Shared {
+            pressed: [0; 256],
+            keys_dirty: false,
+            connected: false,
+            on_status: false,
+            line: 0,
+            cellbuf: dumbfw::text_cells(FALLBACK),
+            host_wrote: false,
+            message: None,
+            shown: None,
+            info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
+            settings,
+        }
+    }
+
+    /// Whether the cells and keys are the host's, not the status line's.
+    fn host_view(&self) -> bool {
+        self.connected && !self.on_status
+    }
+
+    /// Switches between the host and the status, which always starts at its first line.
+    /// The host sees all keys released: what is pressed on the status stays here.
+    fn set_view(&mut self, connected: bool, on_status: bool) {
+        (self.connected, self.on_status, self.line, self.message) = (connected, on_status, 0, None);
+        if !self.host_view() {
+            self.pressed = [0; 256];
+            self.keys_dirty = true;
+        }
+        if !connected {
+            (self.cellbuf, self.host_wrote) = (dumbfw::text_cells(FALLBACK), false);
+        }
+    }
+
+    /// A key pressed on the status; returns whether that changed what it shows. Keys
+    /// that change settings go here too.
+    fn status_key(&mut self, code: u8) -> bool {
+        if !THUMB_KEYS.contains(&code) {
+            return false;
+        }
+        self.line = (self.line + 1) % status::LINES;
+        self.message = None;
+        true
+    }
+
+    /// Puts on the cells what belongs there now, if that isn't there yet.
+    fn refresh(&mut self) {
+        let cells = match &self.message {
+            Some((text, _)) => dumbfw::text_cells(text),
+            None if self.host_view() => self.cellbuf,
+            None => dumbfw::text_cells(&self.info.line(self.line, cells())),
+        };
+        if self.shown == Some(cells) {
+            return;
+        }
+        self.shown = Some(cells);
+        if let Some(mut d) = fw().display.as_ref() {
+            if let Err(e) = d.write_all(&cells[..dumbfw::cells()]) {
+                say!("display write failed: {e}");
+                self.shown = None;
+            }
+        }
+    }
 }
 
 struct Fw {
@@ -66,32 +145,22 @@ fn fw() -> &'static Fw {
     FW.get().expect("firmware state")
 }
 
-fn status(text: &str) {
-    let st = fw().state.lock().unwrap();
-    if !st.host_owns_cells {
-        show(text);
-    }
-    drop(st);
-    say!("status: {text}");
-}
-
-/// Like `status`, but shown even over the host's braille, for 3 s.
+/// Shown over everything else for 3 s.
 fn notice(text: &str) {
-    let mut st = fw().state.lock().unwrap();
-    show(text);
-    if st.host_owns_cells {
-        st.notice_until = now() + 3.0;
-    }
-    drop(st);
-    say!("notice: {text}");
+    message(text, now() + 3.0);
 }
 
-fn write_host_cells(st: &Shared) {
-    if let Some(mut d) = fw().display.as_ref() {
-        if let Err(e) = d.write_all(&st.cellbuf[..cells()]) {
-            say!("display write failed: {e}");
-        }
-    }
+/// Shown until something else replaces it: errors, installing, switching off.
+fn announce(text: &str) {
+    message(text, f64::INFINITY);
+}
+
+fn message(text: &str, until: f64) {
+    let mut st = fw().state.lock().unwrap();
+    st.message = Some((text.into(), until));
+    st.refresh();
+    drop(st);
+    say!("shown: {text}");
 }
 
 fn handle_output(r: &[u8]) {
@@ -104,10 +173,12 @@ fn handle_output(r: &[u8]) {
             }
             let count = (*count as usize).min(n - offset).min(data.len());
             let mut st = fw().state.lock().unwrap();
+            if !std::mem::replace(&mut st.host_wrote, true) {
+                st.cellbuf = [0; 40];
+            }
             st.cellbuf[offset..offset + count].copy_from_slice(&data[..count]);
-            st.host_owns_cells = true;
-            if now() >= st.notice_until {
-                write_host_cells(&st);
+            if st.host_view() {
+                st.refresh();
             }
         }
         [REP_KEEP_AWAKE, ..] | [] => {}
@@ -251,12 +322,25 @@ fn mark_keys_dirty() {
 struct Keys {
     map: [u8; 128],
     scan_down: [bool; 128],
+    sent: [bool; 128], // the host knows it is down
     reported: [bool; 128],
     home_down: bool,
     home_since: f64,
+    view_changed: bool, // the main loop updates the cells
 }
 
 impl Keys {
+    fn set_view(&mut self, connected: bool, on_status: bool) {
+        let mut st = fw().state.lock().unwrap();
+        st.set_view(connected, on_status);
+        if !st.host_view() {
+            self.sent = [false; 128];
+        }
+        self.view_changed = true;
+        fw().keys_changed.notify_one();
+        say!("view: {}", if st.host_view() { "host" } else { "status" });
+    }
+
     fn handle_scan(&mut self, raw: i32) {
         let scan = (raw & 0x7f) as usize;
         let down = raw & 0x80 != 0;
@@ -270,23 +354,39 @@ impl Keys {
         if self.scan_down[scan] == down {
             return;
         }
-        // Only the press: a key held while the setting changes still gets its release.
-        if down && fw().state.lock().unwrap().settings.blocks(code) {
-            return;
-        }
         self.scan_down[scan] = down;
         if code == HOME_CODE {
+            // Longer is an exit that was called off.
+            if !down && now() - self.home_since < 1.0 {
+                let (connected, on_status) = {
+                    let st = fw().state.lock().unwrap();
+                    (st.connected, st.on_status)
+                };
+                self.set_view(connected, connected && !on_status);
+            }
             self.home_down = down;
             self.home_since = now();
             return;
         }
         if code == VOLUME_DOWN_CODE {
             if down {
-                status(&sys::key_name(KEY_VOLUMEDOWN));
+                say!("button {}", sys::key_name(KEY_VOLUMEDOWN));
             }
             return;
         }
         let mut st = fw().state.lock().unwrap();
+        if down {
+            if !st.host_view() {
+                self.view_changed |= st.status_key(code);
+                return;
+            }
+            if st.settings.blocks(code) {
+                return;
+            }
+            self.sent[scan] = true;
+        } else if !std::mem::take(&mut self.sent[scan]) {
+            return; // the host never saw the press, or already saw it released
+        }
         let held = &mut st.pressed[code as usize];
         let changed = if down {
             *held += 1;
@@ -332,8 +432,7 @@ fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
 }
 
 fn power_off(why: &str, route: Option<sound::Route>) {
-    fw().state.lock().unwrap().host_owns_cells = false;
-    status(why);
+    announce(why);
     // Heard as soon as the hold counts, so the button can be let go.
     play_and_wait(route, sound::Cue::Disconnected);
     let e = sys::power_off();
@@ -347,21 +446,21 @@ fn emmc_job(t: &str, model: &Model) {
     // shortcut: BI 40X only, until a tester's model has booted this way.
     if model.eeprom != "_HWBI40" {
         say!("emmc: {t} ignored: only tried on the BI 40X");
-        status("emmc: bi40x only");
+        announce("emmc: bi40x only");
         msleep(3000);
         return;
     }
     let install = t == emmc::ON_STICK_INSTALL;
-    status(if install { "emmc installing" } else { "emmc removing" });
+    announce(if install { "emmc installing" } else { "emmc removing" });
     match if install { emmc::install(STICK) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            status(if install { "emmc installed" } else { "emmc removed" });
+            announce(if install { "emmc installed" } else { "emmc removed" });
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            status("emmc failed");
+            announce("emmc failed");
         }
     }
     msleep(3000);
@@ -424,7 +523,15 @@ fn main() {
             keymap_path = stick_map;
         }
     }
-    let mut keys = Keys { map: [0; 128], scan_down: [false; 128], reported: [false; 128], home_down: false, home_since: 0.0 };
+    let mut keys = Keys {
+        map: [0; 128],
+        scan_down: [false; 128],
+        sent: [false; 128],
+        reported: [false; 128],
+        home_down: false,
+        home_since: 0.0,
+        view_changed: false,
+    };
     match fs::read_to_string(&keymap_path) {
         Ok(text) => {
             let (map, n) = hid::parse_keymap(&text);
@@ -434,9 +541,9 @@ fn main() {
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
     }
     let settings = if is_reader { settings::load() } else { Settings::default() };
-    let shared = Shared { pressed: [0; 256], keys_dirty: false, host_owns_cells: false, cellbuf: [0; 40], notice_until: 0.0, settings };
-    let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
+    let _ = FW.set(Fw { state: Mutex::new(Shared::new(settings)), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
     let model = pick_model(forced_model.as_deref());
+    fw().state.lock().unwrap().info.model = model.short;
     let route = sound::route(model.eeprom);
     // Played before the stick log is saved, so its mixer and playback results land in it.
     play_and_wait(route, sound::Cue::Ready);
@@ -452,7 +559,7 @@ fn main() {
     }
 
     let Some(ep0) = setup_gadget(model) else {
-        status("err usb");
+        announce("err usb");
         dumbfw::stop_here();
     };
     std::thread::spawn(out_thread);
@@ -469,7 +576,12 @@ fn main() {
     }
     let (mut charge_on, mut last_charge_state) = (false, None);
     let beeper = route.map(sound::start);
-    status(if have_stick { "ready unplug usb" } else { "ready" });
+    let clock = is_reader.then(|| Clock::open(model.eeprom == "_HWBI40"));
+    fw().state.lock().unwrap().message = None;
+    say("ready");
+    if have_stick {
+        notice("log saved");
+    }
 
     let mut keypad: Option<File> = None;
     let mut log_saved = have_stick;
@@ -477,7 +589,7 @@ fn main() {
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
-    let mut last_poll = 0.0;
+    let (mut next_poll, mut last_clock) = (0.0, None);
     let (mut power_down, mut power_since) = (false, 0.0);
     // Fed every loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
     let mut watchdog = sys::open_watchdog();
@@ -495,7 +607,9 @@ fn main() {
             libc::pollfd { fd: fd(&keypad), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
         ];
-        unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, 250) };
+        // Up to the next poll of the chips, so that the clock doesn't skip seconds.
+        let wait = ((next_poll - now()) * 1000.0).ceil().clamp(0.0, 250.0);
+        unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         if p[0].revents & libc::POLLIN != 0 {
             let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
             let n = raw_read(&ep0, &mut buf).unwrap_or(0);
@@ -504,14 +618,16 @@ fn main() {
                     4 => handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
                     2 => {
                         // FUNCTIONFS_ENABLE
-                        status("usb connected");
+                        say("usb connected");
+                        if !fw().state.lock().unwrap().connected {
+                            keys.set_view(true, false);
+                        }
                         mark_keys_dirty(); // host sees the current state, even if empty
                         (usb_up, usb_changed) = (true, now());
                     }
                     3 => {
                         // FUNCTIONFS_DISABLE
-                        fw().state.lock().unwrap().host_owns_cells = false;
-                        status("usb disconnected");
+                        say("usb disconnected");
                         (usb_up, usb_changed) = (false, now());
                     }
                     _ => {}
@@ -535,7 +651,7 @@ fn main() {
             // shortcut: shown and logged only; volume is meant for switching hosts once Bluetooth exists.
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_KEY && ev.value == 1 {
-                    status(&sys::key_name(ev.code));
+                    say!("button {}", sys::key_name(ev.code));
                 }
                 if ev.kind == EV_KEY && ev.code == KEY_POWER {
                     if ev.value == 0 && power_down {
@@ -552,12 +668,14 @@ fn main() {
         }
         {
             let mut st = fw().state.lock().unwrap();
-            if st.notice_until != 0.0 && now() >= st.notice_until {
-                st.notice_until = 0.0;
-                if st.host_owns_cells {
-                    write_host_cells(&st);
-                }
+            if st.message.as_ref().is_some_and(|m| now() >= m.1) {
+                st.message = None;
+                st.refresh();
             }
+        }
+        let connected = fw().state.lock().unwrap().connected;
+        if connected && !usb_up && now() - usb_changed >= 0.5 {
+            keys.set_view(false, false);
         }
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
@@ -574,15 +692,20 @@ fn main() {
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
         if no_input && is_reader {
             say("no keypad or buttons 20 s after boot");
-            status("err no keys");
+            announce("err no keys");
             msleep(3000);
         }
         if is_reader && (held || no_input) {
-            fw().state.lock().unwrap().host_owns_cells = false;
-            status("rebooting");
+            announce("rebooting");
             sys::sync();
             sys::reboot();
         }
+        // Once a second, and at once when another view or line is to be shown.
+        let view_changed = std::mem::take(&mut keys.view_changed);
+        if now() < next_poll && !view_changed {
+            continue;
+        }
+        next_poll = if view_changed || now() > next_poll + 0.5 { now() } else { next_poll } + 1.0;
         if is_reader {
             let a = tusb_attached(tusb.as_ref());
             if a != last_attach {
@@ -591,20 +714,12 @@ fn main() {
                 // the USB-C controller reporting nothing attached is our disconnect.
                 // The cable is gone, so no settling time: beep now.
                 if a == 0 && usb_up {
-                    fw().state.lock().unwrap().host_owns_cells = false;
                     (usb_up, usb_changed) = (false, 0.0);
-                }
-                if last_attach != -2 && a >= 0 {
-                    const TEXT: [&str; 4] = ["nothing attached", "usb device attached", "usb host attached", "usb accessory"];
-                    status(TEXT[a as usize]);
+                    keys.set_view(false, false);
                 }
                 last_attach = a;
             }
         }
-        if now() - last_poll < 1.0 {
-            continue;
-        }
-        last_poll = now();
         if keypad.is_none() {
             keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
             if keypad.is_some() {
@@ -617,7 +732,8 @@ fn main() {
                 say("buttons opened");
             }
         }
-        if let Some(b) = battery(gauge.as_ref()) {
+        let charge = battery(gauge.as_ref());
+        if let Some(b) = charge {
             if last_battery != Some(b) {
                 say!("battery {b}%");
                 last_battery = Some(b);
@@ -642,6 +758,31 @@ fn main() {
             say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
             last_charge_state = cs;
         }
+        {
+            let mut st = fw().state.lock().unwrap();
+            st.info.link = match (st.connected, last_attach) {
+                (true, _) => Link::Usb,
+                (false, 1) => Link::WrongRole,
+                _ => Link::None,
+            };
+            st.info.battery = charge;
+            st.info.charging = matches!(cs, Some(1 | 2));
+            st.info.perkins_off = st.settings.disable_perkins;
+            // The chip itself, every second, but only while its time is on the cells.
+            let t = if !st.host_view() && st.line == status::CLOCK_LINE {
+                clock.as_ref().zip(st.settings.utc_offset).and_then(|(c, offset)| c.local(offset))
+            } else {
+                None
+            };
+            // Polling right at the chip's tick shows a second twice or not at all: move away from it.
+            if let (Some(last), Some(t), false) = (last_clock, t, view_changed) {
+                if t - last != 1 {
+                    next_poll += 0.5;
+                }
+            }
+            (last_clock, st.info.clock) = (t, t);
+            st.refresh();
+        }
         // A stick plugged in later gets the whole session's log, so what happened
         // while a PC was connected can be read too.
         if is_reader {
@@ -652,7 +793,7 @@ fn main() {
                 sys::umount(STICK);
                 sys::sync();
                 log_saved = true;
-                status("log saved");
+                notice("log saved");
             }
         }
     }

@@ -19,6 +19,7 @@ run() {
     mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
     mcopy -i "$stick" "$HERE/keymap.txt" ::dumbfw-keymap.txt
     timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
+        -rtc base=2026-09-29T12:34:00 \
         -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-rootfs.cpio" \
         -append "console=ttyAMA0 rdinit=/pid1-init" \
         -drive if=none,id=stick,format=raw,file="$stick" \
@@ -26,7 +27,7 @@ run() {
     mcopy -o -i "$stick" ::dumbfw-log.txt "$WORK/pid1-dumbfw-log.txt" || : >"$WORK/pid1-dumbfw-log.txt"
     grep -q 'DUMBFW-TEST RESULT: PASS' "$log" || { echo "FAIL: BRLTTY test"; fail=1; }
     grep -q 'keymap /mnt/dumbfw-keymap.txt: 62 keys' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: stick key map not used"; fail=1; }
-    grep -q 'dumbfw: status: rebooting' "$log" || { echo "FAIL: hold Home did not reboot"; fail=1; }
+    grep -q 'dumbfw: shown: rebooting' "$log" || { echo "FAIL: hold Home did not reboot"; fail=1; }
 }
 
 echo "== no profile partition"
@@ -43,6 +44,16 @@ cat >"$WORK/pid1-profile/userprofile/globalConfig.xml" <<'XML'
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
 	<Setting name="SecondKeyboardLayout"/>
 </BrailleReaderProfile>
+XML
+# Stock's own oddity kept: an offset that isn't a whole hour.
+cat >"$WORK/pid1-profile/userprofile/userTime.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<UserTime>
+    <GMTLastDate>1788102686</GMTLastDate>
+    <Offset>3574</Offset>
+    <DST>on</DST>
+    <Clock24Hour>true</Clock24Hour>
+</UserTime>
 XML
 # ext3 like stock's mke2fs -j, then marked as after a power cut: an ordinary read-only
 # mount would write to it.

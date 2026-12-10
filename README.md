@@ -91,15 +91,20 @@ On the stick:
 The built-in key map is the BI 40X one, recorded on a real reader. For other models,
 put `dumbfw-keymap.txt` from the key tester on the stick too.
 
-1. The cells show `boot`, a short beep sounds, then `ready unplug usb`. The boot log
-   and `dmesg` are already saved to `dumbfw-log.txt` on the stick.
-2. Unplug the stick. The cells show what the USB-C port sees, for example
-   `nothing attached` or `usb host attached`.
-3. Connect the PC. Once the link has held for half a second, the reader beeps rising for
-   connected and falling for disconnected.
-4. Power, volume and OK buttons show their name on the cells (when the PC isn't
-   showing braille). Releasing power shows the battery charge for 3 s, for example
-   `battery 86% charging`, even over the PC's braille; volume and OK do nothing else yet.
+1. The cells show `boot`, a short beep sounds, then `log saved` for 3 s: the boot log
+   and `dmesg` are in `dumbfw-log.txt` on the stick, which can come out. Then the
+   status line appears.
+2. Connect the PC. The cells show `braille display` until the screen reader sends
+   braille. Once the link has held for half a second, the reader beeps rising for
+   connected and falling for disconnected. Disconnected, the status line returns.
+3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
+   line no key reaches the PC, and any thumb key switches between its two lines:
+   - `BI 40X  usb   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
+     USB-C port took the wrong role; the battery; ⢎⡱ while charging; the braille
+     keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the names and gaps are shorter.
+   - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
+4. Releasing power shows the battery charge for 3 s, for example `battery 86% charging`,
+   even over the PC's braille. Volume and OK are only logged for now.
 5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
@@ -154,16 +159,26 @@ it shows `battery empty` and switches off.
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
 - **Second space bar and Home:** HumanWare's protocol has neither. Both space bars send
-  Space (held while either is down). Home stays on the reader as the exit key: code 255
-  in the key map, never sent to the host.
+  Space (held while either is down). Home stays on the reader, for the status line and
+  as the exit key: code 255 in the key map, never sent to the host.
 - **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
   model with the stock DT's pins and pin settings. Volume is meant for switching hosts
   once Bluetooth exists. The exception is volume down on the BI 40X: keypad scan 124,
   code 254 in the key map, and like the others never sent to the host.
-- **Stock's settings:** `src/settings.rs` reads `userprofile/globalConfig.xml` from stock's
-  profile partition (`mmcblk0p6`) at boot and follows its "disable perkins in terminal"
-  (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars are not sent to the
+- **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
+  on the cells. The battery, charger, USB-C controller and clock are read at most once a
+  second, plus once when Home, a thumb key or the connection changes the view. The cells
+  are only written when their content changes.
+- **Clock:** the BI 40X has a DS1337 on I2C, read directly; the other models use the
+  SoC's clock through the kernel's driver, as in their stock DTs (untested). It is read
+  only while its time is on the cells, and never set. It keeps UTC: stock's `userTime.xml`
+  has the offset to local time, and whether the user switched summer time on, which adds
+  an hour. The offset is the time the user once chose minus the clock's, with the seconds
+  taken as 00, so it differs per reader (3574 s instead of an hour, say).
+- **Stock's settings:** `src/settings.rs` reads `globalConfig.xml` and `userTime.xml` from
+  `userprofile` on stock's profile partition (`mmcblk0p6`) at boot.
+  It follows "disable perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars are not sent to the
   host, the same keys stock's 2.6 terminal drops. If anything can't be read, stock's
   default applies: all keys are sent. Nothing is ever written there. Stock formats that
   partition when it fails to mount, so the kernel is told to refuse writes to it first;

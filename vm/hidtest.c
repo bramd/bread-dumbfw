@@ -96,6 +96,54 @@ static int display_matches(const unsigned char *want, long timeout_ms)
     return 0;
 }
 
+/* Cells from Unicode braille and spaces, so the firmware's own table gets checked. */
+static void braille(unsigned char *cells, const char *text)
+{
+    const unsigned char *t = (const unsigned char *)text;
+    memset(cells, 0, CELLS);
+    for (int i = 0; i < CELLS && *t; i++) {
+        if (*t == ' ') {
+            t++;
+        } else {
+            cells[i] = (unsigned char)((t[1] & 3) << 6 | (t[2] & 0x3f));
+            t += 3;
+        }
+    }
+}
+
+static void check_shows(const char *text, const char *what)
+{
+    unsigned char want[CELLS];
+    braille(want, text);
+    check(display_matches(want, 3000), what, NULL);
+}
+
+/* The clock line for the VM's hardware clock, give or take a second. */
+static int shows_clock(void)
+{
+    static const char *digit[] = {"⠴", "⠂", "⠆", "⠒", "⠲", "⠢", "⠖", "⠶", "⠦", "⠔"};
+    for (int try = 0; try < 30; try++) {
+        long long utc = 0;
+        FILE *f = fopen("/sys/class/rtc/rtc0/since_epoch", "r");
+        if (!f || fscanf(f, "%lld", &utc) != 1)
+            return 0;
+        fclose(f);
+        for (int off = -1; off <= 1; off++) {
+            time_t t = (time_t)(utc + 7174 + off);
+            char ascii[32], text[128] = "";
+            strftime(ascii, sizeof ascii, "%Y-%m-%d  %H:%M:%S", gmtime(&t));
+            for (char *c = ascii; *c; c++)
+                strcat(text, *c == ' ' ? " " : *c == '-' ? "⠤" : *c == ':' ? "⠱" : digit[*c - '0']);
+            unsigned char want[CELLS];
+            braille(want, text);
+            if (display_matches(want, 0))
+                return 1;
+        }
+        sleep_ms(50);
+    }
+    return 0;
+}
+
 /* Next driver key event from BRLTTY: group, number and press/release. */
 static int next_key(int *group, int *number, int *press)
 {
@@ -123,6 +171,23 @@ static void key_test(const char *name, unsigned int code, int group, int number)
     char label[64];
     snprintf(label, sizeof label, "%s release", name);
     check(got && !p && g == group && n == number, label, NULL);
+}
+
+static void tap(unsigned int code, long ms)
+{
+    scan(code, 1);
+    sleep_ms(ms);
+    scan(code, 0);
+}
+
+/* Takes the reader's USB configuration away or gives it back, as a host does. */
+static void set_authorized(int on)
+{
+    char cmd[200];
+    snprintf(cmd, sizeof cmd,
+             "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || echo %d >$d/authorized; done", on);
+    if (system(cmd))
+        printf("set_authorized %d failed\n", on);
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -232,10 +297,45 @@ int main(int argc, char **argv)
     check(ok, "two space bars share Space", NULL);
     while (next_key(&g1, &n1, &p1)) {}
 
-reader_keys:
-    scan(123, 1); /* Home is the firmware's exit key, never sent to the host */
-    scan(123, 0);
-    check(!next_key(&g1, &n1, &p1), "home is not sent", NULL);
+reader_keys:;
+    /* Home, never sent to the host, switches to the status line and back. No battery
+     * here. The keyboard block follows the setting. */
+    const char *line1 = perkins_off ? "⡃⡊ ⠲⠴⡭  ⠥⠎⠃  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠥⠎⠃  ⠤⠤⠤⠩      ⣎⣱";
+    scan(51, 1);
+    check(next_key(&g1, &n1, &p1) && p1 && n1 == 11, "command 1 held", NULL);
+    tap(123, 100);
+    check_shows(line1, "home: status line");
+    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 11, "status: held key is released", NULL);
+    scan(51, 0);
+    memset(dots, 0x55, sizeof dots);
+    brlapi_writeDots(dots);
+    tap(52, 50);
+    tap(70, 50);
+    check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
+    check_shows(line1, "status: stays over new braille");
+    tap(61, 50);
+    if (perkins_off) {
+        check(shows_clock(), "thumb key: date and time", NULL);
+        sleep_ms(3000);
+        check(shows_clock(), "the clock runs", NULL);
+    } else {
+        check_shows("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤  ⠤⠤⠱⠤⠤⠱⠤⠤", "thumb key: unknown date and time");
+    }
+    tap(63, 50);
+    check_shows(line1, "another thumb key: first line");
+    tap(60, 50);
+    sleep_ms(500);
+    tap(123, 100);
+    check(display_matches(dots, 3000), "home: newest braille", NULL);
+    tap(123, 100);
+    check_shows(line1, "home: first line again");
+    tap(123, 100);
+    check(display_matches(dots, 3000), "home: back to the host", NULL);
+    tap(123, 1400);
+    sleep_ms(500);
+    check(display_matches(dots, 0), "home for 1.4 s does nothing", NULL);
+    check(!next_key(&g1, &n1, &p1), "home and thumb keys are not sent", NULL);
+    key_test("command 1 after the status", 51, 0, 11);
 
     /* The BI 40X's volume down is on the keypad: run.sh checks the firmware's log for it. */
     scan(124, 1);
@@ -252,10 +352,23 @@ reader_keys:
         {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
     if (write(buttons, power, sizeof power) != sizeof power)
         perror("buttons write");
+    check_shows("⠃⠁⠞⠞⠑⠗⠽ ⠥⠝⠅⠝⠕⠺⠝", "power: battery over the braille");
     check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
+    check(display_matches(dots, 5000), "the braille returns", NULL);
 
     brlapi_leaveTtyMode();
     brlapi_closeConnection();
+
+    /* Without a screen reader: a host that goes and comes back. */
+    if (system("killall brltty"))
+        printf("killall brltty failed\n");
+    sleep_ms(2000);
+    set_authorized(0);
+    check_shows(perkins_off ? "⡃⡊ ⠲⠴⡭  ⠤⠤⠤  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠤⠤⠤  ⠤⠤⠤⠩      ⣎⣱", "disconnected: status line");
+    tap(61, 50);
+    sleep_ms(500);
+    set_authorized(1);
+    check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");
 done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     fflush(stdout);

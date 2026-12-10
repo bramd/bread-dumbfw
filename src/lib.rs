@@ -6,6 +6,7 @@ pub mod emmc;
 pub mod hid;
 pub mod settings;
 pub mod sound;
+pub mod status;
 pub mod sys;
 
 use std::fs::{File, OpenOptions};
