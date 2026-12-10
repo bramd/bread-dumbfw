@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Helpers shared by the dumb firmware and the key tester.
 
+pub mod clock;
 pub mod emmc;
 pub mod hid;
 pub mod settings;

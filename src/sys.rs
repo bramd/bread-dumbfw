@@ -212,9 +212,11 @@ fn i2c_open_with(select: u32, node: &str, addr: u32) -> Option<File> {
     None
 }
 
-fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
+/// `len` only matters for a block, whose data then follows the length byte.
+fn i2c_read(f: &File, reg: u8, size: u32, len: u8) -> Option<[u8; 34]> {
     const I2C_SMBUS_READ: u8 = 1;
     let mut data = [0u8; 34];
+    data[0] = len;
     let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size, data: &mut data };
     ioctl(f, I2C_SMBUS, &mut args).ok()?;
     Some(data)
@@ -222,13 +224,19 @@ fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
 
 pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
     const I2C_SMBUS_BYTE_DATA: u32 = 2;
-    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])
+    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA, 0).map(|d| d[0])
+}
+
+/// Consecutive registers in one transfer.
+pub fn i2c_read_block<const N: usize>(f: &File, reg: u8) -> Option<[u8; N]> {
+    const I2C_SMBUS_I2C_BLOCK_DATA: u32 = 8;
+    i2c_read(f, reg, I2C_SMBUS_I2C_BLOCK_DATA, N as u8)?[1..].first_chunk().copied()
 }
 
 /// A 16-bit register of a chip that sends the high byte first.
 pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
     const I2C_SMBUS_WORD_DATA: u32 = 3;
-    i2c_read(f, reg, I2C_SMBUS_WORD_DATA).map(|d| u16::from_be_bytes([d[0], d[1]]))
+    i2c_read(f, reg, I2C_SMBUS_WORD_DATA, 0).map(|d| u16::from_be_bytes([d[0], d[1]]))
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).
