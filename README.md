@@ -301,7 +301,9 @@ resets the reader to stock.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth). `device/display-off.patch` adds
   `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
-  already uses at shutdown. The next write turns them on. A wake-up by key swallows the
+  already uses at shutdown. On the BI 40X the pins then rise slowly without voltage; stock
+  instead sets them all up almost at once, so its sleep is not the sequence in leaven's
+  notes on stock's driver. The next write turns them on. A wake-up by key swallows the
   whole chord; holding Home or power still works from sleep.
 - **Clock:** the BI 40X has a DS1337 on I2C, the other models use the SoC's clock
   (untested), both as in their stock DTs. The kernel sets its own time from it at boot,

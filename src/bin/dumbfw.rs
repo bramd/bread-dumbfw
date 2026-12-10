@@ -1262,6 +1262,7 @@ fn main() {
     let beeper = route.map(sound::start);
     fw().state.lock().unwrap().message = None;
     say("ready");
+    say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
     // Other models have another chip, or other pins.
     if is_reader && model.eeprom == "_HWBI40" {
@@ -1281,6 +1282,8 @@ fn main() {
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
     let mut next_poll = 0.0;
+    // Once more when Bluetooth has started too.
+    let mut boot_stats_due = true;
     let (mut power_down, mut power_since) = (false, 0.0);
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
     // Fed every loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
@@ -1293,6 +1296,10 @@ fn main() {
     loop {
         if let Some(w) = watchdog.as_mut() {
             let _ = w.write_all(b"\0");
+        }
+        if boot_stats_due && now() >= 20.0 {
+            boot_stats_due = false;
+            say!("boot: {}", dumbfw::boot_stats());
         }
         let mut p = [
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },

@@ -10,7 +10,7 @@ CROSS=arm-linux-gnueabihf-
 . "$TOP/scripts/fetch.sh"
 
 # Kernel: its own tree, so the VM-only patches never reach the reader's kernel.
-linux=$(fetch_source linux "$WORK/linux-vm")
+linux=$(fetch_source linux "$WORK/linux-vm" "$WORK/vm-kernel")
 fix_hci_uart "$linux"
 fake=$linux/drivers/misc/dumbfw-fake
 mkdir -p "$fake"

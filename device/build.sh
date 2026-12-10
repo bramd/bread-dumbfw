@@ -14,7 +14,7 @@ CROSS=arm-linux-gnueabihf-
 DTBS="bread-sama5d3_br20 bread-sama5d3_qt40 bread-sama5d3_bi40"
 . "$TOP/scripts/fetch.sh"
 
-linux=$(fetch_source linux "$WORK/linux-dev")
+linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
 fix_hci_uart "$linux"
 drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"

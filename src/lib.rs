@@ -237,6 +237,36 @@ pub fn reader_init() {
     }
 }
 
+/// Where the time since boot went, for the log: the CPU's share and each disk's reads and
+/// writes. From /proc/stat and /proc/diskstats.
+pub fn boot_stats() -> String {
+    let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let disks = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
+    format!("at {:.1} s: {}", now(), load_text(&stat, &disks))
+}
+
+fn load_text(stat: &str, disks: &str) -> String {
+    let mut parts = Vec::new();
+    // user nice system idle iowait irq softirq, in hundredths of a second
+    let cpu: Vec<u64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+    if let [user, nice, system, idle, iowait, rest @ ..] = &cpu[..] {
+        let busy = user + nice + system + rest.iter().take(3).sum::<u64>();
+        let total = busy + idle + iowait;
+        if total > 0 {
+            parts.push(format!("cpu busy {}%, waiting for disks {}%", busy * 100 / total, iowait * 100 / total));
+        }
+    }
+    for line in disks.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let whole = |n: &str| n.strip_prefix("mmcblk").is_some_and(|r| r.chars().all(|c| c.is_ascii_digit())) || (n.starts_with("sd") && n.len() == 3);
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if f.len() > 12 && whole(f[2]) && n(3) + n(7) > 0 {
+            parts.push(format!("{} read {} kB in {} ms, wrote {} kB in {} ms, busy {} ms", f[2], n(5) / 2, n(6), n(9) / 2, n(10), n(12)));
+        }
+    }
+    parts.join("; ")
+}
+
 /// Takes the cell count from the display driver: 40, or 20 for anything else.
 pub fn read_cells() {
     if let Some(n) = read_file(&format!("{DISPLAY_DEV}nb_cells")) {
@@ -339,6 +369,16 @@ pub fn install_panic_hook(cleanup: fn()) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn load() {
+        let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n";
+        let disks = "   8       0 sda 40 0 2048 300 0 0 0 0 0 310 300\n 179 0 mmcblk0 10 0 64 20 2 0 8 4 0 25 24 0 0 0 0\n 179 1 mmcblk0p1 10 0 64 20 0 0 0 0 0 20 20\n   7 0 loop0 0 0 0 0 0 0 0 0 0 0 0\n";
+        assert_eq!(
+            super::load_text(stat, disks),
+            "cpu busy 15%, waiting for disks 5%; sda read 1024 kB in 300 ms, wrote 0 kB in 0 ms, busy 310 ms; mmcblk0 read 32 kB in 20 ms, wrote 4 kB in 4 ms, busy 25 ms"
+        );
+    }
+
     #[test]
     fn input_event_number_with_and_without_kbd() {
         let devices = "I: Bus=0019\nN: Name=\"stm32hw-keypad\"\nH: Handlers=event0 \nB: EV=13\n\n\
