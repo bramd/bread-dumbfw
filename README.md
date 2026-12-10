@@ -378,6 +378,53 @@ Known limits:
   version's opt-in `usb_device_gpio` setting in `dumbfw.conf` was dropped.
 
 
+### Boot time
+
+Measured on a BI 40X (2026-12-10) with `initcall_debug`, and with the kernel's own
+decompressors run on the reader. The firmware now starts 1.13 s after the kernel,
+instead of 1.90 s.
+
+Chosen:
+- LZO for the kernel and the RAM disk (see the table below).
+- No crypto self-tests: 0.65 s at every boot.
+- The codec, keypad and USB host drivers start alongside the rest.
+- usb-storage looks at a stick at once instead of after 1 s.
+- The start-up sound plays in the background.
+- Pseudo terminals, JFS, GPT partitions and SysV IPC are left out.
+
+Reading from the stick and unpacking, in ms (kernel 6.2 MB, RAM disk 2.5 MB):
+
+| Format | Kernel | RAM disk |
+|---|---|---|
+| gzip | 508 | 217 |
+| LZO | 365 | 156 |
+| zstd | 764 | 250 |
+| xz | 2117 | 774 |
+| none | about 400, reading only | 170, reading only |
+
+The reader read 15–24 MB/s from the stick and 16–19 MB/s from the eMMC. LZ4, LZMA and
+bzip2 weren't measured: the test unpacked them wrongly. LZ4 may beat LZO slightly, at a
+larger size.
+
+Not chosen, for later:
+- **The codec as a module (about 0.4 s):** the RT5640 driver waits 400 ms after
+  switching on the codec's supply, as its datasheet asks. Even when it starts alongside
+  the rest, the kernel waits for it before it starts the firmware. Built as a module and
+  loaded by the firmware in the background, the wait would overlap the firmware's own
+  start. That needs module support in the kernel, the module in the RAM disk, and the
+  sound waiting for the card.
+- **A shorter codec wait (up to 0.4 s):** a kernel patch, but against the datasheet.
+- **No jitter entropy source (0.35 s):** it tests itself at boot. Bluetooth's ECDH needs
+  the kernel's DRBG, which always brings it along as a second, independent source of
+  randomness. Without it the DRBG seeds from the kernel's own random numbers only, which
+  are also safe. It needs a kernel patch, and the second source is worth more than the
+  time.
+- **Not waiting for the stick (about 2.5 s, from the stick only):** the stick takes
+  2.5 s to show up as storage. The firmware could get USB and Bluetooth ready first and
+  read the key map and write the log in the background. Not needed while the reader
+  boots from its eMMC.
+- **Leaving out more of the kernel:** what's left gives size, not time.
+
 ## Booting from the reader's own storage (BI 40X)
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
