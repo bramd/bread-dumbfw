@@ -453,7 +453,8 @@ Settled for now:
 - Presenting HumanWare's vendor ID and product names is fine.
 - Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
   so their PIDs and key maps are still guesses.
-- Hold Home to reboot to stock; hold power to switch off.
+- Hold Home to reboot to stock; hold power to switch off. On the Mantis Q40, Home is the
+  OK button, as in stock (untested); holding Enter for 5 s also still works there.
 
 Still needed from a real reader:
 1. **USB-C switching** (BI 40X, stock `/sys/kernel/debug/gpio`):

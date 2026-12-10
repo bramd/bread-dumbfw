@@ -11,7 +11,7 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
+use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
@@ -30,6 +30,8 @@ const FFS: &str = "/dev/ffs-hid";
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// Not a HumanWare key: Home switches to the status and back, or held, is our exit.
 const HOME_CODE: u8 = 255;
+/// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
+const OK_SCAN: usize = 127;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 const VOLUME_DOWN_CODE: u8 = 254;
 /// HumanWare's Space. Both space bars have it.
@@ -1243,6 +1245,12 @@ fn main() {
     if !home_known {
         say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
     }
+    // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
+    // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
+    let ok_is_home = model.short == "Mantis Q40";
+    if ok_is_home {
+        keys.map[OK_SCAN] = HOME_CODE;
+    }
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it.
     let beeper = route.map(sound::start);
@@ -1362,6 +1370,10 @@ fn main() {
                     (power_down, keys.woke_button) = (false, None);
                 }
                 if ev.kind != EV_KEY {
+                    continue;
+                }
+                if ok_is_home && ev.code == KEY_OK {
+                    keys.handle_scan(OK_SCAN as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
                     continue;
                 }
                 if ev.value == 1 {
