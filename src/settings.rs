@@ -1,28 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! Stock's user settings that we respect, from the XML files on its profile partition.
-//! Only ever read: stock formats that partition when it fails to mount, so damaging it
-//! would cost the user every setting. Anything missing or unreadable means stock's default.
+//! Anything missing or unreadable means stock's default. `save` changes one of them.
 
-use crate::{say, sys};
-use std::fs::File;
-use std::io::{self, Read};
+use crate::{now, partition, say};
 
 const PART: &str = "/dev/mmcblk0p6";
-const MNT: &str = "/run/profile";
 const CONFIG: &str = "userprofile/globalConfig.xml";
 const USER_TIME: &str = "userprofile/userTime.xml";
 /// The larger one, globalConfig.xml, is about 4 kB.
 const CONFIG_MAX: u64 = 256 * 1024;
 
-const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
+pub const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
+pub const BLUETOOTH: &str = "BluetoothEnabled";
+pub const AIRPLANE: &str = "AirplaneMode";
 
 /// The settings in use. The defaults are those of stock's DefaultSettingsValues.xml.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// Keep the braille keyboard from the host, as stock's terminal does.
     pub disable_perkins: bool,
-    /// Bluetooth switched on, and not overruled by airplane mode.
+    /// Bluetooth switched on, though airplane mode overrules it.
     pub bluetooth: bool,
+    pub airplane: bool,
     /// Seconds from the hardware clock to local time, summer time included.
     pub utc_offset: Option<i64>,
     /// Minutes without activity until the cells go off; 0 is never.
@@ -31,7 +30,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { disable_perkins: false, bluetooth: false, utc_offset: None, sleep_minutes: 5 }
+        Settings { disable_perkins: false, bluetooth: false, airplane: false, utc_offset: None, sleep_minutes: 5 }
     }
 }
 
@@ -40,8 +39,8 @@ impl Settings {
         let default = Settings::default();
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
-            bluetooth: bool_value(config, "BluetoothEnabled").unwrap_or(default.bluetooth)
-                && !bool_value(config, "AirplaneMode").unwrap_or(false),
+            bluetooth: bool_value(config, BLUETOOTH).unwrap_or(default.bluetooth),
+            airplane: bool_value(config, AIRPLANE).unwrap_or(default.airplane),
             utc_offset: utc_offset(user_time),
             sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
         }
@@ -53,7 +52,7 @@ impl Settings {
         self.disable_perkins && (2..=10).contains(&code)
     }
 
-    /// For the log.
+    /// For the log and the cells.
     pub fn perkins_text(&self) -> &'static str {
         if self.disable_perkins { "perkins off" } else { "perkins on" }
     }
@@ -93,31 +92,78 @@ fn utc_offset(xml: &str) -> Option<i64> {
     }
 }
 
-/// Reads the files without a single write to the partition. A read-only mount is not
-/// enough: ext4 still replays the journal and cleans up orphans. So the kernel is told to
-/// refuse writes to the partition first, and without that we don't mount.
-fn read_files() -> Result<[String; 2], String> {
-    let err = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
-    sys::set_block_read_only(PART).map_err(err("write protect"))?;
-    std::fs::create_dir_all(MNT).map_err(err("mount point"))?;
-    let flags = libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
-    // errors=continue: the partition's own setting could be to panic.
-    sys::mount(PART, MNT, "ext4", flags, "noload,errors=continue").map_err(err("mount"))?;
-    let files = [CONFIG, USER_TIME].map(|name| {
-        let mut bytes = Vec::new();
-        if let Err(e) = File::open(format!("{MNT}/{name}")).and_then(|f| f.take(CONFIG_MAX).read_to_end(&mut bytes)) {
-            say!("settings: {name}: {e}");
-            bytes.clear();
+/// The file with one setting changed and everything else as it was. Refuses a file that
+/// isn't what we expect: stock writes it in place, so a power cut can leave half of one.
+fn with_bool(xml: &str, name: &str, on: bool) -> Result<String, String> {
+    const END: &str = "</Setting>";
+    let root = xml.rfind("</").ok_or("no closing tag")?;
+    let root_name = xml[root + 2..].trim_end().strip_suffix('>').unwrap_or("");
+    let is_name = !root_name.is_empty() && root_name.chars().all(|c| c.is_ascii_alphanumeric());
+    if !is_name || root_name == "Setting" || !xml.contains(&format!("<{root_name}")) {
+        return Err("the file is cut off".into());
+    }
+    let attr = format!("name=\"{name}\"");
+    let element = format!("<Setting {attr}>{on}{END}");
+    let (from, to, new) = match xml.matches(&attr).count() {
+        0 => (root, root, format!("\t{element}\n")),
+        1 => {
+            let at = xml.find(&attr).unwrap();
+            let from = xml[..at].strip_suffix("<Setting ").ok_or("an unknown form")?.len();
+            let rest = &xml[at + attr.len()..];
+            let tag = rest.find('>').ok_or("an unknown form")?;
+            match rest[..tag].trim() {
+                "/" => (from, at + attr.len() + tag + 1, element),
+                "" => {
+                    let text = &rest[tag + 1..];
+                    let old = &text[..text.find(END).ok_or("an unknown form")?];
+                    if old.contains('<') {
+                        return Err("an unknown form".into());
+                    }
+                    let start = at + attr.len() + tag + 1;
+                    // In the spelling that is there.
+                    let new = if matches!(old.trim(), "0" | "1") { (on as u8).to_string() } else { on.to_string() };
+                    (start, start + old.len(), new)
+                }
+                _ => return Err("an unknown form".into()),
+            }
         }
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    sys::umount(MNT);
-    Ok(files)
+        _ => return Err("more than one".into()),
+    };
+    let changed = format!("{}{new}{}", &xml[..from], &xml[to..]);
+    if bool_value(&changed, name) == Some(on) { Ok(changed) } else { Err("the change did not work".into()) }
+}
+
+/// Saves one setting in stock's file. `on` is asked for when it is our turn, so with two
+/// saves at once the last one writes the newest value. Only on the reader.
+pub fn save(name: &str, on: impl FnOnce() -> bool) -> Result<(), String> {
+    if std::process::id() != 1 {
+        return Err("not on a reader".into());
+    }
+    let begin = now();
+    let mut saved = None;
+    partition::replace_file(PART, CONFIG, CONFIG_MAX, |xml| {
+        let on = on();
+        saved = Some(on);
+        if bool_value(xml, name) == Some(on) {
+            return Ok(None);
+        }
+        with_bool(xml, name, on).map(Some).map_err(|e| format!("{name}: {e}"))
+    })?;
+    say!("settings: saved {name} {} in {:.0} ms", saved.unwrap_or_default(), (now() - begin) * 1000.0);
+    Ok(())
 }
 
 /// Never fails: the defaults stand in for whatever can't be read.
 pub fn load() -> Settings {
-    let settings = match read_files() {
+    let files = partition::read(PART, |dir| {
+        [CONFIG, USER_TIME].map(|name| {
+            partition::read_text(&format!("{dir}/{name}"), CONFIG_MAX).unwrap_or_else(|e| {
+                say!("settings: {name}: {e}");
+                String::new()
+            })
+        })
+    });
+    let settings = match files {
         Ok([config, user_time]) => {
             if bool_value(&config, DISABLE_PERKINS).is_none() {
                 say!("settings: no usable {DISABLE_PERKINS}, using the default");
@@ -130,7 +176,8 @@ pub fn load() -> Settings {
         }
     };
     say!("settings: {}", settings.perkins_text());
-    say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
+    let on_off = |on| if on { "on" } else { "off" };
+    say!("settings: bluetooth {}, airplane mode {}", on_off(settings.bluetooth), on_off(settings.airplane));
     say!("settings: sleep after {} min (0 is never)", settings.sleep_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
@@ -176,10 +223,47 @@ mod tests {
         let on = |bluetooth: &str, airplane: &str| {
             let xml = format!("<Setting name=\"AirplaneMode\">{airplane}</Setting>
 <Setting name=\"BluetoothEnabled\">{bluetooth}</Setting>");
-            Settings::from_xml(&xml, "").bluetooth
+            let s = Settings::from_xml(&xml, "");
+            (s.bluetooth, s.airplane)
         };
-        assert!(on("true", "false") && on("1", "0") && on("true", ""));
-        assert!(!on("false", "false") && !on("", "false") && !on("true", "true"));
+        assert_eq!([on("true", "false"), on("1", "0"), on("true", "")], [(true, false); 3]);
+        assert_eq!([on("false", "true"), on("", "1")], [(false, true); 2]);
+    }
+
+    const FILE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<BrailleReaderProfile version=\"0.4\">\n\
+        \t<Setting name=\"AirplaneMode\">false</Setting>\n\t<Setting name=\"BluetoothEnabled\"/>\n\
+        \t<Setting name=\"DisablePerkinsInTerminal\">0</Setting>\n\t<Setting name=\"Nickname\">é &amp; 0</Setting>\n</BrailleReaderProfile>\n";
+
+    #[test]
+    fn changes_one_setting_and_nothing_else() {
+        let changed = |name, old: &str, new: &str| {
+            assert_eq!(with_bool(FILE, name, true).unwrap(), FILE.replace(old, new));
+            let off = with_bool(&with_bool(FILE, name, true).unwrap(), name, false).unwrap();
+            assert_eq!(bool_value(&off, name), Some(false));
+        };
+        changed(AIRPLANE, "AirplaneMode\">false", "AirplaneMode\">true");
+        changed(DISABLE_PERKINS, "Terminal\">0", "Terminal\">1");
+        changed(BLUETOOTH, "BluetoothEnabled\"/>", "BluetoothEnabled\">true</Setting>");
+        changed("New", "</BrailleReaderProfile>", "\t<Setting name=\"New\">true</Setting>\n</BrailleReaderProfile>");
+    }
+
+    #[test]
+    fn refuses_files_it_does_not_know() {
+        // However much of the file a power cut left.
+        let whole = FILE.trim_end().len();
+        for end in (0..whole).filter(|&e| FILE.is_char_boundary(e)) {
+            assert!(with_bool(&FILE[..end], AIRPLANE, true).is_err(), "cut off at {end}");
+        }
+        assert!(with_bool(&FILE[..whole], AIRPLANE, true).is_ok());
+        for (old, new) in [
+            ("<Setting name=\"AirplaneMode\">", "<Setting name=\"AirplaneMode\" type=\"x\">"),
+            ("<Setting name=\"AirplaneMode\">", "<Other name=\"AirplaneMode\">"),
+            ("BluetoothEnabled", "AirplaneMode"),
+            ("AirplaneMode\">false</Setting>", "AirplaneMode\">false"),
+        ] {
+            assert!(FILE.contains(old));
+            assert!(with_bool(&FILE.replace(old, new), AIRPLANE, true).is_err(), "{new}");
+        }
     }
 
     #[test]

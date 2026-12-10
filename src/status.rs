@@ -22,7 +22,7 @@ pub enum Link {
 pub struct Info {
     pub model: &'static str,
     pub link: Link,
-    /// Stock's setting: we don't drive the Bluetooth chip yet, so never ⣿ (connected).
+    /// The chip is on. Nothing can connect yet, so never ⣿ (connected).
     pub bluetooth: bool,
     pub battery: Option<u8>,
     pub charging: bool,
@@ -31,7 +31,28 @@ pub struct Info {
     pub clock: Option<i64>,
 }
 
+/// What a routing key above the first line switches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Switch {
+    Bluetooth,
+    Keyboard,
+}
+
 impl Info {
+    /// The switch under cell `cell` of the first line.
+    pub fn switch_at(&self, cell: usize, cells: usize) -> Option<Switch> {
+        let gap = if cells >= 40 { 2 } else { 1 };
+        // Blocks as in `line`: the link, 3 cells and a space, comes before Bluetooth; the
+        // battery, 4, and charging, 2, before the keyboard.
+        let bluetooth = self.model.chars().count() + gap + 4;
+        let keyboard = bluetooth + 1 + gap + 4 + gap + 2 + gap;
+        match cell {
+            c if c == bluetooth => Some(Switch::Bluetooth),
+            c if c == keyboard || c == keyboard + 1 => Some(Switch::Keyboard),
+            _ => None,
+        }
+    }
+
     /// Every block keeps its width, so nothing shifts when a value changes.
     pub fn line(&self, line: usize, cells: usize) -> String {
         let gap = if cells >= 40 { "  " } else { " " };
@@ -66,6 +87,19 @@ mod tests {
         assert_eq!(i.line(0, 20).chars().count(), 20);
         i = Info { link: Link::WrongRole, battery: None, ..i };
         assert_eq!(i.line(0, 20), "20X ⠿⠿⠿ ⣤ ---%    ⣮⣵");
+    }
+
+    #[test]
+    fn switches_are_under_their_symbols() {
+        for (model, cells) in [("BI 40X", 40), ("Mantis Q40", 40), ("20X", 20)] {
+            for (bluetooth, perkins_off, symbols) in [(true, false, "⣤⣎⣱"), (true, true, "⣤⣮⣵")] {
+                let i = Info { model, link: Link::Usb, bluetooth, perkins_off, battery: Some(100), charging: true, ..Info::default() };
+                let line: Vec<char> = i.line(0, cells).chars().collect();
+                let found: Vec<(char, Switch)> = (0..line.len()).filter_map(|c| Some((line[c], i.switch_at(c, cells)?))).collect();
+                assert_eq!(found.iter().map(|f| f.0).collect::<String>(), symbols);
+                assert_eq!(found.iter().map(|f| f.1).collect::<Vec<_>>(), [Switch::Bluetooth, Switch::Keyboard, Switch::Keyboard]);
+            }
+        }
     }
 
     #[test]

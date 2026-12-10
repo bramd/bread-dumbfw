@@ -8,20 +8,14 @@
 
 use dumbfw::bluez::{self, ev, Echo, Listener, Mgmt, Peer};
 use dumbfw::hci::{self, op, Hci};
-use dumbfw::radio::{self, reg, Image, Loaded, Radio, Sdio, Tty, Uart};
+use dumbfw::radio::{self, reg, Image, Loaded, Radio, Sdio, Tty, Uart, FAST, PORT, SLOW};
 use dumbfw::{cells, msleep, now, read_file, show, sys, STICK};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const PORT: &str = "/dev/ttyS1";
-const SDIO_HOST: &str = "f8000000.mmc";
-const MMC_DRIVER: &str = "/sys/bus/platform/drivers/atmel_mci";
-const SLOW: u32 = 115200;
-const FAST: u32 = 3000000;
 const NAME: &str = "BI40X test";
 const PAIR_SECONDS: u64 = 180;
 /// How long the chip stays off before each restart, in ms.
@@ -168,14 +162,9 @@ impl Tester {
         log!("{label}: cts {cts}, pe28-26 {pins}, {:?}", self.uart.counts().unwrap_or_default());
     }
 
-    /// Attaches or detaches the chip's SDIO controller. The eMMC has another one.
     fn bind_sdio(&self, on: bool) {
-        if Path::new(&format!("{MMC_DRIVER}/{SDIO_HOST}")).exists() == on {
-            return;
-        }
-        let file = if on { "bind" } else { "unbind" };
-        if let Err(e) = dumbfw::write_file(&format!("{MMC_DRIVER}/{file}"), SDIO_HOST) {
-            log!("sdio {file}: {e}");
+        if let Err(e) = radio::bind_sdio(on) {
+            log!("sdio controller {}: {e}", on_off(on));
         }
     }
 
@@ -206,12 +195,9 @@ impl Tester {
         let radio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         for attempt in 1..=3 {
             self.bind_sdio(true);
-            for _ in 0..200 {
-                if let Ok(i) = radio.info() {
-                    log!("sdio: chip {:04x}:{:04x}, {} functions, {} Hz, {} bits, attempt {attempt}", i.vendor, i.device, i.functions, i.clock_hz, i.bus_width);
-                    return Ok(radio);
-                }
-                msleep(5);
+            if let Some(i) = radio.wait(Duration::from_secs(2)) {
+                log!("sdio: chip {:04x}:{:04x}, {} functions, {} Hz, {} bits, attempt {attempt}", i.vendor, i.device, i.functions, i.clock_hz, i.bus_width);
+                return Ok(radio);
             }
             log!("sdio: no chip found, attempt {attempt}");
             self.bind_sdio(false);
@@ -506,16 +492,9 @@ impl Tester {
 /// Switches the kernel's stack on, with the pairing that dumbfw would use.
 fn set_up_kernel(device: u16) -> Result<Mgmt, String> {
     use bluez::op;
-    let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
     let begin = Instant::now();
-    // Refused until the kernel has asked the chip what it is.
-    let info = loop {
-        match mgmt.command(op::READ_INFO, &[]) {
-            Ok(info) => break info,
-            Err(e) if begin.elapsed() > Duration::from_secs(20) => return Err(format!("hci{device}: {e}")),
-            Err(_) => msleep(50),
-        }
-    };
+    let mut mgmt = Mgmt::open_ready(device, Duration::from_secs(20))?;
+    let info = mgmt.command(op::READ_INFO, &[])?;
     log!("kernel: hci{device} known after {} ms, settings {}", begin.elapsed().as_millis(), hex(info.get(9..17).unwrap_or_default()));
     // No keys on this side, so pairing needs no comparing of numbers. A peripheral,
     // keyboard.

@@ -36,6 +36,8 @@ sh "$TOP/scripts/build-fw.sh"
 ${CROSS}gcc $CFLAGS -I"$A/usr/include" -o "$WORK/hidtest" "$HERE/hidtest.c" \
     -L"$A/usr/lib/arm-linux-gnueabihf" -Wl,-rpath-link="$A/usr/lib/arm-linux-gnueabihf" -lbrlapi
 
+${CROSS}gcc $CFLAGS -static -o "$WORK/fakechip" "$HERE/fakechip.c"
+
 R=$WORK/vm-rootfs
 rm -rf "$R"
 mkdir -p "$R"/bin "$R"/sbin "$R"/usr/bin "$R"/usr/sbin "$R"/usr/lib/arm-linux-gnueabihf "$R"/usr/lib/brltty \
@@ -46,7 +48,7 @@ cp "$A/usr/bin/brltty" "$R/usr/bin/"
 cp "$A/usr/lib/brltty/libbrlttybhw.so" "$R/usr/lib/brltty/"
 cp -r "$A/etc/brltty" "$R/etc/"
 cp "$WORK/dumbfw-arm" "$R/usr/sbin/dumbfw"
-cp "$WORK/hidtest" "$R/usr/bin/"
+cp "$WORK/hidtest" "$WORK/fakechip" "$R/usr/bin/"
 cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
 # The reader default (BI 40X): the PID 1 scenario must get its map from the stick.
 cp "$TOP/device/keymap.txt" "$R/etc/dumbfw/keymap.txt"
@@ -82,7 +84,6 @@ mknod -m 666 "$K/dev/null" c 1 3
 (cd "$K" && find . | cpio -o -H newc --quiet) >"$WORK/vm-keytest.cpio"
 
 # Bluetooth tester scenario: the reader's bttest as PID 1, plus the simulated chip.
-${CROSS}gcc $CFLAGS -static -o "$WORK/fakechip" "$HERE/fakechip.c"
 B=$WORK/vm-bttest-rootfs
 rm -rf "$B"
 mkdir -p "$B"/bin "$B"/usr/bin "$B"/usr/sbin "$B"/dev "$B"/proc "$B"/sys "$B"/run "$B"/tmp "$B"/mnt

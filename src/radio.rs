@@ -14,6 +14,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
+/// Bluetooth's serial port, and the speeds of the chip's boot loader and of Bluetooth.
+pub const PORT: &str = "/dev/ttyS1";
+pub const SLOW: u32 = 115200;
+pub const FAST: u32 = 3000000;
+
 const HEADER: usize = 16;
 const CMD_LAST: u32 = 4;
 /// Opens the images that hold WiFi and Bluetooth together; its length field is not a payload.
@@ -182,8 +187,8 @@ impl Tty {
 impl Uart for Tty {
     fn mode(&mut self, baud: u32, flow: bool) -> io::Result<()> {
         let speed = match baud {
-            115200 => libc::B115200,
-            3000000 => libc::B3000000,
+            SLOW => libc::B115200,
+            FAST => libc::B3000000,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         // Raw: no input, output or local flags. Reads return what there is.
@@ -403,6 +408,17 @@ const RADIO_READ: u32 = ioc(3, b'r' as u32, 2, size_of::<RadioReg>());
 const RADIO_WRITE: u32 = ioc(1, b'r' as u32, 3, size_of::<RadioReg>());
 const RADIO_SEND: u32 = ioc(1, b'r' as u32, 4, size_of::<RadioBlock>());
 
+/// Attaches or detaches the chip's SDIO controller, so that the kernel looks for the chip
+/// again. The eMMC has another one.
+pub fn bind_sdio(on: bool) -> io::Result<()> {
+    const HOST: &str = "f8000000.mmc";
+    const DRIVER: &str = "/sys/bus/platform/drivers/atmel_mci";
+    if std::path::Path::new(&format!("{DRIVER}/{HOST}")).exists() == on {
+        return Ok(());
+    }
+    crate::write_file(&format!("{DRIVER}/{}", if on { "bind" } else { "unbind" }), HOST)
+}
+
 pub struct Radio(File);
 
 impl Radio {
@@ -415,6 +431,18 @@ impl Radio {
         let mut info = RadioInfo::default();
         ioctl(&self.0, RADIO_INFO, &mut info)?;
         Ok(info)
+    }
+
+    /// Waits until the kernel has found the chip.
+    pub fn wait(&self, limit: Duration) -> Option<RadioInfo> {
+        let end = Instant::now() + limit;
+        loop {
+            match self.info() {
+                Ok(info) => return Some(info),
+                Err(_) if Instant::now() > end => return None,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
     }
 }
 

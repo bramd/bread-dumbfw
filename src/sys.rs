@@ -18,9 +18,13 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: 
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-pub fn umount(target: &str) {
+pub fn unmount(target: &str) -> io::Result<()> {
     let target = CString::new(target).unwrap();
-    unsafe { libc::umount(target.as_ptr()) };
+    if unsafe { libc::umount(target.as_ptr()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+pub fn umount(target: &str) {
+    let _ = unmount(target);
 }
 
 pub fn sync() {
@@ -75,9 +79,9 @@ const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
 
 const BLKROSET: u32 = ioc(0, 0x12, 93, 0);
 
-/// Makes the kernel refuse writes to a block device, until the next boot.
-pub fn set_block_read_only(dev: &str) -> io::Result<()> {
-    let mut on: libc::c_int = 1;
+/// Makes the kernel refuse writes to a block device, or allow them again.
+pub fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
+    let mut on = on as libc::c_int;
     ioctl(&File::open(dev)?, BLKROSET, &mut on)
 }
 

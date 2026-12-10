@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* The BI 40X's WiFi/Bluetooth chip, for the Bluetooth tester. Pins, clock and buses
- * as in the stock DT: SDIO on MMC1, Bluetooth on USART0 with RTS/CTS (ttyS1). The tester
- * switches the power, PB16, itself. */
+/* The BI 40X's WiFi/Bluetooth chip. Pins, clock and buses
+ * as in the stock DT: SDIO on MMC1, Bluetooth on USART0 with RTS/CTS (ttyS1). The
+ * programs switch the power, PB16, themselves. */
 &pinctrl {
 	dumbfw-radio {
 		radio_pins: radio-pins {

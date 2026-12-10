@@ -3,7 +3,8 @@
 A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into
 a USB HID braille display. It speaks HumanWare's own HID protocol, the one BRLTTY's
 `hw` driver and NVDA's Brailliant driver use for the BI 40X and its siblings.
-Nothing is written to the reader except clearing `bootinprod`, as leaven does.
+Nothing is written to the reader except clearing `bootinprod`, as leaven does, and the
+settings you switch on the status line.
 
 What is here:
 
@@ -13,6 +14,8 @@ What is here:
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
+| `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack. Nothing can connect yet | In QEMU with a simulated chip |
+| `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
 | `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
@@ -29,7 +32,7 @@ sh scripts/docker.sh test     # VM tests only
 sh scripts/docker.sh device   # reader images only
 ```
 
-The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds three
+The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two
 kernels: about 15 minutes. Later runs reuse the `dumbfw-work` Docker volume.
 Outputs: `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
 
@@ -54,6 +57,11 @@ Nothing in it needs privileges or KVM.
   - It takes its key map from a virtual stick, not the built-in BI 40X map.
   - It saves its log to the stick before binding USB.
   - It passes the BRLTTY test, then reboots when Home is held for 2 s.
+  - The keyboard, Bluetooth and airplane mode are switched with keys. The simulated chip
+    really starts and stops, and stock's file changes in those settings only.
+  - A dead chip changes no setting, and a partition marked as damaged is not written to.
+  - Five times the VM is killed while settings are being saved. Each time the partition is
+    sound and holds the old or the new file.
 - **`vm/run-bttest.sh`**:
   - The Bluetooth tester runs as PID 1 against a simulated chip (`vm/fakechip.c` for the
     serial port, `vm/fake_sdio.h` behind the real `/dev/radio` driver).
@@ -113,10 +121,21 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
-     USB-C port took the wrong role; Bluetooth on ⣤ or off ⠤ in stock's settings (it
-     does not work here yet); the battery; ⢎⡱ while charging; the braille
-     keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the names and gaps are shorter.
+     USB-C port took the wrong role; Bluetooth on ⣤ or off ⠤ (nothing can connect to it
+     yet); the battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20
+     cells the names and gaps are shorter.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
+   **Switch something** with the routing key right above its symbol on the first line.
+   A message confirms it for 3 s, and it is saved in stock's settings:
+   - The keyboard (either of its two cells): `perkins on` or `perkins off`.
+   - Bluetooth, on the BI 40X: `bluetooth starting`, then `bluetooth on` once the chip
+     runs, or `bluetooth off`. After `bluetooth failed` nothing is saved. In airplane
+     mode it stays off: `airplane mode is on`.
+
+   `unsaved` after a message means that it works until the reader restarts.
+
+   Airplane mode has no key yet. A line like `124 253` in `dumbfw-keymap.txt` gives it
+   one, here volume down. Airplane mode off brings Bluetooth back if it was on.
 4. Volume and OK are only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC; holding Home or power still
@@ -239,10 +258,24 @@ resets the reader to stock.
   perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars
   are not sent to the host, the same keys stock's 2.6 terminal drops. If anything can't be
   read, stock's default applies: all keys are sent. `BluetoothEnabled`, unless
-  `AirplaneMode` is on, is only shown: the firmware doesn't drive the Bluetooth chip yet.
-  Nothing is ever written there. Stock formats that partition when it fails to mount, so
-  the kernel is told to refuse writes to it first; a read-only ext4 mount alone can still
-  write.
+  `AirplaneMode` is on, starts the Bluetooth chip.
+- **Saving settings:** stock formats the profile partition when it fails to mount, so
+  `src/partition.rs` is careful with it.
+  - The kernel refuses writes to it, except while a setting is saved. A read-only ext4
+    mount alone can still write.
+  - To save, the partition is mounted for a moment, as stock does, which replays the
+    journal if needed. Only the one value changes. The new file is written next to the old
+    one and synced, then takes its place, so a power cut leaves one or the other. (Stock
+    empties the file and writes it again.) After unmounting it is read back.
+  - A file that is cut off or looks different, or a partition ext4 marked as damaged, is
+    left alone. Nothing is ever repaired or formatted.
+  - It happens in a thread, so keys and braille never wait. A reboot or power-off waits
+    for it, at most 5 s.
+- **Bluetooth:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
+  firmware loaded over SDIO at each start: `dumbfw-bluetooth.bin` from the stick if it is
+  there, otherwise stock's own file, read from its system partition. A setting is saved
+  only after the chip has really started or stopped. The chip is powered off before a
+  reboot, so stock finds it as after a cold start.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's

@@ -8,6 +8,26 @@ mount -t sysfs sys /sys
 mkdir -p /var/lib/BrlAPI /var/lib/brltty /var/lib/brltty-w
 export LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf
 echo "== dumbfw PID 1 VM test, kernel $(uname -r)"
+# The Bluetooth chip, simulated, with its power lines as in bttest-init.sh.
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+mount -t configfs configfs /sys/kernel/config
+sim=/sys/kernel/config/gpio-sim/reader
+for label in fffff400.gpio fffffa00.gpio; do
+    mkdir -p "$sim/$label"
+    echo 32 >"$sim/$label/num_lines"
+    echo $label >"$sim/$label/label"
+done
+echo 1 >"$sim/live"
+/usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
+    $(grep -o dead /proc/cmdline) &
+while [ ! -e /dev/ttyS1 ]; do sleep 1; done
+[ ! -b /dev/vdb ] || ln -s vdb /dev/mmcblk0p5
+mode=$(grep -oE 'switches|failures|saving' /proc/cmdline) && {
+    ln -s vda /dev/mmcblk0p6
+    /usr/bin/hidtest --hold-exit --$mode &
+    exec /usr/sbin/dumbfw
+}
 # The firmware mounts its own tmpfs on /run, so BRLTTY writes elsewhere.
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /var/lib/brltty-w >/var/lib/brltty.log 2>&1 &

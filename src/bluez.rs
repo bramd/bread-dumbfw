@@ -102,6 +102,19 @@ impl Mgmt {
         Ok(Mgmt { socket, device, events: VecDeque::new() })
     }
 
+    /// Waits until the kernel has asked the chip what it is. Before that it refuses commands.
+    pub fn open_ready(device: u16, limit: Duration) -> Result<Mgmt, String> {
+        let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
+        let end = Instant::now() + limit;
+        while let Err(e) = mgmt.command(op::READ_INFO, &[]) {
+            if Instant::now() > end {
+                return Err(format!("hci{device}: {e}"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(mgmt)
+    }
+
     fn read(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
         let packet = receive(&self.socket, timeout).map_err(|e| format!("management socket: {e}"))?;
         Ok(packet.filter(|p| p.len() >= 6).map(|p| (half(&p, 0), p[6..].to_vec())))

@@ -111,11 +111,28 @@ static void braille(unsigned char *cells, const char *text)
     }
 }
 
-static void check_shows(const char *text, const char *what)
+static int shows(const char *text, long timeout_ms)
 {
     unsigned char want[CELLS];
     braille(want, text);
-    check(display_matches(want, 3000), what, NULL);
+    return display_matches(want, timeout_ms);
+}
+
+static void check_shows(const char *text, const char *what)
+{
+    check(shows(text, 3000), what, NULL);
+}
+
+/* A message in letters and spaces. */
+static void check_says(const char *text, long timeout_ms)
+{
+    static const unsigned char letters[] = {
+        0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d,
+        0x1d, 0x15, 0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35};
+    unsigned char want[CELLS] = {0};
+    for (int i = 0; text[i]; i++)
+        want[i] = text[i] == ' ' ? 0 : letters[text[i] - 'a'];
+    check(display_matches(want, timeout_ms), text, "(message)");
 }
 
 /* The clock line for the VM's hardware clock, give or take a second. */
@@ -317,6 +334,84 @@ static void sleep_test(int buttons, const char *line1)
     check(display_matches(dots, 3000), "home after waking: newest braille", NULL);
 }
 
+#define STATUS(bluetooth, keyboard) "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ " bluetooth "  ⠤⠤⠤⠩      " keyboard
+/* Routing keys right above the symbols for Bluetooth and the keyboard. */
+#define BLUETOOTH_KEY 82
+#define KEYBOARD_KEY 95
+#define AIRPLANE_KEY 125 /* added to the key map by run-pid1.sh */
+
+/* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
+ * Bluetooth off and the keyboard on. */
+static void switch_test(void)
+{
+    tap(KEYBOARD_KEY - 1, 50);
+    tap(KEYBOARD_KEY + 2, 50);
+    tap(BLUETOOTH_KEY - 1, 50);
+    tap(BLUETOOTH_KEY + 1, 50);
+    sleep_ms(500);
+    check_shows(STATUS("⣤", "⣮⣵"), "keys next to the symbols");
+    tap(61, 50);
+    sleep_ms(500);
+    tap(KEYBOARD_KEY, 50);
+    tap(61, 50);
+    check_shows(STATUS("⣤", "⣮⣵"), "nor on the second line");
+
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 2000);
+    sleep_ms(2000);
+    check_says("perkins on", 0);
+    sleep_ms(1000);
+    check_shows(STATUS("⣤", "⣎⣱"), "keyboard on after the message");
+    tap(KEYBOARD_KEY + 1, 50);
+    check_says("perkins off", 2000);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    sleep_ms(3000);
+    check_shows(STATUS("⠤", "⣮⣵"), "bluetooth off after the message");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth starting", 2000);
+    tap(BLUETOOTH_KEY, 50); /* ignored */
+    check_says("bluetooth on", 20000);
+    sleep_ms(3000);
+    check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
+
+    tap(AIRPLANE_KEY, 50);
+    check_says("airplane mode on", 5000);
+    sleep_ms(3000);
+    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("airplane mode is on", 2000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth stays off");
+    tap(AIRPLANE_KEY, 50);
+    check_says("airplane mode off", 5000);
+    sleep_ms(17000);
+    check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
+
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 2000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣎⣱"), "both switched");
+}
+
+/* A dead chip, and a profile partition marked as damaged. */
+static void failure_test(void)
+{
+    check_shows(STATUS("⠤", "⣮⣵"), "dead chip: bluetooth off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth starting", 2000);
+    check_says("bluetooth failed", 30000);
+    sleep_ms(3000);
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on unsaved", 5000);
+    sleep_ms(3000);
+    check_shows(STATUS("⠤", "⣎⣱"), "unsaved, but switched");
+    tap(AIRPLANE_KEY, 50);
+    check_says("airplane mode on unsaved", 5000);
+}
+
 static int has_arg(int argc, char **argv, const char *name)
 {
     for (int i = 1; i < argc; i++)
@@ -332,6 +427,24 @@ int main(int argc, char **argv)
     check(uinput >= 0, "uinput keypad created", strerror(errno));
     int buttons = make_buttons();
     check(buttons >= 0, "uinput buttons created", strerror(errno));
+
+    int switches = has_arg(argc, argv, "--switches");
+    if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--saving")) {
+        /* Without BRLTTY: connected, so Home switches to the status. */
+        check(shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", 60000), "connected", NULL);
+        sleep_ms(12000); /* the chip starts, or fails twice */
+        tap(123, 100);
+        sleep_ms(500);
+        while (has_arg(argc, argv, "--saving")) { /* until the power fails */
+            tap(KEYBOARD_KEY, 20);
+            sleep_ms(130);
+        }
+        if (switches)
+            switch_test();
+        else
+            failure_test();
+        goto done;
+    }
 
     int fd = -1;
     for (int i = 0; i < 120 && fd < 0; i++) {

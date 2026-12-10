@@ -12,10 +12,11 @@
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN, SYN_DROPPED};
+use dumbfw::bluetooth::{self, Chip};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::{HostOutput, Sleep};
-use dumbfw::status::{self, Info, Link};
-use dumbfw::{cells, clock, emmc, msleep, now, say, sound, STICK};
+use dumbfw::status::{self, Info, Link, Switch};
+use dumbfw::{cells, clock, emmc, msleep, now, partition, say, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -29,9 +30,13 @@ const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 const HOME_CODE: u8 = 255;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 const VOLUME_DOWN_CODE: u8 = 254;
+/// Nor this: switches airplane mode. No key has it yet, but a key map can give it to one.
+const AIRPLANE_CODE: u8 = 253;
 
 /// HumanWare codes: previous, left, right, next.
 const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
+/// HumanWare codes of the routing keys, from the left.
+const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 /// On the cells while connected, until the screen reader sends braille.
 const FALLBACK: &str = "braille display";
 
@@ -66,6 +71,8 @@ struct Shared {
     host_alive: bool,               // took or sent a report since the last disconnect
     info: Info,
     settings: Settings,
+    bluetooth: Option<bool>, // whether the chip is on; None without one we know
+    bluetooth_busy: Option<&'static str>, // what a thread is doing with the chip
     sleep: Sleep,
     host_output: HostOutput,
 }
@@ -84,8 +91,10 @@ impl Shared {
             shown: None,
             display_failed: false,
             host_alive: false,
-            info: Info { perkins_off: settings.disable_perkins, bluetooth: settings.bluetooth, ..Info::default() },
+            info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
             settings,
+            bluetooth: None,
+            bluetooth_busy: None,
             sleep: Sleep::new(sleep_after, now()),
             host_output: HostOutput::new(dumbfw::text_cells(FALLBACK)),
         }
@@ -144,8 +153,15 @@ impl Shared {
         }
     }
 
-    /// A key pressed on the status; returns whether that changed what it shows. Keys
-    /// that change settings go here too.
+    /// The switch right under a routing key, on the first status line.
+    fn switch_at(&self, code: u8) -> Option<Switch> {
+        if self.line != 0 || !ROUTING_KEYS.contains(&code) {
+            return None;
+        }
+        self.info.switch_at((code - ROUTING_KEYS.start()) as usize, cells())
+    }
+
+    /// Any other key pressed on the status; returns whether that changed what it shows.
     fn status_key(&mut self, code: u8) -> bool {
         if !THUMB_KEYS.contains(&code) {
             return false;
@@ -214,6 +230,131 @@ fn message(text: &str, until: f64) {
     st.refresh();
     drop(st);
     say!("shown: {text}");
+}
+
+// ---- Switches ----
+// Saving and the chip take a while, so they get a thread; the main loop never waits.
+
+/// Saves a setting as it is by then, and says so when that fails: `text` still holds then.
+fn save(name: &str, get: fn(&Settings) -> bool, text: &str) {
+    if let Err(e) = settings::save(name, || get(&fw().state.lock().unwrap().settings)) {
+        say!("settings: {name} not saved: {e}");
+        notice(&format!("{text} unsaved"));
+    }
+}
+
+fn toggle_perkins() {
+    let text = {
+        let mut st = fw().state.lock().unwrap();
+        st.settings.disable_perkins ^= true;
+        st.info.perkins_off = st.settings.disable_perkins;
+        st.settings.perkins_text()
+    };
+    notice(text);
+    std::thread::spawn(move || save(settings::DISABLE_PERKINS, |s| s.disable_perkins, text));
+}
+
+static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
+
+/// Starts or stops the chip itself; returns whether that worked.
+fn switch_chip(on: bool) -> bool {
+    let result = match CHIP.lock().unwrap().as_mut() {
+        Some(chip) if on => chip.start(),
+        Some(chip) => chip.stop(),
+        None => Err("no chip".into()),
+    };
+    let ok = result.map_err(|e| say!("bluetooth: {}: {e}", if on { "start" } else { "stop" })).is_ok();
+    if ok {
+        let mut st = fw().state.lock().unwrap();
+        (st.bluetooth, st.info.bluetooth) = (Some(on), on);
+    }
+    ok
+}
+
+/// Runs `work` with the chip, one at a time: `busy` is the answer to who presses meanwhile.
+fn with_chip(st: &mut Shared, busy: &'static str, work: impl FnOnce() + Send + 'static) {
+    st.bluetooth_busy = Some(busy);
+    std::thread::spawn(move || {
+        work();
+        fw().state.lock().unwrap().bluetooth_busy = None;
+    });
+}
+
+/// Takes the chip, which a reset leaves on, and brings it to what the settings say.
+fn set_up_bluetooth() {
+    let mut st = fw().state.lock().unwrap();
+    st.bluetooth = Some(false);
+    let on = st.settings.bluetooth && !st.settings.airplane;
+    with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth busy" }, move || {
+        match Chip::open() {
+            Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
+            Err(e) => say!("bluetooth: {e}"),
+        }
+        if on && !switch_chip(true) {
+            notice("bluetooth failed");
+        }
+    });
+}
+
+fn toggle_bluetooth() {
+    let mut st = fw().state.lock().unwrap();
+    let refused = match (st.bluetooth, st.bluetooth_busy) {
+        (None, _) => Some("no bluetooth yet"),
+        (_, Some(busy)) => Some(busy),
+        _ if st.settings.airplane => Some("airplane mode is on"),
+        _ => None,
+    };
+    if let Some(text) = refused {
+        drop(st);
+        return notice(text);
+    }
+    let on = st.bluetooth != Some(true);
+    with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth stopping" }, move || {
+        if on {
+            // Replaced as soon as the chip runs, or has failed.
+            message("bluetooth starting", now() + 60.0);
+        }
+        if !switch_chip(on) {
+            return notice("bluetooth failed");
+        }
+        fw().state.lock().unwrap().settings.bluetooth = on;
+        let text = if on { "bluetooth on" } else { "bluetooth off" };
+        notice(text);
+        save(settings::BLUETOOTH, |s| s.bluetooth, text);
+    });
+}
+
+/// Stock's Bluetooth setting stays as it is, so Bluetooth returns with airplane mode off.
+fn toggle_airplane() {
+    let mut st = fw().state.lock().unwrap();
+    if let Some(busy) = st.bluetooth_busy {
+        drop(st);
+        return notice(busy);
+    }
+    let on = !st.settings.airplane;
+    let chip_on = st.bluetooth == Some(true);
+    let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
+    with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, move || {
+        if on && chip_on && !switch_chip(false) {
+            return notice("airplane mode failed");
+        }
+        fw().state.lock().unwrap().settings.airplane = on;
+        let text = if on { "airplane mode on" } else { "airplane mode off" };
+        notice(text);
+        save(settings::AIRPLANE, |s| s.airplane, text);
+        if restart && !switch_chip(true) {
+            notice("bluetooth failed");
+        }
+    });
+}
+
+/// Before a reboot or power-off.
+fn finish_up() {
+    bluetooth::cut_power();
+    if !partition::close(std::time::Duration::from_secs(5)) {
+        say("a partition is still in use after 5 s");
+    }
+    msleep(100); // for the chip to lose its power
 }
 
 fn handle_output(r: &[u8]) {
@@ -455,12 +596,25 @@ impl Keys {
             }
             return;
         }
+        if code == AIRPLANE_CODE {
+            if down && !muted {
+                toggle_airplane();
+            }
+            return;
+        }
         let mut st = fw().state.lock().unwrap();
         if down {
             if muted {
                 return;
             }
             if !st.host_view() {
+                if let Some(switch) = st.switch_at(code) {
+                    drop(st);
+                    return match switch {
+                        Switch::Bluetooth => toggle_bluetooth(),
+                        Switch::Keyboard => toggle_perkins(),
+                    };
+                }
                 self.view_changed |= st.status_key(code);
                 return;
             }
@@ -520,6 +674,7 @@ fn power_off(why: &str, route: Option<sound::Route>) {
     announce(why);
     // Heard as soon as the hold counts, so the button can be let go.
     play_and_wait(route, sound::Cue::Disconnected);
+    finish_up();
     let e = sys::power_off();
     say!("power off failed ({e}), rebooting instead");
     sys::reboot();
@@ -574,7 +729,7 @@ fn save_stick_log(path: &str, title: &str) {
 fn main() {
     let is_reader = std::process::id() == 1;
     dumbfw::log_to("dumbfw", !is_reader);
-    dumbfw::install_panic_hook(|| {});
+    dumbfw::install_panic_hook(bluetooth::cut_power);
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let mut keymap_path = arg("--keymap").unwrap_or_else(|| KEYMAP_BUILTIN.into());
@@ -649,6 +804,7 @@ fn main() {
         if let Some(t) = emmc::trigger(STICK) {
             emmc_job(t, model);
         }
+        bluetooth::read_stick_firmware();
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
         sys::sync();
@@ -674,6 +830,10 @@ fn main() {
     let beeper = route.map(sound::start);
     fw().state.lock().unwrap().message = None;
     say("ready");
+    // Other models have another chip, or other pins.
+    if is_reader && model.eeprom == "_HWBI40" {
+        set_up_bluetooth();
+    }
     if have_stick {
         notice("log saved");
     }
@@ -821,6 +981,7 @@ fn main() {
         }
         if is_reader && (held || no_input) {
             announce("rebooting");
+            finish_up();
             sys::sync();
             sys::reboot();
         }
@@ -914,8 +1075,6 @@ fn main() {
             };
             st.info.battery = charge;
             st.info.charging = matches!(cs, Some(1 | 2));
-            st.info.perkins_off = st.settings.disable_perkins;
-            st.info.bluetooth = st.settings.bluetooth;
             st.info.clock = st.settings.utc_offset.and_then(clock::local);
             st.refresh();
         }

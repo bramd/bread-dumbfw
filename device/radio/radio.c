@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* /dev/radio: raw access to the SDIO side of the BI 40X's WiFi/Bluetooth chip
- * (Marvell 88W8997), so the Bluetooth tester can load firmware without a WiFi stack.
- * Only in the tester's kernel. The probe of the "dumbfw,radio" node also sets the pins
- * and starts the chip's 32 kHz clock; power itself is up to the tester.
+ * (Marvell 88W8997), so firmware can be loaded without a WiFi stack.
+ * The probe of the "dumbfw,radio" node also sets the pins and starts the chip's 32 kHz
+ * clock; power itself is up to the programs.
  *
  * The VM test builds this file with RADIO_FAKE, and a simulated chip behind it. */
 #include <linux/clk.h>
