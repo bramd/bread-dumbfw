@@ -140,15 +140,19 @@ pub const EV_KEY: u16 = 1;
 pub const EV_MSC: u16 = 4;
 pub const SYN_DROPPED: u16 = 3;
 pub const MSC_SCAN: u16 = 4;
+pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
 pub const KEY_OK: u16 = 0x160;
+pub const KEY_BRL_DOT8: u16 = 0x1f8;
 /// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
 pub const INPUT_EVENT_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 pub struct InputEvent {
+    /// When it happened, on the clock of `now()`.
+    pub time: f64,
     pub kind: u16,
     pub code: u16,
     pub value: i32,
@@ -156,12 +160,21 @@ pub struct InputEvent {
 
 impl InputEvent {
     pub fn from_bytes(b: &[u8]) -> Self {
+        let word = |i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f64;
         InputEvent {
+            time: word(0) + word(4) / 1e6,
             kind: u16::from_ne_bytes([b[8], b[9]]),
             code: u16::from_ne_bytes([b[10], b[11]]),
             value: i32::from_ne_bytes([b[12], b[13], b[14], b[15]]),
         }
     }
+}
+
+/// Event times on the clock of `now()`, instead of the wall clock.
+pub fn use_boot_time(input: &File) -> io::Result<()> {
+    const EVIOCSCLOCKID: u32 = 0x4004_45a0;
+    let mut clock: libc::c_int = libc::CLOCK_BOOTTIME;
+    ioctl(input, EVIOCSCLOCKID, &mut clock).map(|_| ())
 }
 
 pub fn key_name(code: u16) -> String {
@@ -212,11 +225,9 @@ fn i2c_open_with(select: u32, node: &str, addr: u32) -> Option<File> {
     None
 }
 
-/// `len` only matters for a block, whose data then follows the length byte.
-fn i2c_read(f: &File, reg: u8, size: u32, len: u8) -> Option<[u8; 34]> {
+fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
     const I2C_SMBUS_READ: u8 = 1;
     let mut data = [0u8; 34];
-    data[0] = len;
     let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size, data: &mut data };
     ioctl(f, I2C_SMBUS, &mut args).ok()?;
     Some(data)
@@ -224,19 +235,13 @@ fn i2c_read(f: &File, reg: u8, size: u32, len: u8) -> Option<[u8; 34]> {
 
 pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
     const I2C_SMBUS_BYTE_DATA: u32 = 2;
-    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA, 0).map(|d| d[0])
-}
-
-/// Consecutive registers in one transfer.
-pub fn i2c_read_block<const N: usize>(f: &File, reg: u8) -> Option<[u8; N]> {
-    const I2C_SMBUS_I2C_BLOCK_DATA: u32 = 8;
-    i2c_read(f, reg, I2C_SMBUS_I2C_BLOCK_DATA, N as u8)?[1..].first_chunk().copied()
+    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])
 }
 
 /// A 16-bit register of a chip that sends the high byte first.
 pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
     const I2C_SMBUS_WORD_DATA: u32 = 3;
-    i2c_read(f, reg, I2C_SMBUS_WORD_DATA, 0).map(|d| u16::from_be_bytes([d[0], d[1]]))
+    i2c_read(f, reg, I2C_SMBUS_WORD_DATA).map(|d| u16::from_be_bytes([d[0], d[1]]))
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).

@@ -254,18 +254,28 @@ fn input_event_number(devices: &str, name: &str) -> Option<u32> {
 pub fn open_input(name: &str) -> Option<File> {
     let devices = std::fs::read_to_string("/proc/bus/input/devices").ok()?;
     let event = input_event_number(&devices, name)?;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(format!("/dev/input/event{event}"))
-        .ok()
+    let f = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/dev/input/event{event}")).ok()?;
+    sys::use_boot_time(&f).map_err(|e| say!("{name}: no event times: {e}")).ok()?;
+    Some(f)
 }
 
-/// Reads whatever input events are queued (non-blocking device).
+/// Reads all input events that are queued (non-blocking device). All, because a press whose
+/// release is still in the queue would look like a key held since then.
 pub fn read_events(f: &mut File) -> io::Result<Vec<sys::InputEvent>> {
-    let mut buf = [0u8; 16 * sys::INPUT_EVENT_SIZE];
-    let n = f.read(&mut buf)?;
-    Ok(buf[..n].chunks_exact(sys::INPUT_EVENT_SIZE).map(sys::InputEvent::from_bytes).collect())
+    let mut events = Vec::new();
+    let mut buf = [0u8; 64 * sys::INPUT_EVENT_SIZE];
+    loop {
+        match f.read(&mut buf) {
+            Ok(n) => {
+                events.extend(buf[..n].chunks_exact(sys::INPUT_EVENT_SIZE).map(sys::InputEvent::from_bytes));
+                if n < buf.len() {
+                    return Ok(events);
+                }
+            }
+            Err(_) if !events.is_empty() => return Ok(events),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn append_file(path: &str, data: &[u8]) -> io::Result<()> {

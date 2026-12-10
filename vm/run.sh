@@ -11,5 +11,6 @@ grep -q 'DUMBFW-TEST RESULT: PASS' "$log"
 grep -q 'dumbfw: button power' "$log" || { echo "FAIL: power button not seen by the firmware"; exit 1; }
 grep -q 'dumbfw: button volume down' "$log" || { echo "FAIL: volume down not seen by the firmware"; exit 1; }
 grep -q 'dumbfw: sound: Ready played' "$log" && grep -q 'dumbfw: sound: Connected played' "$log" || { echo "FAIL: ready or connect beep missing"; exit 1; }
+[ "$(sed '/^== dumbfw log/,/^== brltty log/!d' "$log" | grep -c 'display write failed')" = 1 ] || { echo "FAIL: a refused display write must be logged once"; exit 1; }
 grep -q 'dumbfw: watchdog on' "$log" || { echo "FAIL: firmware did not open the watchdog"; exit 1; }
 grep -q '== watchdog: stopping the firmware' "$log" && ! grep -q 'WATCHDOG DID NOT FIRE' "$log" || { echo "FAIL: watchdog did not reset a hung firmware"; exit 1; }

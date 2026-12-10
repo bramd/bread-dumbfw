@@ -58,6 +58,7 @@ Nothing in it needs privileges or KVM.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
+  Like the real driver it refuses writes until the model is set (`vm/bread-model.sh`).
 - A `uinput` keypad emits the same `MSC_SCAN` events as the patched keypad driver.
 
 ## On the reader
@@ -114,7 +115,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
-   the stock menu. This needs Home in the key map; without it, switch the reader off.
+   the stock menu. Without a key map that has Home for this model, hold dot 8 for 5 s
+   instead (Enter on QWERTY models), through leaven's own mapping of that key.
 8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
    go. Pressing power again starts stock.
 
@@ -173,17 +175,19 @@ it shows `battery empty` and switches off.
   once Bluetooth exists. The exception is volume down on the BI 40X: keypad scan 124,
   code 254 in the key map, and like the others never sent to the host.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
-  on the cells. The battery, charger, USB-C controller and clock are read at most once a
-  second, plus once when Home, a thumb key or the connection changes the view. The cells
-  are only written when their content changes.
+  on the cells. The battery and charger are read at each new second, plus once when Home,
+  a thumb key or the connection changes the view; the USB-C controller at least four times
+  a second, to notice a quick change of cables. The cells are only written when their
+  content changes.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth). `device/display-off.patch` adds
   `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
   already uses at shutdown. The next write turns them on. A wake-up by key swallows the
   whole chord; holding Home or power still works from sleep.
-- **Clock:** the BI 40X has a DS1337 on I2C, read directly; the other models use the
-  SoC's clock through the kernel's driver, as in their stock DTs (untested). It is read
-  only while its time is on the cells, and never set. It keeps UTC: stock's `userTime.xml`
+- **Clock:** the BI 40X has a DS1337 on I2C, the other models use the SoC's clock
+  (untested), both as in their stock DTs. The kernel sets its own time from it at boot,
+  like stock's, and the firmware shows the kernel's. The hardware clock is never set. It
+  keeps UTC: stock's `userTime.xml`
   has the offset to local time, and whether the user switched summer time on, which adds
   an hour. The offset is the time the user once chose minus the clock's, with the seconds
   taken as 00, so it differs per reader (3574 s instead of an hour, say).

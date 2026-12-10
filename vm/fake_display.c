@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Test double for leaven's braille display driver, for the QEMU harness. Same
  * userspace interface: /dev/brailledisplay takes one dot byte per cell, and the
- * parent device has nb_cells, cells_model and cells_off. Reading the device returns the last
+ * parent device has nb_cells, cells_model and cells_off. Like the real one it refuses
+ * writes until cells_model is set. Reading the device returns the last
  * cells written, so a test can check what the firmware sent. */
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
@@ -17,6 +18,7 @@ static DEFINE_MUTEX(lock);
 static unsigned char shown[80];
 static bool powered;
 static char model[16] = "unconfigured";
+static bool configured;
 static struct platform_device *pdev;
 
 static ssize_t fake_write(struct file *file, const char __user *buf, size_t count,
@@ -26,6 +28,8 @@ static ssize_t fake_write(struct file *file, const char __user *buf, size_t coun
         return 0;
     if (count > cells)
         return -EMSGSIZE;
+    if (!READ_ONCE(configured))
+        return -ENODEV;
     mutex_lock(&lock);
     if (copy_from_user(shown, buf, count)) {
         mutex_unlock(&lock);
@@ -73,6 +77,7 @@ static ssize_t cells_model_store(struct device *dev, struct device_attribute *at
         return -EINVAL;
     strscpy(model, buf, min(count + 1, sizeof(model)));
     strim(model);
+    WRITE_ONCE(configured, true);
     return count;
 }
 static DEVICE_ATTR_RW(cells_model);

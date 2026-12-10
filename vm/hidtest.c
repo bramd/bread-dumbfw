@@ -125,9 +125,11 @@ static int shows_clock(void)
     for (int try = 0; try < 30; try++) {
         long long utc = 0;
         FILE *f = fopen("/sys/class/rtc/rtc0/since_epoch", "r");
-        if (!f || fscanf(f, "%lld", &utc) != 1)
+        int ok = f && fscanf(f, "%lld", &utc) == 1;
+        if (f)
+            fclose(f);
+        if (!ok)
             return 0;
-        fclose(f);
         for (int off = -1; off <= 1; off++) {
             time_t t = (time_t)(utc + 7174 + off);
             char ascii[32], text[128] = "";
@@ -213,6 +215,41 @@ static void set_authorized(int on)
         printf("set_authorized %d failed\n", on);
 }
 
+static void firmware(const char *signal)
+{
+    char cmd[64];
+    snprintf(cmd, sizeof cmd, "killall -%s dumbfw", signal);
+    if (system(cmd))
+        printf("%s failed\n", cmd);
+}
+
+/* What happens to keys while the firmware is too busy to read them. */
+static void busy_test(int buttons, const unsigned char *dots)
+{
+    int g, n, p;
+    struct input_event down[] = {{.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT}};
+    struct input_event up[] = {{.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    firmware("STOP");
+    if (write(buttons, down, sizeof down) != sizeof down)
+        perror("buttons write");
+    sleep_ms(1500);
+    if (write(buttons, up, sizeof up) != sizeof up)
+        perror("buttons write");
+    firmware("CONT");
+    sleep_ms(500);
+    check(!cells_off() && display_matches(dots, 0), "busy: power for 1.5 s does nothing", NULL);
+
+    scan(51, 1);
+    check(next_key(&g, &n, &p) && p && n == 11, "busy: command 1 held", NULL);
+    firmware("STOP");
+    scan(51, 0);
+    for (int i = 0; i < 100; i++) /* unmapped, and more than the queue holds */
+        scan(5, !(i & 1));
+    firmware("CONT");
+    check(next_key(&g, &n, &p) && !p && n == 11, "busy: a lost release is made up for", NULL);
+    key_test("command 1 after lost keys", 51, 0, 11);
+}
+
 static void sleep_test(int buttons, const char *line1)
 {
     int g, n, p;
@@ -235,7 +272,7 @@ static void sleep_test(int buttons, const char *line1)
         sleep_ms(500);
     }
     check(blinks > 20 && blinks < 60, "sleep: despite a blinking cursor", NULL);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) { /* odd, so the newest braille differs from what the cells went off with */
         dots[7] ^= 0xc0;
         brlapi_writeDots(dots);
         sleep_ms(500);
@@ -455,8 +492,10 @@ reader_keys:;
     sleep_ms(500);
     check(!cells_off(), "power for 1.5 s does nothing", NULL);
     int sleep_on = has_arg(argc, argv, "--sleep-test");
-    if (sleep_on)
+    if (sleep_on) {
+        busy_test(buttons, dots);
         sleep_test(buttons, line1);
+    }
 
     brlapi_leaveTtyMode();
     brlapi_closeConnection();
