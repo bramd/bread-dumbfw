@@ -1061,6 +1061,21 @@ impl Keys {
     }
 }
 
+/// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. One
+/// that was plugged in at the start waits 10 s for the slot's device, but only if that can
+/// come: Bluetooth is on. `cable_at_start` is unknown without the USB-C controller.
+fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
+    let bluetooth = {
+        let st = fw().state.lock().unwrap();
+        st.settings.bluetooth && !st.settings.airplane
+    };
+    may_take_over(since_ready, cable_at_start, bluetooth)
+}
+
+fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
+    !bluetooth || cable_at_start == Some(false) || since_ready >= STARTING
+}
+
 /// TUSB320 USB-C controller (I2C2, 0x60): register 9 bits 7:6 say which side we are.
 fn tusb_attached(tusb: Option<&File>) -> i32 {
     tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
@@ -1229,8 +1244,11 @@ fn main() {
         say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
     }
     let route = sound::route(model.eeprom);
-    // Played before the stick log is saved, so its mixer and playback results land in it.
-    play_and_wait(route, sound::Cue::Ready);
+    // In the background: USB doesn't wait for it.
+    let beeper = route.map(sound::start);
+    if let Some(b) = &beeper {
+        let _ = b.send(sound::Cue::Ready);
+    }
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {
@@ -1259,7 +1277,6 @@ fn main() {
         say("cannot drive PA2: the battery won't charge");
     }
     let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
-    let beeper = route.map(sound::start);
     fw().state.lock().unwrap().message = None;
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
@@ -1281,6 +1298,7 @@ fn main() {
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
+    let mut cable_at_start = None;
     let mut next_poll = 0.0;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
@@ -1319,7 +1337,7 @@ fn main() {
                         // FUNCTIONFS_ENABLE
                         say("usb connected");
                         if !fw().state.lock().unwrap().hosts.connected(Target::Usb) {
-                            keys.set_usb(true, now() - ready >= STARTING);
+                            keys.set_usb(true, usb_takes_over(now() - ready, cable_at_start));
                         }
                         mark_keys_dirty(); // host sees the current state, even if empty
                         (usb_up, usb_changed) = (true, now());
@@ -1451,6 +1469,9 @@ fn main() {
         // On every pass, to notice a quick change of cables.
         if is_reader {
             let a = tusb_attached(tusb.as_ref());
+            if last_attach == -2 && a >= 0 {
+                cable_at_start = Some(a == 2);
+            }
             if a != last_attach {
                 say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
                 // The UDC has no VBUS line in our DT, so it never sees the cable go:
@@ -1469,7 +1490,7 @@ fn main() {
             };
             if a == 2 && alive {
                 say("usb still connected");
-                keys.set_usb(true, now() - ready >= STARTING);
+                keys.set_usb(true, usb_takes_over(now() - ready, cable_at_start));
                 mark_keys_dirty();
                 (usb_up, usb_changed) = (true, now());
             }
@@ -1550,5 +1571,21 @@ fn main() {
                 notice("log saved");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_take_over() {
+        // Bluetooth on: a PC there from the start waits for the slot's device.
+        assert!(!may_take_over(3.0, Some(true), true));
+        assert!(!may_take_over(3.0, None, true));
+        assert!(may_take_over(11.0, Some(true), true));
+        // Plugged in later, or with Bluetooth off: at once.
+        assert!(may_take_over(3.0, Some(false), true));
+        assert!(may_take_over(3.0, Some(true), false));
     }
 }

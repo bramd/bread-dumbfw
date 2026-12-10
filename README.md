@@ -122,7 +122,7 @@ On the stick:
 The built-in key map is the BI 40X one, recorded on a real reader. For other models,
 put `dumbfw-keymap.txt` from the key tester on the stick too.
 
-1. The cells show `boot`, a short beep sounds, then `log saved` for 3 s: the boot log
+1. The cells show `boot` and three rising notes sound, then `log saved` for 3 s: the boot log
    and `dmesg` are in `dumbfw-log.txt` on the stick, which can come out. Then the
    status line appears.
 2. Connect the PC. The cells show `braille display` until the screen reader sends
@@ -183,7 +183,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      connects, and you can go to it.
    - A PC that is plugged in takes over if the slot in use isn't connected.
    - The connection in use is remembered when the reader restarts. A PC that is already
-     plugged in doesn't take over from it in the first 10 s.
+     plugged in doesn't take over from it in the first 10 s, unless Bluetooth is off.
 
    OK is only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In

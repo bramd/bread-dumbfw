@@ -203,6 +203,11 @@ pub fn reader_init() {
     let _ = sys::mount("configfs", "/sys/kernel/config", "configfs", 0, "");
     let _ = sys::mount("debugfs", "/sys/kernel/debug", "debugfs", 0, "");
     say("init started");
+    // The kernel waits 1 s by default before it looks at a stick it has found; the stick is
+    // usually found after this, so it saves that second on a boot from the stick.
+    if let Err(e) = write_file("/sys/module/usb_storage/parameters/delay_use", "0") {
+        say!("usb-storage delay not changed: {e}");
+    }
 
     let cell_type = run(&["/usr/sbin/bread-model", "--cell-type"]);
     match &cell_type {

@@ -594,13 +594,14 @@ static void phone_test(void)
 static void slots_test(int buttons)
 {
     unsigned char on[CELLS], off[CELLS];
-    check(shows(SLOT(BT2, "⠤", "⣮⣵"), 60000), "remembered: slot 2", NULL);
-    sleep_ms(12000);
-    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "a PC there from the start doesn't take over");
+    /* Slot 2 is remembered, but with Bluetooth off its device can't come. */
+    check(shows(BRAILLE_DISPLAY, 60000), "bluetooth off: the PC there from the start takes over", NULL);
+    home_command(2, 100);
+    check_says("bluetooth starting", 5000);
+    check(shows(SLOT(BT2, "⣶", "⣮⣵"), 20000), "slot 2 again, bluetooth on", NULL);
 
     volume_up(buttons);
-    check_says("bluetooth starting", 5000);
-    check(shows(SAYS(BT4, NAME4), 20000), "volume up: past the empty slot 3", NULL);
+    check(shows(SAYS(BT4, NAME4), 5000), "volume up: past the empty slot 3", NULL);
     sleep_ms(2000);
     check(shows(SAYS(BT4, NAME4), 0), "for 3 s", NULL);
     sleep_ms(1500);

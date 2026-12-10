@@ -20,12 +20,12 @@ pub enum Cue {
 }
 
 impl Cue {
-    /// (Hz, ms) pairs: one short tone when ready, rising for connect, falling for disconnect.
+    /// (Hz, ms) pairs: three rising notes when ready, two rising for connect, falling for disconnect.
     fn tones(self) -> &'static [(u32, u32)] {
         match self {
             Cue::Connected => &[(1568, 90), (2349, 120)],
             Cue::Disconnected => &[(2349, 90), (1568, 120)],
-            Cue::Ready => &[(2093, 80)],
+            Cue::Ready => &[(1047, 90), (1319, 90), (1568, 160)],
         }
     }
 }
@@ -150,9 +150,10 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
         }
     }
     // Lead silence covers the amp powering up (BI 40X): without it the tone starts
-    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer.
+    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer:
+    // after 200 ms the start-up beep wasn't heard on a BI 40X. It plays in the background.
     static PLAYED: AtomicBool = AtomicBool::new(false);
-    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 200 };
+    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 500 };
     play(&tone_pcm(cue, lead_ms))
 }
 
