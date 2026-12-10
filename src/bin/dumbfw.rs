@@ -11,7 +11,7 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN};
+use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN};
 use dumbfw::{cells, emmc, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -470,7 +470,7 @@ fn main() {
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
-    let (mut confirm_down, mut confirm_since, mut last_poll) = (false, 0.0, 0.0);
+    let mut last_poll = 0.0;
     let (mut power_down, mut power_since) = (false, 0.0);
     // Fed every loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
     let mut watchdog = sys::open_watchdog();
@@ -519,11 +519,6 @@ fn main() {
                 if ev.kind == EV_MSC && ev.code == MSC_SCAN {
                     keys.handle_scan(ev.value);
                 }
-                // leaven's own mapping of the confirm key, independent of our key map
-                if ev.kind == EV_KEY && (ev.code == KEY_BRL_DOT8 || ev.code == KEY_ENTER) {
-                    confirm_down = ev.value != 0;
-                    confirm_since = now();
-                }
             }
         }
         if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
@@ -564,8 +559,7 @@ fn main() {
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        // Dot 8 (Enter on QWERTY models) held 5 s also works without a key map.
-        let held = (keys.home_down && now() - keys.home_since >= 2.0) || (confirm_down && now() - confirm_since >= 5.0);
+        let held = keys.home_down && now() - keys.home_since >= 2.0;
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);
         }

@@ -1,6 +1,6 @@
 #!/bin/busybox sh
 # Firmware as PID 1, as on the reader: key map from a virtual stick, BRLTTY as the
-# host, and the hold-dot-8 exit at the end.
+# host, and the hold-Home exit at the end.
 /bin/busybox --install -s /bin
 mount -t devtmpfs dev /dev
 mount -t proc proc /proc

@@ -103,8 +103,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 5. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 6. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
-   the stock menu. Holding dot 8 for 5 s (Enter on QWERTY models) also works, even
-   without a key map, through leaven's own mapping of that key.
+   the stock menu. This needs Home in the key map; without it, switch the reader off.
 7. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
    go. Pressing power again starts stock.
 
