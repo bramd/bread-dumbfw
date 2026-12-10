@@ -159,7 +159,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    Bluetooth it works like stock's display for NVDA's Brailliant driver. Not for an iPhone
    or iPad: they need the standard HID braille reports, which we don't have yet.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
-     Press Home first. `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the
+     `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the
      braille of that device, or the status line if it isn't connected. A slot turns Bluetooth on, except in airplane mode.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
    - **Volume up and down** go round `bt1` to `bt5` and `usb`, past slots without a device.

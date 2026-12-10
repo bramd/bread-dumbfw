@@ -444,6 +444,17 @@ static void home_command(int n, long ms)
     scan(123, 0);
 }
 
+/* The other way round: hardly anyone presses Home first each time. */
+static void command_home(int n, long ms)
+{
+    scan(50 + n, 1);
+    sleep_ms(20);
+    scan(123, 1);
+    sleep_ms(ms);
+    scan(123, 0);
+    scan(50 + n, 0);
+}
+
 static void volume_up(int buttons)
 {
     struct input_event ev[] = {
@@ -657,6 +668,22 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "two command keys do nothing");
+    command_home(3, 100);
+    check_shows(SAYS(BT3, EMPTY), "command 3 before home");
+    command_home(1, 2500);
+    check_shows(SAYS(BT1, EMPTY), "held for 2.5 s: no reboot either");
+    command_home(3, 3300);
+    check_says("pairing", 1000);
+    tap(41, 50);
+    check_says("pairing stopped", 2000);
+    scan(41, 1);
+    scan(123, 1);
+    sleep_ms(2500);
+    scan(123, 0);
+    scan(41, 0);
+    command_home(1, 100);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home held with another key: no reboot");
 
     set_authorized(0);
     sleep_ms(1500);

@@ -36,6 +36,8 @@ const VOLUME_DOWN_CODE: u8 = 254;
 const SPACE_CODE: u8 = 10;
 /// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
 const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
+/// Keys that go down within this many seconds before Home belong to its chord.
+const CHORD: f64 = 1.0;
 /// Home with a command key, held this long, pairs instead.
 const PAIRING_HOLD: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -843,12 +845,14 @@ fn mark_keys_dirty() {
 struct Keys {
     map: [u8; 128],
     scan_down: [bool; 128],
+    down_since: [f64; 128],
     sent: [bool; 128],  // the host knows it is down
     muted: [bool; 128], // pressed while the cells were off, or along with such a key
     reported: [bool; 128],
     woke_button: Option<u16>, // a button held since the cells were off
     home_down: bool,
     home_since: f64,
+    home_alone: bool,    // no other key since its last press: held, it is the exit
     home_used: bool,     // in a chord since its last press, so it does nothing by itself
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
@@ -929,6 +933,10 @@ impl Keys {
             return;
         }
         self.scan_down[scan] = down;
+        if down {
+            self.down_since[scan] = time;
+            self.home_alone = false;
+        }
         // With the cells off a key wakes them at most, and while pairing it only stops that: the
         // whole chord, until all its keys are up.
         let stopped = down && fw().state.lock().unwrap().stop_pairing();
@@ -941,7 +949,16 @@ impl Keys {
             return;
         }
         if code == HOME_CODE && down {
-            self.home_used = false;
+            // Not a key that has been down for long: if it is stuck, there must still be an exit.
+            let chord: Vec<usize> = (0..128).filter(|&s| s != scan && self.scan_down[s] && time - self.down_since[s] < CHORD).collect();
+            (self.home_alone, self.home_used) = (chord.is_empty(), false);
+            // Nobody presses two keys at exactly the same time, so a command key may come first.
+            // The host has seen it then.
+            let mut commands = chord.iter().map(|&s| self.map[s]).filter(|c| COMMAND_KEYS.contains(c));
+            if let (Some(c), None, false) = (commands.next(), commands.next(), muted) {
+                self.slot_key = Target::nth((c - COMMAND_KEYS.start()) as usize).map(|t| (t, time));
+                self.home_used = true;
+            }
         }
         // Home with one space bar, pressed shortly, switches the braille keyboard, with both
         // airplane mode. Home then does nothing else.
@@ -957,7 +974,7 @@ impl Keys {
                 }
             }
         }
-        // Home with a command key: a slot or USB. Home comes first, or the host already has the key.
+        // Home with a command key: a slot or USB.
         if COMMAND_KEYS.contains(&code) && down && self.home_down && !muted {
             self.home_used = true;
             let target = Target::nth((code - COMMAND_KEYS.start()) as usize);
@@ -1160,12 +1177,14 @@ fn main() {
     let mut keys = Keys {
         map: [0; 128],
         scan_down: [false; 128],
+        down_since: [0.0; 128],
         sent: [false; 128],
         muted: [false; 128],
         reported: [false; 128],
         woke_button: None,
         home_down: false,
         home_since: 0.0,
+        home_alone: false,
         home_used: false,
         space_chord: None,
         slot_key: None,
@@ -1387,7 +1406,7 @@ fn main() {
             let _ = b.send(cue);
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        let held = (keys.home_down && !keys.home_used && now() - keys.home_since >= 2.0)
+        let held = (keys.home_down && keys.home_alone && !keys.home_used && now() - keys.home_since >= 2.0)
             || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);
