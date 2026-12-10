@@ -11,8 +11,8 @@ echo "== dumbfw PID 1 VM test, kernel $(uname -r)"
 # The firmware mounts its own tmpfs on /run, so BRLTTY writes elsewhere.
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /var/lib/brltty-w >/var/lib/brltty.log 2>&1 &
-# With a profile disk, its settings have the braille keyboard off and
-# the time 7174 s from UTC.
+# With a profile disk, its settings have the braille keyboard off,
+# Bluetooth on and the time 7174 s from UTC.
 perkins=
 [ ! -b /dev/vda ] || { ln -s vda /dev/mmcblk0p6; perkins=--perkins-off; }
 /usr/bin/hidtest --hold-exit $perkins &

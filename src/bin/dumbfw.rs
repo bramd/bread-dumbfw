@@ -78,7 +78,7 @@ impl Shared {
             host_wrote: false,
             message: None,
             shown: None,
-            info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
+            info: Info { perkins_off: settings.disable_perkins, bluetooth: settings.bluetooth, ..Info::default() },
             settings,
         }
     }
@@ -768,6 +768,7 @@ fn main() {
             st.info.battery = charge;
             st.info.charging = matches!(cs, Some(1 | 2));
             st.info.perkins_off = st.settings.disable_perkins;
+            st.info.bluetooth = st.settings.bluetooth;
             // The chip itself, every second, but only while its time is on the cells.
             let t = if !st.host_view() && st.line == status::CLOCK_LINE {
                 clock.as_ref().zip(st.settings.utc_offset).and_then(|(c, offset)| c.local(offset))

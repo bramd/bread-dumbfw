@@ -99,8 +99,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    connected and falling for disconnected. Disconnected, the status line returns.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
-   - `BI 40X  usb   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
-     USB-C port took the wrong role; the battery; ⢎⡱ while charging; the braille
+   - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
+     USB-C port took the wrong role; Bluetooth on ⣿ or off ⠤ in stock's settings (it
+     does not work here yet); the battery; ⢎⡱ while charging; the braille
      keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the names and gaps are shorter.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 4. Releasing power shows the battery charge for 3 s, for example `battery 86% charging`,
@@ -177,12 +178,14 @@ it shows `battery empty` and switches off.
   an hour. The offset is the time the user once chose minus the clock's, with the seconds
   taken as 00, so it differs per reader (3574 s instead of an hour, say).
 - **Stock's settings:** `src/settings.rs` reads `globalConfig.xml` and `userTime.xml` from
-  `userprofile` on stock's profile partition (`mmcblk0p6`) at boot.
-  It follows "disable perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars are not sent to the
-  host, the same keys stock's 2.6 terminal drops. If anything can't be read, stock's
-  default applies: all keys are sent. Nothing is ever written there. Stock formats that
-  partition when it fails to mount, so the kernel is told to refuse writes to it first;
-  a read-only ext4 mount alone can still write.
+  `userprofile` on stock's profile partition (`mmcblk0p6`) at boot. It follows "disable
+  perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars
+  are not sent to the host, the same keys stock's 2.6 terminal drops. If anything can't be
+  read, stock's default applies: all keys are sent. `BluetoothEnabled`, unless
+  `AirplaneMode` is on, is only shown: the firmware doesn't drive the Bluetooth chip yet.
+  Nothing is ever written there. Stock formats that partition when it fails to mount, so
+  the kernel is told to refuse writes to it first; a read-only ext4 mount alone can still
+  write.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's

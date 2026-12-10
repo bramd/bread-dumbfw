@@ -299,8 +299,8 @@ int main(int argc, char **argv)
 
 reader_keys:;
     /* Home, never sent to the host, switches to the status line and back. No battery
-     * here. The keyboard block follows the setting. */
-    const char *line1 = perkins_off ? "⡃⡊ ⠲⠴⡭  ⠥⠎⠃  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠥⠎⠃  ⠤⠤⠤⠩      ⣎⣱";
+     * here. The Bluetooth and keyboard blocks follow the settings. */
+    const char *line1 = perkins_off ? "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⣿  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⠤  ⠤⠤⠤⠩      ⣎⣱";
     scan(51, 1);
     check(next_key(&g1, &n1, &p1) && p1 && n1 == 11, "command 1 held", NULL);
     tap(123, 100);
@@ -364,7 +364,7 @@ reader_keys:;
         printf("killall brltty failed\n");
     sleep_ms(2000);
     set_authorized(0);
-    check_shows(perkins_off ? "⡃⡊ ⠲⠴⡭  ⠤⠤⠤  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠤⠤⠤  ⠤⠤⠤⠩      ⣎⣱", "disconnected: status line");
+    check_shows(perkins_off ? "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⣿  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⠤  ⠤⠤⠤⠩      ⣎⣱", "disconnected: status line");
     tap(61, 50);
     sleep_ms(500);
     set_authorized(1);

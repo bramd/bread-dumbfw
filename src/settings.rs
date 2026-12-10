@@ -21,6 +21,8 @@ const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
 pub struct Settings {
     /// Keep the braille keyboard from the host, as stock's terminal does.
     pub disable_perkins: bool,
+    /// Bluetooth switched on, and not overruled by airplane mode.
+    pub bluetooth: bool,
     /// Seconds from the hardware clock to local time, summer time included.
     pub utc_offset: Option<i64>,
 }
@@ -30,6 +32,8 @@ impl Settings {
         let default = Settings::default();
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
+            bluetooth: bool_value(config, "BluetoothEnabled").unwrap_or(default.bluetooth)
+                && !bool_value(config, "AirplaneMode").unwrap_or(false),
             utc_offset: utc_offset(user_time),
         }
     }
@@ -117,6 +121,7 @@ pub fn load() -> Settings {
         }
     };
     say!("settings: {}", settings.perkins_text());
+    say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
         None => say("settings: no usable time offset, so no clock"),
@@ -154,6 +159,17 @@ mod tests {
         for broken in ["", "<Setting ", "<Setting name=\"DisablePerkinsInTerminal\">", "<Setting name=\"DisablePerkinsInTerminal\">1", "\u{fffd}>"] {
             assert_eq!(Settings::from_xml(broken, broken), Settings::default());
         }
+    }
+
+    #[test]
+    fn bluetooth() {
+        let on = |bluetooth: &str, airplane: &str| {
+            let xml = format!("<Setting name=\"AirplaneMode\">{airplane}</Setting>
+<Setting name=\"BluetoothEnabled\">{bluetooth}</Setting>");
+            Settings::from_xml(&xml, "").bluetooth
+        };
+        assert!(on("true", "false") && on("1", "0") && on("true", ""));
+        assert!(!on("false", "false") && !on("", "false") && !on("true", "true"));
     }
 
     #[test]

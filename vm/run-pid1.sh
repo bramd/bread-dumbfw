@@ -40,6 +40,8 @@ mkdir -p "$WORK/pid1-profile/userprofile"
 cat >"$WORK/pid1-profile/userprofile/globalConfig.xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <BrailleReaderProfile version="0.4">
+	<Setting name="AirplaneMode">false</Setting>
+	<Setting name="BluetoothEnabled">true</Setting>
 	<Setting name="CursorVisibility">true</Setting>
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
 	<Setting name="SecondKeyboardLayout"/>

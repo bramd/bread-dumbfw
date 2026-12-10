@@ -22,6 +22,8 @@ pub enum Link {
 pub struct Info {
     pub model: &'static str,
     pub link: Link,
+    /// Stock's setting: we don't drive the Bluetooth chip yet.
+    pub bluetooth: bool,
     pub battery: Option<u8>,
     pub charging: bool,
     pub perkins_off: bool,
@@ -42,10 +44,12 @@ impl Info {
             Link::Usb => "usb",
             Link::WrongRole => "⠿⠿⠿",
         };
+        let bluetooth = if self.bluetooth { "⣿" } else { "⠤" };
+        let link = format!("{link} {bluetooth}");
         let battery = self.battery.map_or("---%".into(), |b| format!("{b:>3}%"));
         let charging = if self.charging { "⢎⡱" } else { "  " };
         let keyboard = if self.perkins_off { "⣮⣵" } else { "⣎⣱" };
-        [self.model, link, &battery, charging, keyboard].join(gap)
+        [self.model, &link, &battery, charging, keyboard].join(gap)
     }
 }
 
@@ -56,11 +60,12 @@ mod tests {
     #[test]
     fn first_line() {
         let mut i = Info { model: "BI 40X", link: Link::Usb, battery: Some(86), charging: true, ..Info::default() };
-        assert_eq!(i.line(0, 40), "BI 40X  usb   86%  ⢎⡱  ⣎⣱");
-        i = Info { model: "20X", perkins_off: true, battery: Some(100), ..Info::default() };
-        assert_eq!(i.line(0, 20), "20X ⠤⠤⠤ 100%    ⣮⣵");
+        assert_eq!(i.line(0, 40), "BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱");
+        i = Info { model: "20X", perkins_off: true, bluetooth: true, battery: Some(100), ..Info::default() };
+        assert_eq!(i.line(0, 20), "20X ⠤⠤⠤ ⣿ 100%    ⣮⣵");
+        assert_eq!(i.line(0, 20).chars().count(), 20);
         i = Info { link: Link::WrongRole, battery: None, ..i };
-        assert_eq!(i.line(0, 20), "20X ⠿⠿⠿ ---%    ⣮⣵");
+        assert_eq!(i.line(0, 20), "20X ⠿⠿⠿ ⣿ ---%    ⣮⣵");
     }
 
     #[test]
