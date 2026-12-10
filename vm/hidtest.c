@@ -377,8 +377,10 @@ static void switch_test(void)
     tap(KEYBOARD_KEY + 1, 50);
     check_says("perkins off", 2000);
     tap(BLUETOOTH_KEY, 50);
+    check_shows(STATUS("⣤", "⣮⣵"), "a routing key only takes the message away");
+    tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
-    sleep_ms(3000);
+    sleep_ms(3500);
     check_shows(STATUS("⠤", "⣮⣵"), "bluetooth off after the message");
     tap(BLUETOOTH_KEY, 50); /* the firmware is still there: no waiting */
     check_says("bluetooth on", 2000);
@@ -412,9 +414,10 @@ static void switch_test(void)
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 20000);
     check_says("bluetooth on", 20000); /* after a crash the firmware is loaded again */
-    sleep_ms(3000);
+    sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
+    sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
     sleep_ms(3500);
@@ -614,9 +617,11 @@ static void slots_test(int buttons)
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
     for (int i = 0; i < 40; i++) {
+        tap(BLUETOOTH_KEY, 20); /* the last message away */
         tap(BLUETOOTH_KEY, 20);
         switched += display_matches(off, 3000);
         sleep_ms(200); /* saving */
+        tap(BLUETOOTH_KEY, 20);
         tap(BLUETOOTH_KEY, 20);
         switched += display_matches(on, 3000);
         sleep_ms(200);
@@ -638,6 +643,21 @@ static void slots_test(int buttons)
     check_says("usb", 2000);
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
+    scan(123, 1);
+    tap(124, 50);
+    scan(123, 0);
+    check_says("bluetooth off", 5000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT4, "⠤", "⣮⣵"), "home and volume down: bluetooth off, still slot 4");
+    scan(124, 1);
+    sleep_ms(20);
+    scan(123, 1);
+    check_says("bluetooth on", 5000);
+    sleep_ms(2500);
+    scan(124, 0);
+    scan(123, 0);
+    sleep_ms(1500);
+    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "volume down before home: on, and no reboot");
 
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
@@ -745,7 +765,7 @@ static void failure_test(void)
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 2000);
     check_says("bluetooth failed", 30000);
-    sleep_ms(3000);
+    sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on unsaved", 5000);
     sleep_ms(3000);
@@ -892,12 +912,12 @@ reader_keys:;
     /* Home, never sent to the host, switches to the status line and back. No battery
      * here. The Bluetooth and keyboard blocks follow the settings. */
     const char *line1 = perkins_off ? "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⣤  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⠤  ⠤⠤⠤⠩      ⣎⣱";
-    scan(51, 1);
-    check(next_key(&g1, &n1, &p1) && p1 && n1 == 11, "command 1 held", NULL);
+    scan(61, 1); /* not a command key: with Home that is a chord */
+    check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held", NULL);
     tap(123, 100);
     check_shows(line1, "home: status line");
-    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 11, "status: held key is released", NULL);
-    scan(51, 0);
+    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 18, "status: held key is released", NULL);
+    scan(61, 0);
     memset(dots, 0x55, sizeof dots);
     brlapi_writeDots(dots);
     tap(52, 50);

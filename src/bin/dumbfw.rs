@@ -855,6 +855,7 @@ struct Keys {
     home_alone: bool,    // no other key since its last press: held, it is the exit
     home_used: bool,     // in a chord since its last press, so it does nothing by itself
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
+    volume_down: bool, // held, and not with Home: it works when released
     slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
     view_changed: bool, // the main loop updates the cells
 }
@@ -910,7 +911,7 @@ impl Keys {
     /// Events were lost, perhaps releases: from here on all keys count as up.
     fn release_all(&mut self) {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
-        (self.space_chord, self.slot_key) = (None, None);
+        (self.space_chord, self.slot_key, self.volume_down) = (None, None, false);
         let mut st = fw().state.lock().unwrap();
         st.pressed = [0; 256];
         st.send_usb_keys();
@@ -959,6 +960,10 @@ impl Keys {
                 self.slot_key = Target::nth((c - COMMAND_KEYS.start()) as usize).map(|t| (t, time));
                 self.home_used = true;
             }
+            if !muted && self.volume_down && chord.iter().any(|&s| self.map[s] == VOLUME_DOWN_CODE) {
+                (self.home_used, self.volume_down) = (true, false);
+                toggle_bluetooth();
+            }
         }
         // Home with one space bar, pressed shortly, switches the braille keyboard, with both
         // airplane mode. Home then does nothing else.
@@ -998,9 +1003,15 @@ impl Keys {
         if code == VOLUME_DOWN_CODE {
             if down {
                 say!("button {}", sys::key_name(KEY_VOLUMEDOWN));
-                if !muted {
-                    self.volume(false);
+                // With Home, in either order, it switches Bluetooth.
+                if !muted && self.home_down {
+                    self.home_used = true;
+                    toggle_bluetooth();
+                } else {
+                    self.volume_down = !muted;
                 }
+            } else if std::mem::take(&mut self.volume_down) {
+                self.volume(false);
             }
             return;
         }
@@ -1010,6 +1021,11 @@ impl Keys {
         let mut st = fw().state.lock().unwrap();
         if down {
             if muted {
+                return;
+            }
+            // What is under the message can't be seen, so the key only takes the message away.
+            if ROUTING_KEYS.contains(&code) && st.message.take().is_some() {
+                self.view_changed = true;
                 return;
             }
             if !st.host_view() {
@@ -1187,6 +1203,7 @@ fn main() {
         home_alone: false,
         home_used: false,
         space_chord: None,
+        volume_down: false,
         slot_key: None,
         view_changed: false,
     };

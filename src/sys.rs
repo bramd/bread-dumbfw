@@ -62,10 +62,15 @@ pub fn raw_write(f: &File, buf: &[u8]) -> io::Result<usize> {
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
-/// A counter to wake a thread that polls: write a u64 to it, and read it to reset it.
-pub fn event_file() -> io::Result<File> {
-    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-    if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) }) }
+/// To wake a thread that polls: its end to read, and the end to write to. Neither ever blocks.
+/// Not an eventfd: the reader's kernel is built without.
+pub fn wake_pipe() -> io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [read, write] = fds.map(|fd| unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+    Ok((read, write))
 }
 
 pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {

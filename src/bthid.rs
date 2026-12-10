@@ -57,16 +57,16 @@ pub trait Reader: Sync {
     fn label(&self, address: &str) -> String;
 }
 
-static WAKE: OnceLock<Option<File>> = OnceLock::new();
+static WAKE: OnceLock<Option<(File, File)>> = OnceLock::new();
 
-fn wake_file() -> Option<&'static File> {
-    WAKE.get_or_init(|| sys::event_file().map_err(|e| say!("bluetooth: eventfd: {e}")).ok()).as_ref()
+fn wake_pipe() -> Option<&'static (File, File)> {
+    WAKE.get_or_init(|| sys::wake_pipe().map_err(|e| say!("bluetooth: keys will be slow: {e}")).ok()).as_ref()
 }
 
 /// There are reports to send. Other wishes are seen within a quarter of a second.
 pub fn wake() {
-    if let Some(f) = wake_file() {
-        let _ = sys::raw_write(f, &1u64.to_ne_bytes());
+    if let Some((_, f)) = wake_pipe() {
+        let _ = sys::raw_write(f, &[0]);
     }
 }
 
@@ -160,6 +160,23 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
     v
 }
 
+/// What devices see in their list: with the serial number, as stock, to tell readers apart.
+/// NVDA goes by the service's name, which must be the product's alone.
+fn visible_name(product: &str) -> String {
+    // Same paths as bread-model. The number stays out of the log.
+    let record = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"].iter().find_map(|p| {
+        let mut record = [0; 60];
+        std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut record)).ok().map(|_| record)
+    });
+    match record.as_ref().and_then(|r| bluez::serial_in(r)) {
+        Some(serial) => format!("{product} {serial}"),
+        None => {
+            say!("bluetooth: no serial number for the name");
+            product.into()
+        }
+    }
+}
+
 impl Session {
     fn new(number: u16, product: &str, reader: &'static dyn Reader) -> Result<Session, String> {
         let mut mgmt = Mgmt::open_ready(number, Duration::from_secs(5))?;
@@ -175,7 +192,7 @@ impl Session {
             ("secure connections", op::SET_SECURE_CONNECTIONS, &[1]),
             ("not pairing", op::SET_BONDABLE, &[0]),
             ("io capability", op::SET_IO_CAPABILITY, &[NO_INPUT_OUTPUT]),
-            ("name", op::SET_NAME, &bluez::name_params(product)),
+            ("name", op::SET_NAME, &bluez::name_params(&visible_name(product))),
             ("no services", op::REMOVE_UUID, &[0; 16]), // of the last time
             ("service", op::ADD_UUID, &hid),
             ("class", op::SET_CLASS, &[5, 0x40]),
@@ -334,7 +351,7 @@ impl Session {
     fn wait(&self) {
         let mut fds = Vec::new();
         let mut add = |fd, events| fds.push(libc::pollfd { fd, events, revents: 0 });
-        if let Some(f) = wake_file() {
+        if let Some((f, _)) = wake_pipe() {
             add(f.as_raw_fd(), libc::POLLIN);
         }
         for fd in [self.mgmt.as_raw_fd(), self.sdp.as_raw_fd(), self.control.as_raw_fd(), self.interrupt.as_raw_fd()] {
@@ -351,8 +368,8 @@ impl Session {
         }
         let timeout = if self.mgmt.has_events() { 0 } else { 250 };
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
-        if let Some(f) = wake_file().filter(|_| fds[0].revents & libc::POLLIN != 0) {
-            let _ = sys::raw_read(f, &mut [0; 8]);
+        if let Some((f, _)) = wake_pipe().filter(|_| fds[0].revents & libc::POLLIN != 0) {
+            let _ = sys::raw_read(f, &mut [0; 64]);
         }
     }
 
@@ -585,6 +602,21 @@ mod tests {
         assert_eq!(ask(&[0xf0]), send(&[3]));
         assert_eq!((ask(&[0x13]), ask(&[0x15]), ask(&[0x00])), (Answer::Nothing, Answer::Unplug, Answer::Nothing));
         assert_eq!(written, [[5, 1, 0, 1, 0xff]]);
+    }
+
+    #[test]
+    fn wakes_once() {
+        let (read, write) = sys::wake_pipe().unwrap();
+        let ready = || {
+            let mut p = libc::pollfd { fd: read.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, 0) == 1 }
+        };
+        assert!(!ready());
+        // Also when nobody reads for long.
+        (0..100_000).for_each(|_| drop(sys::raw_write(&write, &[0])));
+        assert!(ready());
+        while sys::raw_read(&read, &mut [0; 4096]).is_ok_and(|n| n > 0) {}
+        assert!(!ready());
     }
 
     #[test]

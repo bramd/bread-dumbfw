@@ -139,12 +139,14 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
        connected, ⣉ pairing.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
    **Switch something** with the routing key right above its symbol on the first line.
-   A message confirms it for 3 s, and it is saved in stock's settings:
+   A message confirms it for 3 s, and it is saved in stock's settings. While any message
+   is shown, a routing key only takes it away.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar, under 1 s, does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip
      needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed` nothing is saved. In airplane
      mode it stays off: `airplane mode is on`.
+     Home with volume down does the same in both views.
 
    `unsaved` after a message means that it works until the reader restarts.
 
@@ -166,7 +168,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    - **Hold Home with command 1 to 5 for 3 s** to pair: the slot's old device is removed,
      `pairing` shows for 3 s, and then the status line with, say, `bt4 ⣉`. Any key or button stops it and does nothing
      else, and so do 3 minutes without a device: `pairing stopped`. Once a device has paired, `paired: ` and its name show for 3 s. Add a Bluetooth
-     device on the PC and choose `Brailliant BI 40X`; there is no code to compare. If the
+     device on the PC and choose `Brailliant BI 40X` with the serial number; there is no code to compare. If the
      PC already knows the reader from stock, remove it there first: both firmwares probably
      have the same address, but not the same link key. Stock then has to pair again too.
    - The reader looks for the slot's device for 2 minutes after you choose the slot or
@@ -209,8 +211,9 @@ it shows `battery empty` and switches off.
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
 Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a
-Laird ST60 module. WiFi is never used. The chip keeps no firmware of its own, so put the
-files to try in a folder `bttest` on the stick. They are not in this repository:
+Laird ST60 module. WiFi is never used. The chip keeps no firmware of its own, so the
+files to try are in a folder `bttest` on the stick. The build puts the Laird firmware there
+that dumbfw uses. You can add others; none are in this repository:
 
 | Name on the stick | Loaded over | For example |
 |---|---|---|
@@ -424,5 +427,5 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except `vm/fake_display.c`, a Linux kernel module, which is
-GPL-2.0-only. The built dumbfw image also has Laird's Bluetooth firmware, under the
-licences next to it in `out/flash-dumbfw/`.
+GPL-2.0-only. The built dumbfw and Bluetooth tester images also have Laird's Bluetooth
+firmware, with the licences from its release next to it. NXP's may not allow distributing it.

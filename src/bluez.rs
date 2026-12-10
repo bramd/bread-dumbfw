@@ -216,6 +216,13 @@ impl Mgmt {
     }
 }
 
+/// The reader's serial number, like 65-4000-000000, in its EEPROM record. Found by its form:
+/// its place, probably byte 8, isn't documented.
+pub fn serial_in(record: &[u8]) -> Option<&str> {
+    let fits = |w: &&[u8]| w.iter().enumerate().all(|(i, c)| if i == 2 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
+    record.windows(14).find(fits).and_then(|w| std::str::from_utf8(w).ok())
+}
+
 /// SET_NAME's parameters: the name, and an empty short one.
 pub fn name_params(name: &str) -> Vec<u8> {
     let mut v = name.as_bytes().to_vec();
@@ -395,6 +402,17 @@ mod tests {
         let name = name_params("ab");
         assert_eq!((name.len(), &name[..3]), (260, &[b'a', b'b', 0][..]));
         assert_eq!(name_params(&"x".repeat(300))[247..250], [b'x', 0, 0]);
+    }
+
+    #[test]
+    fn serial_numbers() {
+        let mut record = [0xff; 60];
+        assert_eq!(serial_in(&record), None);
+        record[8..23].copy_from_slice(b"65-4000-012345\0");
+        assert_eq!(serial_in(&record), Some("65-4000-012345"));
+        assert_eq!(serial_in(&record[..21]), None);
+        record[10] = b'0';
+        assert_eq!(serial_in(&record), None);
     }
 
     #[test]
