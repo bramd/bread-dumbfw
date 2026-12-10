@@ -11,7 +11,7 @@ What is here:
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
-| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | In QEMU with a simulated chip; not yet on a reader |
+| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs` | The chip's serial port and SDIO, firmware loading, and Bluetooth HCI commands | `cargo test`, with simulated boot loaders that make errors |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
@@ -111,7 +111,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the
-     USB-C port took the wrong role; Bluetooth on ⣿ or off ⠤ in stock's settings (it
+     USB-C port took the wrong role; Bluetooth on ⣤ or off ⠤ in stock's settings (it
      does not work here yet); the battery; ⢎⡱ while charging; the braille
      keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the names and gaps are shorter.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
