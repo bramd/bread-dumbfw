@@ -13,6 +13,7 @@ test: vm
 	sh vm/run.sh $(WORK)
 	sh vm/run-keytest.sh $(WORK)
 	sh vm/run-pid1.sh $(WORK)
+	sh vm/run-bttest.sh $(WORK)
 
 device:
 	sh device/build.sh

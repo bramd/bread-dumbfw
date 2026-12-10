@@ -11,9 +11,11 @@ What is here:
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
+| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | In QEMU with a simulated chip; not yet on a reader |
+| `src/radio.rs`, `src/hci.rs` | The chip's serial port and SDIO, firmware loading, and Bluetooth HCI commands | `cargo test`, with simulated boot loaders that make errors |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
-| `device/` | Builds both reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
+| `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
 | `third_party/leaven/` | The parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
 
 ## Build and test
@@ -22,14 +24,14 @@ Needs only Docker; the leaven parts are in `third_party/leaven/`. To build again
 another leaven checkout, set `LEAVEN=/path/to/leaven` inside the container.
 
 ```sh
-sh scripts/docker.sh all      # VM tests, then both reader images
+sh scripts/docker.sh all      # VM tests, then the reader images
 sh scripts/docker.sh test     # VM tests only
 sh scripts/docker.sh device   # reader images only
 ```
 
-The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two
-kernels: about 10 minutes. Later runs reuse the `dumbfw-work` Docker volume.
-Outputs: `out/flash-keytest/` and `out/flash-dumbfw/`.
+The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds three
+kernels: about 15 minutes. Later runs reuse the `dumbfw-work` Docker volume.
+Outputs: `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
 
 The firmware is Rust (Debian's rustc, static armhf, no NEON: the reader's Cortex-A5 lacks it). The
 last C version is tagged `c-final`. `.github/workflows/test.yml` runs everything in CI.
@@ -52,6 +54,14 @@ Nothing in it needs privileges or KVM.
   - It takes its key map from a virtual stick, not the built-in BI 40X map.
   - It saves its log to the stick before binding USB.
   - It passes the BRLTTY test, then reboots when Home is held for 2 s.
+- **`vm/run-bttest.sh`**:
+  - The Bluetooth tester runs as PID 1 against a simulated chip (`vm/fakechip.c` for the
+    serial port, `vm/fake_sdio.h` behind the real `/dev/radio` driver).
+  - The chip loads firmware over serial and SDIO, reports checksum errors, refuses a
+    broken file, and passes to the kernel's own Bluetooth stack.
+  - With a dead chip the tester still finishes, and says so. If the chip hangs, the
+    watchdog resets the reader, and the log on the stick ends at that step.
+  - Not covered: the reader's SDIO controller, serial port, pins and clock, and the radio.
 - **`vm/run.sh`** also checks that a power button press reaches the firmware but not
   BRLTTY, that the connect beep plays on the VM's virtio sound card, and that a
   stopped firmware trips the VM's watchdog (an i6300esb).
@@ -127,6 +137,30 @@ catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it 
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock. At 2% battery for 10 s with no cable attached,
 it shows `battery empty` and switches off.
+
+### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
+
+Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a
+Laird ST60 module. WiFi is never used. The chip keeps no firmware of its own, so put the
+files to try in a folder `bttest` on the stick. They are not in this repository:
+
+| Name on the stick | Loaded over | For example |
+|---|---|---|
+| `uart-NAME.bin` | the serial port, Bluetooth only | NXP's `uart8997_bt_v4.bin` ([imx-firmware](https://github.com/nxp-imx/imx-firmware)) |
+| `uart-helper.bin` | the serial port, before each of those | NXP's `helper_uart_3000000.bin` |
+| `sdio-NAME.bin` | SDIO, WiFi and Bluetooth together | Laird's `88W8997_60_sdio_uart_v*.bin` ([releases](https://github.com/Ezurio/Sterling-60-Release-Packages/releases)), or stock's own from `/lib/firmware/lrdmwl` |
+
+It needs no keys and takes a few minutes. The cells show the step, such as
+`4 of 5 laird-5.5.59.5 load 60%`. With the first firmware that works they show
+`see phone: BI40X test` and the seconds left: for a minute a phone should find
+`BI40X test`, and `BI40X test LE` in an app that lists LE devices. Pairing isn't built, so
+connecting fails. `done: … work - remove usb` is the end; without the stick the reader
+reboots to stock.
+
+`bttest-log.txt` on the stick has every step, with a summary at the end. Of the
+reader's address it only has the vendor half, and of devices around only their
+number and signal strength. The log is written step by step, and a step that hangs
+resets the reader to stock.
 
 **A PC works on the BI 40X** with the default config (NVDA, Windows). The reader has one USB-C port:
 - Its host side is SoC root port B. The boot-time logs show the stick as `usb 1-2`.

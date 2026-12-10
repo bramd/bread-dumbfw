@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The BI 40X's WiFi/Bluetooth chip, for the Bluetooth tester. Pins, clock and buses
+ * as in the stock DT: SDIO on MMC1, Bluetooth on USART0 with RTS/CTS (ttyS1). The tester
+ * switches the power, PB16, itself. */
+&pinctrl {
+	dumbfw-radio {
+		radio_pins: radio-pins {
+			atmel,pins = <AT91_PIOB 16 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP	/* power/reset, high = on */
+				      AT91_PIOE 26 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))	/* power-down, low = down */
+				      AT91_PIOE 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* Bluetooth wakes host */
+				      AT91_PIOE 28 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* WiFi wakes host */
+				      AT91_PIOD 31 AT91_PERIPH_B AT91_PINCTRL_NONE>;	/* PCK1, 32 kHz */
+		};
+	};
+};
+
+/ {
+	dumbfw-radio {
+		compatible = "dumbfw,radio";
+		pinctrl-names = "default";
+		pinctrl-0 = <&radio_pins>;
+		clocks = <&pmc PMC_TYPE_SYSTEM 9>;
+		assigned-clocks = <&pmc PMC_TYPE_SYSTEM 9>;
+		assigned-clock-rates = <32768>;
+	};
+};
+
+&mmc1 {
+	status = "okay";
+	vmmc-supply = <&vcc3v3>;
+	vqmmc-supply = <&vcc3v3>;
+	slot@0 {
+		reg = <0>;
+		bus-width = <4>;
+		non-removable;
+	};
+};
+
+&usart0 {
+	status = "okay";
+	pinctrl-0 = <&pinctrl_usart0 &pinctrl_usart0_rts_cts>;
+	atmel,use-dma-rx;
+	atmel,use-dma-tx;
+};

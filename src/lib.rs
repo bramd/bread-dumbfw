@@ -3,7 +3,9 @@
 
 pub mod clock;
 pub mod emmc;
+pub mod hci;
 pub mod hid;
+pub mod radio;
 pub mod settings;
 pub mod sleep;
 pub mod sound;

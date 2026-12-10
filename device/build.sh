@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the reader images into out/flash-dumbfw and out/flash-keytest. Runs in the
+# Builds the reader images into out/flash-dumbfw, -keytest and -bttest. Runs in the
 # dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
 set -eu
 # A fixed version banner, so anyone's build can be checked against SHA256SUMS.
@@ -41,6 +41,15 @@ for d in $DTBS; do
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# The Bluetooth tester's BI 40X: the same, plus the WiFi/Bluetooth chip.
+cp "$HERE/radio/radio-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+{ cat "$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"; echo '#include "radio-bi40.dtsi"'; } \
+    >"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40-radio.dts"
+mkdir -p "$linux/drivers/misc/dumbfw-radio"
+cp "$HERE/radio/radio.c" "$linux/drivers/misc/dumbfw-radio/"
+# Only the tester's kernel has Bluetooth, so only that one gets the driver.
+echo 'obj-$(CONFIG_BT) += radio.o' >"$linux/drivers/misc/dumbfw-radio/Makefile"
+grep -q dumbfw-radio "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-radio/' >>"$linux/drivers/misc/Makefile"
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
@@ -48,6 +57,14 @@ for option in KEYBOARD_GPIO SOFT_WATCHDOG RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+
+cat "$WORK/dev-kernel.fragment" "$HERE/radio/bttest.config" >"$WORK/bt-kernel.fragment"
+kmake="make -C $linux O=$WORK/bt-kernel ARCH=arm CROSS_COMPILE=$CROSS"
+KCONFIG_ALLCONFIG=$WORK/bt-kernel.fragment $kmake allnoconfig >/dev/null
+for option in BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL MMC_ATMELMCI AT_HDMAC SOFT_WATCHDOG GPIO_CDEV; do
+    grep -q "^CONFIG_$option=y" "$WORK/bt-kernel/.config" || { echo "Bluetooth kernel config lost CONFIG_$option" >&2; exit 1; }
+done
+$kmake -j"$JOBS" zImage microchip/bread-sama5d3_bi40-radio.dtb >/dev/null
 
 uboot=$(fetch_source uboot "$WORK/uboot")
 if [ ! -x "$WORK/fw_printenv" ]; then
@@ -59,7 +76,7 @@ fi
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
 ${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
 sh "$TOP/scripts/build-fw.sh"
-for program in bread-model fw_printenv dumbfw-arm keytest-arm; do
+for program in bread-model fw_printenv dumbfw-arm keytest-arm bttest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1
     fi
@@ -71,12 +88,16 @@ CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
     cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
 ramdisk=$WORK/leaven-tools/release/ramdisk
 
-for image in dumbfw keytest; do
+for image in dumbfw keytest bttest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
     mkdir -p "$dir"
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
+    if [ $image = bttest ]; then
+        cp "$WORK/bt-kernel/arch/arm/boot/zImage" "$dir/"
+        cp "$WORK/bt-kernel/arch/arm/boot/dts/microchip/bread-sama5d3_bi40-radio.dtb" "$dir/bread-sama5d3_bi40.dtb"
+    fi
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
     "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
     # leaven's activation marker: the stock firmware reboots into a stick that has it.

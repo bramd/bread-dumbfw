@@ -13,8 +13,8 @@ CROSS=arm-linux-gnueabihf-
 linux=$(fetch_source linux "$WORK/linux-vm")
 fake=$linux/drivers/misc/dumbfw-fake
 mkdir -p "$fake"
-cp "$HERE/fake_display.c" "$fake/"
-echo 'obj-y += fake_display.o' >"$fake/Makefile"
+cp "$HERE/fake_display.c" "$HERE/fake_sdio.h" "$TOP/device/radio/radio.c" "$fake/"
+printf 'obj-y += fake_display.o radio.o\nCFLAGS_radio.o := -DRADIO_FAKE\n' >"$fake/Makefile"
 grep -q dumbfw-fake "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-fake/' >>"$linux/drivers/misc/Makefile"
 # dummy_hcd only offers interrupt endpoints as ep5in/ep10in; the hw driver wants IN 1
 # and OUT 2. Let its ep1in and ep2out take interrupt transfers too (VM only).
@@ -23,7 +23,7 @@ sed -i '/EP_INFO("ep1in-bulk",/{n;s/USB_EP_CAPS_TYPE_BULK,/TYPE_BULK_OR_INT,/}; 
 grep -A1 'EP_INFO("ep1in-bulk"' "$linux/drivers/usb/gadget/udc/dummy_hcd.c" | grep -q TYPE_BULK_OR_INT
 kmake="make -C $linux O=$WORK/vm-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$HERE/vm.config $kmake allnoconfig >/dev/null
-for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031; do
+for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031 GPIO_SIM GPIO_CDEV BT_HCIUART_H4; do
     grep -q "^CONFIG_$option=y" "$WORK/vm-kernel/.config" || { echo "VM kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage >/dev/null
@@ -80,3 +80,17 @@ chmod 755 "$K/init"
 mknod -m 600 "$K/dev/console" c 5 1
 mknod -m 666 "$K/dev/null" c 1 3
 (cd "$K" && find . | cpio -o -H newc --quiet) >"$WORK/vm-keytest.cpio"
+
+# Bluetooth tester scenario: the reader's bttest as PID 1, plus the simulated chip.
+${CROSS}gcc $CFLAGS -static -o "$WORK/fakechip" "$HERE/fakechip.c"
+B=$WORK/vm-bttest-rootfs
+rm -rf "$B"
+mkdir -p "$B"/bin "$B"/usr/bin "$B"/usr/sbin "$B"/dev "$B"/proc "$B"/sys "$B"/run "$B"/tmp "$B"/mnt
+cp "$A/bin/busybox" "$B/bin/busybox"
+cp "$WORK/bttest-arm" "$B/usr/sbin/bttest"
+cp "$WORK/fakechip" "$B/usr/bin/"
+cp "$HERE/bttest-init.sh" "$B/init"
+chmod 755 "$B/init"
+mknod -m 600 "$B/dev/console" c 5 1
+mknod -m 666 "$B/dev/null" c 1 3
+(cd "$B" && find . | cpio -o -H newc --quiet) >"$WORK/vm-bttest.cpio"
