@@ -80,8 +80,9 @@ CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
     cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
 ramdisk=$WORK/leaven-tools/release/ramdisk
 
-# Laird's firmware for the BI 40X's Bluetooth chip, from their own release. It may be
-# distributed with the licences next to it, but is not in this repository.
+# Laird's firmware for the BI 40X's Bluetooth chip, from their own release; it is not in this
+# repository. Ezurio's licence allows distribution for use with their products. The release
+# also comes with NXP's, which doesn't unless a register says so that isn't in there.
 laird=summit-60-radio-firmware-sdio-uart-12.103.8.3
 archive=$WORK/downloads/$laird.tar.bz2
 [ -f "$archive" ] || curl -fsSL -o "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"
@@ -97,8 +98,12 @@ for image in dumbfw keytest bttest; do
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
-    if [ $image = dumbfw ]; then
-        echo "file /etc/dumbfw/bluetooth.bin $WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin 0644 0 0" >>"$WORK/$image.spec"
+    bluetooth=$WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin
+    case $image in
+    dumbfw) echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec" ;;
+    bttest) mkdir "$dir/bttest" && cp "$bluetooth" "$dir/bttest/sdio-laird-5.5.59.5.bin" ;;
+    esac
+    if [ $image != keytest ]; then
         for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
     fi
     "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
