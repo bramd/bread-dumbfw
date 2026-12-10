@@ -1,57 +1,26 @@
 // SPDX-License-Identifier: MIT
-//! Switches the BI 40X's Bluetooth on and off for real: power, firmware over SDIO, and the
-//! kernel's Bluetooth stack on the chip's serial port. Nothing can connect yet.
+//! Switches the BI 40X's Bluetooth on and off for real. The first time the chip gets power
+//! and its firmware over SDIO, which takes 3 s, 2 of which the firmware needs to start. Then
+//! the kernel's Bluetooth stack takes over on the serial port, and on and off are only its
+//! commands to the radio. Nothing can connect yet.
 //!
-//! Starting takes seconds at worst, so it does not belong in the main loop.
+//! All this can take seconds, so it does not belong in the main loop.
 
 use crate::bluez::{op, Mgmt};
 use crate::hci::{self, Hci};
 use crate::radio::{self, Image, Radio, Tty, Uart};
-use crate::{msleep, partition, say, sys, STICK};
+use crate::{msleep, say, sys};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// The firmware to prefer. Without it, stock's own file is used.
-const ON_STICK: &str = "dumbfw-bluetooth.bin";
-const STOCK_PART: &str = "/dev/mmcblk0p5";
-const STOCK_DIR: &str = "usr/lib/firmware/lrdmwl";
+/// Laird's firmware, put in the image by device/build.sh.
+const FIRMWARE: &str = "/etc/dumbfw/bluetooth.bin";
 
-static FIRMWARE: OnceLock<Image> = OnceLock::new();
+/// For the chip to really be off. 10 ms was enough in 4 of 4 restarts.
+const OFF_MS: u64 = 100;
+
 /// High: the chip is on. Apart from `Chip`, so that it can be cut at any moment.
 static POWER: OnceLock<sys::GpioOut> = OnceLock::new();
-
-/// Call while the stick is mounted.
-pub fn read_stick_firmware() {
-    let Ok(data) = std::fs::read(format!("{STICK}/{ON_STICK}")) else { return };
-    match Image::parse(data) {
-        Ok(image) => {
-            say!("bluetooth: {ON_STICK}, {} bytes", image.size());
-            let _ = FIRMWARE.set(image);
-        }
-        Err(e) => say!("bluetooth: {ON_STICK} not used: {e}"),
-    }
-}
-
-/// The files for Bluetooth on the serial port, which is how the reader is wired.
-fn is_stock_firmware(name: &str) -> bool {
-    name.starts_with("88W8997_") && name.contains("_sdio_uart_") && name.ends_with(".bin")
-}
-
-fn firmware() -> Result<&'static Image, String> {
-    if let Some(image) = FIRMWARE.get() {
-        return Ok(image);
-    }
-    let image = partition::read(STOCK_PART, |dir| {
-        let dir = format!("{dir}/{STOCK_DIR}");
-        let names = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().filter_map(|e| e.file_name().into_string().ok());
-        let name = names.filter(|n| is_stock_firmware(n)).max().ok_or("no file")?;
-        let image = std::fs::read(format!("{dir}/{name}")).map_err(|e| e.to_string()).and_then(Image::parse)?;
-        say!("bluetooth: stock's {name}, {} bytes", image.size());
-        Ok(image)
-    });
-    let image = image.and_then(|i| i).map_err(|e: String| format!("stock's firmware: {e}"))?;
-    Ok(FIRMWARE.get_or_init(|| image))
-}
 
 /// Before a reset, which would leave the chip on: stock expects one without firmware.
 pub fn cut_power() {
@@ -81,6 +50,7 @@ impl Chip {
         bind_sdio(false);
         let power = sys::GpioOut::request("fffff400.gpio", 16, false).ok_or("no power line")?;
         let _ = POWER.set(power);
+        msleep(OFF_MS);
         let power_down = sys::GpioOut::request("fffffa00.gpio", 26, true).ok_or("no power-down line")?;
         let uart = Tty::open(radio::PORT).map_err(|e| format!("{}: {e}", radio::PORT))?;
         Ok(Chip { uart, _power_down: power_down, attached: false, hci: None })
@@ -90,12 +60,30 @@ impl Chip {
         if POWER.get().is_some_and(|p| p.set(on)) { Ok(()) } else { Err("cannot switch the power".into()) }
     }
 
-    pub fn start(&mut self) -> Result<(), String> {
-        let image = firmware()?;
+    fn set_radio(number: u16, on: bool) -> Result<(), String> {
+        Mgmt::open(number).map_err(|e| e.to_string())?.command(op::SET_POWERED, &[on as u8]).map(|_| ())
+    }
+
+    /// Loads the firmware only if the chip doesn't have it yet, or no longer answers.
+    /// `loading` is called first in that case, because it takes a while.
+    pub fn start(&mut self, loading: impl FnOnce()) -> Result<(), String> {
+        let begin = Instant::now();
+        if let Some(number) = self.hci {
+            match Self::set_radio(number, true) {
+                Ok(()) => {
+                    say!("bluetooth: on again after {} ms", begin.elapsed().as_millis());
+                    return Ok(());
+                }
+                Err(e) => say!("bluetooth: on again: {e}"),
+            }
+            self.unload()?;
+        }
+        loading();
+        let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         let mut result = Ok(());
         for attempt in 1..=2 {
             let begin = Instant::now();
-            result = self.try_start(image);
+            result = self.try_start(&image);
             match &result {
                 Ok(()) => {
                     say!("bluetooth: on after {} ms", begin.elapsed().as_millis());
@@ -103,7 +91,7 @@ impl Chip {
                 }
                 Err(e) => say!("bluetooth: attempt {attempt}: {e}"),
             }
-            let _ = self.stop();
+            let _ = self.unload();
         }
         result
     }
@@ -118,14 +106,20 @@ impl Chip {
         let loaded = radio::load_sdio(&mut sdio, image, &mut |_| ())?;
         say!("bluetooth: firmware runs, {loaded:?}");
         let begin = Instant::now();
+        let mut late = false;
         let mut chip = Hci::new(&mut self.uart);
         while let Err(e) = chip.command_within(hci::op::RESET, &[], Duration::from_millis(100)) {
             if begin.elapsed() > Duration::from_secs(3) {
                 return Err(format!("firmware runs, but bluetooth: {e}"));
             }
+            late = true;
         }
-        // An answer to an earlier attempt would confuse the kernel.
-        msleep(200);
+        // The rest goes over the serial port, which the tester showed to work without the SDIO side.
+        drop(sdio);
+        bind_sdio(false);
+        if late {
+            msleep(200); // an answer to an earlier attempt would confuse the kernel
+        }
         self.uart.discard_input();
         self.attached = true;
         let number = sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))? as u16;
@@ -135,14 +129,24 @@ impl Chip {
         Ok(())
     }
 
-    /// Off counts when the power is off, however the rest went.
+    /// The radio goes off, the chip keeps its firmware. If it doesn't listen, its power goes off.
     pub fn stop(&mut self) -> Result<(), String> {
-        if let Some(number) = self.hci.take() {
-            let off = Mgmt::open(number).map_err(|e| e.to_string()).and_then(|mut m| m.command(op::SET_POWERED, &[0]));
-            if let Err(e) = off {
-                say!("bluetooth: power off: {e}");
+        let Some(number) = self.hci else { return self.unload() };
+        match Self::set_radio(number, false) {
+            Ok(()) => {
+                say("bluetooth: off, firmware stays loaded");
+                Ok(())
+            }
+            Err(e) => {
+                say!("bluetooth: off: {e}");
+                self.unload()
             }
         }
+    }
+
+    /// Off counts when the power is off, however the rest went.
+    fn unload(&mut self) -> Result<(), String> {
+        self.hci = None;
         if std::mem::take(&mut self.attached) {
             if let Err(e) = sys::bluetooth_detach(self.uart.file()) {
                 say!("bluetooth: detach: {e}");
@@ -150,19 +154,7 @@ impl Chip {
         }
         bind_sdio(false);
         self.set_power(false)?;
-        // So that a start right after this finds a chip that has really been off.
-        msleep(300);
+        msleep(OFF_MS);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn stock_firmware_names() {
-        assert!(super::is_stock_firmware("88W8997_ST_sdio_uart_v5.5.41.5.bin"));
-        for other in ["88W8997_sdio.bin", "88W8997_ST_sdio_sdio_v5.5.41.5.bin", "88W8997_ST_usb_usb_v5.5.41.5.bin", "regulatory.db"] {
-            assert!(!super::is_stock_firmware(other));
-        }
     }
 }

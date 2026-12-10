@@ -101,7 +101,7 @@ pub fn ffs_strings() -> Vec<u8> {
 }
 
 /// Key map lines: `<scan> <code> [name]`. Codes 1-255; 255 is Home, the exit key,
-/// 254 volume down, and 253 airplane mode.
+/// and 254 volume down.
 pub fn parse_keymap(text: &str) -> ([u8; 128], usize) {
     let mut map = [0u8; 128];
     let mut n = 0;

@@ -338,7 +338,18 @@ static void sleep_test(int buttons, const char *line1)
 /* Routing keys right above the symbols for Bluetooth and the keyboard. */
 #define BLUETOOTH_KEY 82
 #define KEYBOARD_KEY 95
-#define AIRPLANE_KEY 125 /* added to the key map by run-pid1.sh */
+
+/* Airplane mode: Home with both space bars. */
+static void airplane_chord(long ms)
+{
+    scan(123, 1);
+    scan(49, 1);
+    scan(50, 1);
+    sleep_ms(ms);
+    scan(50, 0);
+    scan(49, 0);
+    scan(123, 0);
+}
 
 /* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
  * Bluetooth off and the keyboard on. */
@@ -368,14 +379,15 @@ static void switch_test(void)
     check_says("bluetooth off", 5000);
     sleep_ms(3000);
     check_shows(STATUS("⠤", "⣮⣵"), "bluetooth off after the message");
-    tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth starting", 2000);
-    tap(BLUETOOTH_KEY, 50); /* ignored */
-    check_says("bluetooth on", 20000);
+    tap(BLUETOOTH_KEY, 50); /* the firmware is still there: no waiting */
+    check_says("bluetooth on", 2000);
     sleep_ms(3000);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
 
-    tap(AIRPLANE_KEY, 50);
+    airplane_chord(2500);
+    sleep_ms(1000);
+    check_shows(STATUS("⣤", "⣮⣵"), "airplane chord for 2.5 s does nothing");
+    airplane_chord(100);
     check_says("airplane mode on", 5000);
     sleep_ms(3000);
     check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth off");
@@ -383,11 +395,23 @@ static void switch_test(void)
     check_says("airplane mode is on", 2000);
     sleep_ms(3500);
     check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth stays off");
-    tap(AIRPLANE_KEY, 50);
+    airplane_chord(100);
     check_says("airplane mode off", 5000);
-    sleep_ms(17000);
+    sleep_ms(2000);
+    check_says("airplane mode off", 0);
+    check_says("bluetooth on", 5000);
+    sleep_ms(3500);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
 
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    if (system("touch /tmp/fakechip-crash"))
+        printf("touch failed\n");
+    sleep_ms(3500);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth starting", 20000);
+    check_says("bluetooth on", 20000); /* after a crash the firmware is loaded again */
+    sleep_ms(3000);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     tap(KEYBOARD_KEY, 50);
@@ -408,7 +432,7 @@ static void failure_test(void)
     check_says("perkins on unsaved", 5000);
     sleep_ms(3000);
     check_shows(STATUS("⠤", "⣎⣱"), "unsaved, but switched");
-    tap(AIRPLANE_KEY, 50);
+    airplane_chord(100);
     check_says("airplane mode on unsaved", 5000);
 }
 

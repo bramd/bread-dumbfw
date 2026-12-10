@@ -3,7 +3,8 @@
  * (linked to /dev/ttyS1), with the boot loader first and Bluetooth after a firmware load
  * over serial, or over SDIO (vm/fake_sdio.h). Power comes from a gpio-sim line. Like the
  * real chip it is deaf at the wrong speed, and it makes a few errors on purpose. Once
- * visible, a simulated phone connects, pairs, and asks for services.
+ * visible, a simulated phone connects, pairs, and asks for services. When the file CRASH
+ * appears, the running chip is deaf until its power has been off.
  * Usage: fakechip POWER_VALUE_FILE [dead] */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -24,6 +25,7 @@ struct radio_reg { __u32 addr, value; };
 #define RADIO_READ _IOWR('r', 2, struct radio_reg)
 #define RADIO_WRITE _IOW('r', 3, struct radio_reg)
 #define FAKE_RESET 0xfffff
+#define CRASH "/tmp/fakechip-crash"
 #define HELPER_PAYLOAD 256 /* the most in a helper block; firmware has larger ones */
 
 enum { OFF, BOOT, RUN } state;
@@ -432,6 +434,7 @@ int main(int argc, char **argv)
     if (argc < 2)
         return 2;
     dead = argc > 2;
+    bool crashed = false;
     port = posix_openpt(O_RDWR | O_NOCTTY);
     if (port < 0 || grantpt(port) || unlockpt(port)) {
         perror("fakechip: pty");
@@ -457,6 +460,7 @@ int main(int argc, char **argv)
             struct radio_reg reset = {FAKE_RESET, 0};
             ioctl(radio, RADIO_WRITE, &reset);
             state = OFF;
+            crashed = false;
             say("power off");
         } else if (power && state == OFF) {
             say("power on");
@@ -465,7 +469,11 @@ int main(int argc, char **argv)
         }
         if (state == BOOT && pieces == 0 && sdio_running())
             start_bluetooth(B3000000, "sdio");
-        if (host_speed() != speed)
+        if (state == RUN && !unlink(CRASH)) {
+            crashed = true;
+            say("crashed");
+        }
+        if (crashed || host_speed() != speed)
             continue;
         for (ssize_t i = 0; i < n && state != OFF; i++) {
             if (state == BOOT)

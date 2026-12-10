@@ -54,6 +54,14 @@ cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
 cp "$TOP/device/keymap.txt" "$R/etc/dumbfw/keymap.txt"
 cp "$HERE/bread-model.sh" "$R/usr/sbin/bread-model"
 chmod 755 "$R/usr/sbin/bread-model"
+# Made-up firmware for the simulated Bluetooth chip, in the real layout.
+python3 -I - "$R/etc/dumbfw/bluetooth.bin" <<'PY'
+import struct, sys
+d = struct.pack('<4I', 7, 3, 3, 0)
+for n in [2048] * 20 + [300]:
+    d += struct.pack('<4I', 1, 0x1000, n, 0) + bytes(i * 7 % 256 for i in range(n))
+open(sys.argv[1], 'wb').write(d + struct.pack('<4I', 4, 0, 0, 0))
+PY
 cp "$HERE/pid1-init.sh" "$R/pid1-init"
 chmod 755 "$R/pid1-init"
 cp "$HERE/init.sh" "$R/init"
@@ -90,6 +98,8 @@ mkdir -p "$B"/bin "$B"/usr/bin "$B"/usr/sbin "$B"/dev "$B"/proc "$B"/sys "$B"/ru
 cp "$A/bin/busybox" "$B/bin/busybox"
 cp "$WORK/bttest-arm" "$B/usr/sbin/bttest"
 cp "$WORK/fakechip" "$B/usr/bin/"
+cp "$HERE/bread-model.sh" "$B/usr/sbin/bread-model"
+chmod 755 "$B/usr/sbin/bread-model"
 cp "$HERE/bttest-init.sh" "$B/init"
 chmod 755 "$B/init"
 mknod -m 600 "$B/dev/console" c 5 1

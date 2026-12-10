@@ -12,7 +12,6 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$1
 stick=$WORK/pid1-stick.img
 profile=$WORK/pid1-profile.img
-stock=$WORK/pid1-stock.img
 tree=$WORK/pid1-profile
 config=$tree/userprofile/globalConfig.xml
 log=$WORK/pid1-vm.log
@@ -21,22 +20,12 @@ fail=0
 bad() { echo "FAIL: $1"; fail=1; }
 want() { grep -qE -- "$1" "$2" || bad "not in the log: $1"; }
 
-# Made-up firmware for the chip, in the real layout.
-python3 -I - "$WORK/pid1-bluetooth.bin" <<'PY'
-import struct, sys
-d = struct.pack('<4I', 7, 3, 3, 0)
-for n in [2048] * 20 + [300]:
-    d += struct.pack('<4I', 1, 0x1000, n, 0) + bytes(i * 7 % 256 for i in range(n))
-open(sys.argv[1], 'wb').write(d + struct.pack('<4I', 4, 0, 0, 0))
-PY
-
 make_stick() {
     rm -f "$stick"
     mkfs.vfat -C "$stick" 32768 >/dev/null
     : >"$WORK/marker"
     mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
-    { cat "$HERE/keymap.txt"; echo '125 253 airplane mode'; } >"$WORK/pid1-keymap.txt"
-    mcopy -i "$stick" "$WORK/pid1-keymap.txt" ::dumbfw-keymap.txt
+    mcopy -i "$stick" "$HERE/keymap.txt" ::dumbfw-keymap.txt
 }
 vm() {
     append=$1
@@ -52,7 +41,7 @@ run() {
     (vm "$@") | tee "$log" || true
     mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
     want 'DUMBFW-TEST RESULT: PASS' "$log"
-    want 'keymap /mnt/dumbfw-keymap.txt: 63 keys' "$saved"
+    want 'keymap /mnt/dumbfw-keymap.txt: 62 keys' "$saved"
     want 'dumbfw: shown: rebooting' "$log"
     if grep -E 'fakechip: BAD|EXIT-HOLD|still in use|Oops|BUG:' "$log"; then bad "see above"; fi
 }
@@ -62,7 +51,6 @@ make_profile() {
     mke2fs -q -t ext3 -d "$tree" "$profile" 16M
 }
 with_profile="-drive if=none,id=profile,format=raw,file=$profile -device virtio-blk-pci,drive=profile"
-with_stock="-drive if=none,id=stock,format=raw,file=$stock -device virtio-blk-pci,drive=stock"
 features() { dumpe2fs -h "$1" 2>/dev/null | grep -i '^filesystem features'; }
 # Compares the file on the partition with the original, changed by a sed script.
 compare() {
@@ -72,7 +60,6 @@ compare() {
 
 echo "== no profile partition"
 make_stick
-mcopy -i "$stick" "$WORK/pid1-bluetooth.bin" ::dumbfw-bluetooth.bin
 run ''
 want 'settings: perkins on' "$saved"
 
@@ -107,30 +94,23 @@ debugfs -w -R 'feature needs_recovery' "$profile" >/dev/null 2>&1
 features "$profile" | grep -q needs_recovery || bad "test partition is not dirty"
 before=$(sha256sum <"$profile")
 make_stick
-mcopy -i "$stick" "$WORK/pid1-bluetooth.bin" ::dumbfw-bluetooth.bin
 run '' $with_profile
 want 'settings: perkins off' "$saved"
 want 'settings: sleep after 10 min' "$saved"
-want 'bluetooth: dumbfw-bluetooth.bin, ' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 
-echo "== switching, with the Bluetooth firmware from stock's partition"
+echo "== switching"
 make_profile
 debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml uid 1000' "$profile" 2>/dev/null
 debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$profile" 2>/dev/null
 was=$(features "$profile")
-rm -rf "$WORK/pid1-stock" "$stock"
-mkdir -p "$WORK/pid1-stock/usr/lib/firmware/lrdmwl"
-cp "$WORK/pid1-bluetooth.bin" "$WORK/pid1-stock/usr/lib/firmware/lrdmwl/88W8997_ST_sdio_uart_v5.5.41.5.bin"
-mke2fs -q -t ext4 -d "$WORK/pid1-stock" "$stock" 16M
-before=$(sha256sum <"$stock")
 make_stick
-run switches $with_profile $with_stock
-want "stock's 88W8997_ST_sdio_uart_v5.5.41.5.bin" "$log"
-[ "$(sha256sum <"$stock")" = "$before" ] || bad "stock's partition was written to"
-[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 8 ] || bad "not 8 settings saved"
-[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 3 ] || bad "the chip did not start 3 times"
+run switches $with_profile
+[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 10 ] || bad "not 10 settings saved"
+# At boot, and after the crash.
+[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 2 ] || bad "the firmware was not loaded twice"
+[ "$(grep -c 'dumbfw: bluetooth: on again after' "$log")" = 2 ] || bad "bluetooth did not go on twice without loading"
 [ "$(grep 'fakechip: power' "$log" | tail -1 | tr -d '\r')" = 'fakechip: power off' ] || bad "the chip was left on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 [ "$(features "$profile")" = "$was" ] || bad "other file system features: $(features "$profile"), was $was"
@@ -144,7 +124,6 @@ make_profile
 debugfs -w -R 'set_super_value state 3' "$profile" 2>/dev/null
 before=$(sha256sum <"$profile")
 make_stick
-mcopy -i "$stick" "$WORK/pid1-bluetooth.bin" ::dumbfw-bluetooth.bin
 run 'failures dead radio.absent=1' $with_profile
 want 'marked as damaged' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the damaged partition was written to"

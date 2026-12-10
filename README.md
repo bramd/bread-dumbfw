@@ -12,7 +12,7 @@ What is here:
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
-| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start; in QEMU with a simulated chip |
+| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack. Nothing can connect yet | In QEMU with a simulated chip |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
@@ -58,7 +58,8 @@ Nothing in it needs privileges or KVM.
   - It saves its log to the stick before binding USB.
   - It passes the BRLTTY test, then reboots when Home is held for 2 s.
   - The keyboard, Bluetooth and airplane mode are switched with keys. The simulated chip
-    really starts and stops, and stock's file changes in those settings only.
+    really starts and stops, its firmware is loaded once, and again after it crashes, and
+    stock's file changes in those settings only.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - Five times the VM is killed while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
@@ -128,14 +129,19 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it for 3 s, and it is saved in stock's settings:
    - The keyboard (either of its two cells): `perkins on` or `perkins off`.
-   - Bluetooth, on the BI 40X: `bluetooth starting`, then `bluetooth on` once the chip
-     runs, or `bluetooth off`. After `bluetooth failed` nothing is saved. In airplane
+   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip
+     needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed` nothing is saved. In airplane
      mode it stays off: `airplane mode is on`.
 
    `unsaved` after a message means that it works until the reader restarts.
 
-   Airplane mode has no key yet. A line like `124 253` in `dumbfw-keymap.txt` gives it
-   one, here volume down. Airplane mode off brings Bluetooth back if it was on.
+   **Airplane mode:** press Home and both space bars together, under 1 s:
+   `airplane mode on` or `airplane mode off`. This works in both views. Press Home first:
+   a space bar that is down before it has already been sent to the PC. Airplane mode off
+   brings Bluetooth back if it was on, with `bluetooth on` as the second message.
+
+   When the reader starts with Bluetooth on, there is no message: its symbol is ⠤ until the
+   chip is ready.
 4. Volume and OK are only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC; holding Home or power still
@@ -272,10 +278,12 @@ resets the reader to stock.
   - It happens in a thread, so keys and braille never wait. A reboot or power-off waits
     for it, at most 5 s.
 - **Bluetooth:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
-  firmware loaded over SDIO at each start: `dumbfw-bluetooth.bin` from the stick if it is
-  there, otherwise stock's own file, read from its system partition. A setting is saved
-  only after the chip has really started or stopped. The chip is powered off before a
-  reboot, so stock finds it as after a cold start.
+  Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image. It
+  is loaded over SDIO the first time Bluetooth goes on. That takes 3 s, 2 of which the
+  firmware needs to start. After that, on and off only switch the radio: the chip keeps
+  its power and firmware. If it stops answering, its power goes off and the firmware is
+  loaded again. A setting is saved only after the radio has really gone on or off. The
+  chip is powered off before a reboot, so stock finds it as after a cold start.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's
@@ -358,4 +366,5 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except `vm/fake_display.c`, a Linux kernel module, which is
-GPL-2.0-only.
+GPL-2.0-only. The built dumbfw image also has Laird's Bluetooth firmware, under the
+licences next to it in `out/flash-dumbfw/`.

@@ -22,7 +22,6 @@ echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
     $(grep -o dead /proc/cmdline) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
-[ ! -b /dev/vdb ] || ln -s vdb /dev/mmcblk0p5
 mode=$(grep -oE 'switches|failures|saving' /proc/cmdline) && {
     ln -s vda /dev/mmcblk0p6
     /usr/bin/hidtest --hold-exit --$mode &

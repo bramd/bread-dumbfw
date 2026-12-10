@@ -30,8 +30,8 @@ const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 const HOME_CODE: u8 = 255;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 const VOLUME_DOWN_CODE: u8 = 254;
-/// Nor this: switches airplane mode. No key has it yet, but a key map can give it to one.
-const AIRPLANE_CODE: u8 = 253;
+/// HumanWare's Space. Both space bars have it.
+const SPACE_CODE: u8 = 10;
 
 /// HumanWare codes: previous, left, right, next.
 const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
@@ -257,9 +257,9 @@ fn toggle_perkins() {
 static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
 
 /// Starts or stops the chip itself; returns whether that worked.
-fn switch_chip(on: bool) -> bool {
+fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
     let result = match CHIP.lock().unwrap().as_mut() {
-        Some(chip) if on => chip.start(),
+        Some(chip) if on => chip.start(loading),
         Some(chip) => chip.stop(),
         None => Err("no chip".into()),
     };
@@ -280,7 +280,8 @@ fn with_chip(st: &mut Shared, busy: &'static str, work: impl FnOnce() + Send + '
     });
 }
 
-/// Takes the chip, which a reset leaves on, and brings it to what the settings say.
+/// Takes the chip, which a reset leaves on, and brings it to what the settings say. Only a
+/// failure gives a message: who always has Bluetooth on sees it on the status line.
 fn set_up_bluetooth() {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
@@ -290,7 +291,7 @@ fn set_up_bluetooth() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
         }
-        if on && !switch_chip(true) {
+        if on && !switch_chip(true, || ()) {
             notice("bluetooth failed");
         }
     });
@@ -310,11 +311,8 @@ fn toggle_bluetooth() {
     }
     let on = st.bluetooth != Some(true);
     with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth stopping" }, move || {
-        if on {
-            // Replaced as soon as the chip runs, or has failed.
-            message("bluetooth starting", now() + 60.0);
-        }
-        if !switch_chip(on) {
+        // Replaced as soon as the chip runs, or has failed.
+        if !switch_chip(on, || message("bluetooth starting", now() + 60.0)) {
             return notice("bluetooth failed");
         }
         fw().state.lock().unwrap().settings.bluetooth = on;
@@ -335,16 +333,27 @@ fn toggle_airplane() {
     let chip_on = st.bluetooth == Some(true);
     let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
     with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, move || {
-        if on && chip_on && !switch_chip(false) {
+        if on && chip_on && !switch_chip(false, || ()) {
             return notice("airplane mode failed");
         }
         fw().state.lock().unwrap().settings.airplane = on;
         let text = if on { "airplane mode on" } else { "airplane mode off" };
         notice(text);
+        let shown_until = now() + 3.0;
         save(settings::AIRPLANE, |s| s.airplane, text);
-        if restart && !switch_chip(true) {
-            notice("bluetooth failed");
+        if !restart {
+            return;
         }
+        if !switch_chip(true, || ()) {
+            return notice("bluetooth failed");
+        }
+        // After the message about airplane mode, and without keeping the chip busy.
+        std::thread::spawn(move || {
+            msleep(((shown_until - now()).max(0.0) * 1000.0) as u64);
+            if fw().state.lock().unwrap().bluetooth == Some(true) {
+                notice("bluetooth on");
+            }
+        });
     });
 }
 
@@ -530,6 +539,8 @@ struct Keys {
     woke_button: Option<u16>, // a button held since the cells were off
     home_down: bool,
     home_since: f64,
+    airplane_since: Option<f64>, // both space bars were down along with Home, until its next press
+    airplane_done: bool,         // a key of that chord was released
     view_changed: bool, // the main loop updates the cells
 }
 
@@ -548,6 +559,7 @@ impl Keys {
     /// Events were lost, perhaps releases: from here on all keys count as up.
     fn release_all(&mut self) {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
+        (self.airplane_since, self.airplane_done) = (None, true);
         let mut st = fw().state.lock().unwrap();
         (st.pressed, st.keys_dirty) = ([0; 256], true);
         fw().keys_changed.notify_one();
@@ -577,9 +589,22 @@ impl Keys {
             }
             return;
         }
+        if code == HOME_CODE && down {
+            self.airplane_since = None;
+        }
+        // Home with both space bars, pressed shortly, switches airplane mode. Home then does nothing else.
+        if code == HOME_CODE || code == SPACE_CODE {
+            let spaces = (0..128).filter(|&s| self.map[s] == SPACE_CODE && self.scan_down[s]).count();
+            if down && !muted && spaces == 2 && (code == HOME_CODE || self.home_down) {
+                self.airplane_since = Some(time);
+                self.airplane_done = false;
+            } else if !down && !std::mem::replace(&mut self.airplane_done, true) && self.airplane_since.is_some_and(|t| time - t < 1.0) {
+                toggle_airplane();
+            }
+        }
         if code == HOME_CODE {
             // Longer is an exit that was called off.
-            if !down && !muted && time - self.home_since < 1.0 {
+            if !down && !muted && self.airplane_since.is_none() && time - self.home_since < 1.0 {
                 let (connected, on_status) = {
                     let st = fw().state.lock().unwrap();
                     (st.connected, st.on_status)
@@ -596,10 +621,7 @@ impl Keys {
             }
             return;
         }
-        if code == AIRPLANE_CODE {
-            if down && !muted {
-                toggle_airplane();
-            }
+        if code == SPACE_CODE && down && self.home_down {
             return;
         }
         let mut st = fw().state.lock().unwrap();
@@ -772,6 +794,8 @@ fn main() {
         woke_button: None,
         home_down: false,
         home_since: 0.0,
+        airplane_since: None,
+        airplane_done: true,
         view_changed: false,
     };
     match fs::read_to_string(&keymap_path) {
@@ -804,7 +828,6 @@ fn main() {
         if let Some(t) = emmc::trigger(STICK) {
             emmc_job(t, model);
         }
-        bluetooth::read_stick_firmware();
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
         sys::sync();
@@ -967,7 +990,7 @@ fn main() {
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        let held = (keys.home_down && now() - keys.home_since >= 2.0)
+        let held = (keys.home_down && keys.airplane_since.is_none() && now() - keys.home_since >= 2.0)
             || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);

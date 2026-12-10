@@ -52,7 +52,7 @@ cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kerne
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
 for option in KEYBOARD_GPIO SOFT_WATCHDOG RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
-    BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL MMC_ATMELMCI AT_HDMAC; do
+    BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
@@ -79,6 +79,16 @@ CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
     cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
 ramdisk=$WORK/leaven-tools/release/ramdisk
 
+# Laird's firmware for the BI 40X's Bluetooth chip, from their own release. It may be
+# distributed with the licences next to it, but is not in this repository.
+laird=summit-60-radio-firmware-sdio-uart-12.103.8.3
+archive=$WORK/downloads/$laird.tar.bz2
+[ -f "$archive" ] || curl -fsSL -o "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"
+echo "0770235c1e6b1cc2c9efab213d49f3aa0c6242536cfa1d4936c81df09f0c2cee  $archive" | sha256sum -c --quiet -
+rm -rf "$WORK/laird"
+mkdir "$WORK/laird"
+tar -xf "$archive" -C "$WORK/laird"
+
 for image in dumbfw keytest bttest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
@@ -86,6 +96,10 @@ for image in dumbfw keytest bttest; do
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
+    if [ $image = dumbfw ]; then
+        echo "file /etc/dumbfw/bluetooth.bin $WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin 0644 0 0" >>"$WORK/$image.spec"
+        for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
+    fi
     "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
     # leaven's activation marker: the stock firmware reboots into a stick that has it.
     : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
