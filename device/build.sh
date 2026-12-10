@@ -52,7 +52,7 @@ grep -q dumbfw-radio "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-rad
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
-for option in KEYBOARD_GPIO SOFT_WATCHDOG RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
+for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
     BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
@@ -107,6 +107,7 @@ for image in dumbfw keytest bttest; do
         for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
     fi
     "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
+    python3 "$HERE/ramdisk-lzo.py" "$dir/rootfs.cpio.uboot"
     # leaven's activation marker: the stock firmware reboots into a stick that has it.
     : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
     (cd "$dir" && sha256sum zImage rootfs.cpio.uboot ./*.dtb >SHA256SUMS)
