@@ -82,30 +82,40 @@ pub fn read_file(path: &str) -> Option<String> {
     Some(text.lines().next().unwrap_or("").to_string())
 }
 
-/// North American Computer Braille, lower case only. Bit 0 is dot 1.
+/// North American Computer Braille, as far as our texts need it; capitals get dot 7.
+/// Unicode braille stands for itself. Bit 0 is dot 1.
 pub fn nabcc(c: char) -> u8 {
     const LETTERS: [u8; 26] = [
         0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d, 0x1d, 0x15,
         0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35,
     ];
     const DIGITS: [u8; 10] = [0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14];
-    match c.to_ascii_lowercase() {
-        c @ 'a'..='z' => LETTERS[c as usize - 'a' as usize],
-        c @ '0'..='9' => DIGITS[c as usize - '0' as usize],
+    match c {
+        '\u{2800}'..='\u{28ff}' => (c as u32 - 0x2800) as u8,
+        'a'..='z' => LETTERS[c as usize - 'a' as usize],
+        'A'..='Z' => LETTERS[c as usize - 'A' as usize] | 0x40,
+        '0'..='9' => DIGITS[c as usize - '0' as usize],
         ' ' => 0,
         '.' => 0x28,
         '-' => 0x24,
+        ':' => 0x31,
+        '%' => 0x29,
         _ => 0x3f,
     }
 }
 
-/// Pads with blanks so shorter text fully replaces what was shown before.
-pub fn show(text: &str) -> bool {
-    let n = cells().min(40);
+/// Padded with blanks so shorter text fully replaces what was shown before.
+pub fn text_cells(text: &str) -> [u8; 40] {
     let mut dots = [0u8; 40];
-    for (d, c) in dots.iter_mut().zip(text.chars()).take(n) {
+    for (d, c) in dots.iter_mut().zip(text.chars()) {
         *d = nabcc(c);
     }
+    dots
+}
+
+pub fn show(text: &str) -> bool {
+    let n = cells().min(40);
+    let dots = text_cells(text);
     OpenOptions::new()
         .write(true)
         .open("/dev/brailledisplay")
@@ -298,6 +308,13 @@ mod tests {
         assert_eq!(super::input_event_number(devices, "stm32hw-keypad"), Some(0));
         assert_eq!(super::input_event_number(devices, "dumbfw-buttons"), Some(1));
         assert_eq!(super::input_event_number(devices, "other"), None);
+    }
+
+    #[test]
+    fn text_to_cells() {
+        let cells = super::text_cells("xX%:-⢎⡱⠀⣿");
+        assert_eq!(cells[..9], [0x2d, 0x6d, 0x29, 0x31, 0x24, 0x8e, 0x71, 0, 0xff]);
+        assert!(cells[9..].iter().all(|&c| c == 0));
     }
 
     #[test]
