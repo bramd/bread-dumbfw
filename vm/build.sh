@@ -11,6 +11,7 @@ CROSS=arm-linux-gnueabihf-
 
 # Kernel: its own tree, so the VM-only patches never reach the reader's kernel.
 linux=$(fetch_source linux "$WORK/linux-vm")
+fix_hci_uart "$linux"
 fake=$linux/drivers/misc/dumbfw-fake
 mkdir -p "$fake"
 cp "$HERE/fake_display.c" "$HERE/fake_sdio.h" "$TOP/device/radio/radio.c" "$fake/"
