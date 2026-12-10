@@ -2,6 +2,7 @@
 //! Helpers shared by the dumb firmware and the key tester.
 
 pub mod bluetooth;
+pub mod bthid;
 pub mod bluez;
 pub mod clock;
 pub mod emmc;
@@ -10,6 +11,7 @@ pub mod hid;
 pub mod hosts;
 pub mod partition;
 pub mod radio;
+pub mod sdp;
 pub mod settings;
 pub mod sleep;
 pub mod sound;

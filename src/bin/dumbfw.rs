@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Dumb firmware: makes the reader a USB HID braille display speaking HumanWare's
+//! Dumb firmware: makes the reader a USB and Bluetooth HID braille display speaking HumanWare's
 //! HID protocol, as BRLTTY's "hw" driver and NVDA's brailliantB driver expect it.
 //!
 //! The HID function is implemented in userspace on FunctionFS, not with the kernel's
@@ -13,7 +13,8 @@
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
-use dumbfw::hosts::{self, Hosts, Target};
+use dumbfw::bthid::{self, Service, Wanted};
+use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -66,6 +67,10 @@ const MODELS: &[Model] = &[
 struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,   // there is a report to send over USB
+    key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
+    holding: Option<String>,             // the Bluetooth device that knows of a key held down
+    presses: u32,
+    cue: Option<sound::Cue>, // for the main loop to play
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
     hosts_unsaved: bool,    // until the file is being written
@@ -88,6 +93,10 @@ impl Shared {
         Shared {
             pressed: [0; 256],
             keys_dirty: false,
+            key_reports: Vec::new(),
+            holding: None,
+            presses: 0,
+            cue: None,
             hosts: Hosts::default(),
             hosts_due: None,
             hosts_unsaved: false,
@@ -150,9 +159,30 @@ impl Shared {
     fn show(&mut self, on_status: bool) {
         self.activity();
         (self.on_status, self.line, self.message) = (on_status, 0, None);
-        (self.pressed, self.keys_dirty) = ([0; 256], true);
-        fw().keys_changed.notify_one();
+        self.pressed = [0; 256];
+        self.send_usb_keys();
+        self.send_bluetooth_keys();
         say!("view: {} {}", self.hosts.active().name(), if self.host_view() { "host" } else { "status" });
+    }
+
+    /// The PC on USB gets the keys again.
+    fn send_usb_keys(&mut self) {
+        self.keys_dirty = true;
+        fw().keys_changed.notify_one();
+    }
+
+    /// For the device that has the keys now, or the one that still thinks a key is down.
+    fn send_bluetooth_keys(&mut self) {
+        let to = if self.pressed == [0; 256] {
+            self.holding.take()
+        } else {
+            self.holding = self.hosts.active_address().map(String::from);
+            self.holding.clone()
+        };
+        if let Some(address) = to {
+            self.key_reports.push((address, hid::keys_report(&self.pressed).to_vec()));
+            bthid::wake();
+        }
     }
 
     /// The keys as the PC on USB may know them.
@@ -276,6 +306,7 @@ struct Fw {
     keys_changed: Condvar,
     display: Option<File>,
     report_desc: Vec<u8>,
+    product: &'static str,
 }
 
 static FW: OnceLock<Fw> = OnceLock::new();
@@ -322,10 +353,20 @@ fn toggle_perkins() {
 
 const STARTING_TEXT: &str = "bluetooth starting";
 static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
+static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
+
+/// Closes the connections properly, so that a PC knows at once.
+fn stop_service() {
+    if let Some(s) = SERVICE.lock().unwrap().take() {
+        s.stop();
+    }
+}
 
 /// Starts or stops the chip itself; returns whether that worked.
 fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
-    let result = match CHIP.lock().unwrap().as_mut() {
+    stop_service();
+    let mut chip = CHIP.lock().unwrap();
+    let result = match chip.as_mut() {
         Some(chip) if on => chip.start(loading),
         Some(chip) => chip.stop(),
         None => Err("no chip".into()),
@@ -337,6 +378,9 @@ fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
         if !on {
             st.hosts.radio_off();
         }
+    }
+    if let Some(number) = chip.as_ref().and_then(Chip::number).filter(|_| ok && on) {
+        *SERVICE.lock().unwrap() = Some(Service::start(number, fw().product, &Bluetooth));
     }
     ok
 }
@@ -406,9 +450,110 @@ fn toggle_bluetooth() {
 }
 
 // ---- Slots ----
-// shortcut: no device can connect yet. Once that works: connect to the slot's device when it
-// is selected, be visible while pairing, remove the old pairing then, and call
-// `Hosts::set_connected`, `write` and `paired`.
+
+/// What `bthid` asks and tells. It connects to the device in the active slot.
+struct Bluetooth;
+
+impl bthid::Reader for Bluetooth {
+    fn wanted(&self) -> Wanted {
+        let st = fw().state.lock().unwrap();
+        Wanted {
+            pairing: st.hosts.pairing(),
+            keys: st.hosts.keys().to_vec(),
+            connect: st.hosts.active_address().map(String::from),
+            presses: st.presses,
+        }
+    }
+
+    fn reports(&self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut fw().state.lock().unwrap().key_reports)
+    }
+
+    fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
+        match (kind, id) {
+            (3, hid::REP_CAPS) => Some(hid::caps_report(cells()).to_vec()),
+            (1, hid::REP_KEYS) => {
+                let st = fw().state.lock().unwrap();
+                let active = st.hosts.active_address() == Some(address);
+                Some(hid::keys_report(if active { &st.pressed } else { &[0; 256] }).to_vec())
+            }
+            _ => {
+                say!("bluetooth: report {id} of kind {kind} not supported");
+                None
+            }
+        }
+    }
+
+    fn output(&self, address: &str, report: &[u8]) {
+        let slots = fw().state.lock().unwrap().hosts.slots_of(address);
+        slots.into_iter().for_each(|slot| handle_output(slot, report));
+    }
+
+    fn welcome(&self, address: &str) -> bool {
+        fw().state.lock().unwrap().hosts.may_connect(address, now())
+    }
+
+    fn connected(&self, address: &str, connected: bool) {
+        let mut st = fw().state.lock().unwrap();
+        st.hosts.set_device_connected(address, connected, now());
+        if st.holding.as_deref() == Some(address) {
+            st.holding = None;
+        }
+        let taken_over = st.hosts.taken_over_by(address).filter(|_| connected);
+        if let Some(slot) = taken_over {
+            st.hosts.select(slot);
+            st.save_hosts();
+        }
+        if !st.hosts.slots_of(address).contains(&st.hosts.active()) {
+            return;
+        }
+        st.cue = Some(if connected { sound::Cue::Connected } else { sound::Cue::Disconnected });
+        // A message stays its 3 s, and the last one when the reader stops.
+        let message = st.message.take();
+        st.show(false);
+        st.message = message;
+        if taken_over.is_some() {
+            st.connection_notice();
+        }
+        st.refresh();
+    }
+
+    fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool {
+        let mut st = fw().state.lock().unwrap();
+        let wanted = st.hosts.paired(address, name, key);
+        if wanted {
+            st.save_hosts();
+            let text = format!("paired: {}", st.hosts.device_name().unwrap_or_default());
+            st.put_message(&text, now() + 3.0);
+            say("shown: paired and the device");
+        }
+        wanted
+    }
+
+    fn named(&self, address: &str, name: &str) {
+        let mut st = fw().state.lock().unwrap();
+        if st.hosts.set_name(address, name) {
+            st.save_hosts();
+        }
+    }
+
+    fn unplugged(&self, address: &str) {
+        let mut st = fw().state.lock().unwrap();
+        st.hosts.remove_device(address);
+        st.save_hosts();
+        st.refresh();
+    }
+
+    fn failed(&self) {
+        notice("bluetooth failed");
+    }
+
+    fn label(&self, address: &str) -> String {
+        let slots = fw().state.lock().unwrap().hosts.slots_of(address);
+        let names: Vec<_> = slots.into_iter().map(Target::name).collect();
+        if names.is_empty() { "an unknown device".into() } else { names.join("+") }
+    }
+}
 
 /// Goes to a slot or USB: its braille if it is connected, otherwise the status line. A slot
 /// turns Bluetooth on.
@@ -523,6 +668,10 @@ fn toggle_airplane() {
 
 /// Before a reboot or power-off.
 fn finish_up() {
+    within(2, "disconnecting", || {
+        stop_service();
+        msleep(100);
+    });
     bluetooth::cut_power();
     if fw().state.lock().unwrap().hosts_unsaved {
         within(5, "saving the slots", save_hosts);
@@ -688,8 +837,7 @@ fn in_thread() {
 }
 
 fn mark_keys_dirty() {
-    fw().state.lock().unwrap().keys_dirty = true;
-    fw().keys_changed.notify_one();
+    fw().state.lock().unwrap().send_usb_keys();
 }
 
 struct Keys {
@@ -760,8 +908,9 @@ impl Keys {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
         (self.space_chord, self.slot_key) = (None, None);
         let mut st = fw().state.lock().unwrap();
-        (st.pressed, st.keys_dirty) = ([0; 256], true);
-        fw().keys_changed.notify_one();
+        st.pressed = [0; 256];
+        st.send_usb_keys();
+        st.send_bluetooth_keys();
     }
 
     /// `time` is when it happened: a busy main loop may see it later.
@@ -772,6 +921,7 @@ impl Keys {
         let asleep = down && {
             let mut st = fw().state.lock().unwrap();
             let asleep = st.sleep.asleep();
+            st.presses = st.presses.wrapping_add(1);
             self.view_changed |= st.activity();
             asleep
         };
@@ -872,9 +1022,8 @@ impl Keys {
             *held = held.saturating_sub(1);
             *held == 0
         };
-        if changed && st.hosts.active() == Target::Usb {
-            st.keys_dirty = true;
-            fw().keys_changed.notify_one();
+        if changed {
+            if st.hosts.active() == Target::Usb { st.send_usb_keys() } else { st.send_bluetooth_keys() }
         }
     }
 }
@@ -1034,8 +1183,8 @@ fn main() {
     // --sleep SECONDS is for the VM test, which can't wait for minutes.
     let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
     let shared = Shared::new(settings, (sleep_after > 0.0).then_some(sleep_after));
-    let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()) });
     let model = pick_model(forced_model.as_deref());
+    let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
     fw().state.lock().unwrap().info.model = model.short;
     // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
     // back to stock. The built-in key map is only right for the BI 40X.
@@ -1233,6 +1382,9 @@ fn main() {
             if let Some(b) = &beeper {
                 let _ = b.send(if usb_up { sound::Cue::Connected } else { sound::Cue::Disconnected });
             }
+        }
+        if let (Some(b), Some(cue)) = (&beeper, fw().state.lock().unwrap().cue.take()) {
+            let _ = b.send(cue);
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
         let held = (keys.home_down && !keys.home_used && now() - keys.home_since >= 2.0)

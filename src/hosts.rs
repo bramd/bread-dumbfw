@@ -9,6 +9,10 @@ use crate::{partition, text_cells};
 pub const SLOTS: usize = 5;
 /// On the cells while connected, until the screen reader sends braille.
 pub const FALLBACK: &str = "braille display";
+/// Bluetooth devices connected at a time.
+pub const CONNECTIONS: usize = 1;
+/// A screen reader gets this long to send braille. Until then its connection counts as in use.
+const SETTLING: f64 = 30.0;
 /// Pairing stops by itself after this.
 const PAIRING_TIME: f64 = 180.0;
 
@@ -51,6 +55,7 @@ impl Target {
 
 struct Host {
     connected: bool,
+    since: f64, // when a Bluetooth device connected
     cells: [u8; 40], // its braille, or FALLBACK until it sends any
     wrote: bool,
     output: HostOutput,
@@ -59,7 +64,7 @@ struct Host {
 impl Host {
     fn new() -> Host {
         let cells = text_cells(FALLBACK);
-        Host { connected: false, cells, wrote: false, output: HostOutput::new(cells) }
+        Host { connected: false, since: 0.0, cells, wrote: false, output: HostOutput::new(cells) }
     }
 }
 
@@ -77,18 +82,45 @@ impl Device {
     }
 }
 
+/// What both sides know after pairing, as the kernel gives it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LinkKey {
+    pub kind: u8,
+    pub value: [u8; 16],
+    pub pin_len: u8,
+}
+
+impl LinkKey {
+    fn to_text(self) -> String {
+        let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
+        format!("{hex} {} {}", self.kind, self.pin_len)
+    }
+
+    fn from_text(text: &str) -> Option<LinkKey> {
+        let mut words = text.split(' ');
+        let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let mut value = [0; 16];
+        for (i, b) in value.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(LinkKey { value, kind: words.next()?.parse().ok()?, pin_len: words.next()?.parse().ok()? })
+    }
+}
+
 pub struct Hosts {
     active: Target,
     hosts: [Host; SLOTS + 1],
     /// Paired with each slot. One device can be in several slots.
     devices: [Option<Device>; SLOTS],
+    /// Of the devices in the slots, by address.
+    keys: Vec<(String, LinkKey)>,
     /// The slot, which is then the active one, and when it ends.
     pairing: Option<(usize, f64)>,
 }
 
 impl Default for Hosts {
     fn default() -> Hosts {
-        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), pairing: None }
+        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), keys: Vec::new(), pairing: None }
     }
 }
 
@@ -137,6 +169,34 @@ impl Hosts {
         }
     }
 
+    /// In every slot it is in.
+    pub fn set_device_connected(&mut self, address: &str, connected: bool, now: f64) {
+        for slot in self.slots_of(address) {
+            self.set_connected(slot, connected);
+            self.hosts[slot.index()].since = now;
+        }
+    }
+
+    /// Whether a device from a slot may connect by itself: not if a screen reader uses another
+    /// one, unless we are looking for this one.
+    pub fn may_connect(&self, address: &str, now: f64) -> bool {
+        let mut others: Vec<&str> = (0..SLOTS)
+            .filter(|&s| self.hosts[s].connected && (self.hosts[s].wrote || now - self.hosts[s].since < SETTLING))
+            .filter_map(|s| self.devices[s].as_ref().map(|d| d.address.as_str()))
+            .filter(|a| *a != address)
+            .collect();
+        others.dedup();
+        self.active_address() == Some(address) || others.len() < CONNECTIONS
+    }
+
+    /// The slot to go to for a device that connected by itself. None if it is the active one,
+    /// while a PC is in use on USB, and while pairing.
+    pub fn taken_over_by(&self, address: &str) -> Option<Target> {
+        let slots = self.slots_of(address);
+        let usb = self.active == Target::Usb && self.connected(Target::Usb);
+        if usb || self.pairing.is_some() || slots.contains(&self.active) { None } else { slots.first().copied() }
+    }
+
     /// Whether a PC that is plugged in may take over: not from a device that is connected,
     /// and not while pairing.
     pub fn usb_may_take_over(&self) -> bool {
@@ -163,6 +223,7 @@ impl Hosts {
         self.select(Target::Slot(slot));
         self.set_connected(self.active, false);
         self.devices[slot] = None;
+        self.forget_keys();
         self.pairing = Some((slot, now + PAIRING_TIME));
     }
 
@@ -179,11 +240,55 @@ impl Hosts {
         self.pairing.take().is_some()
     }
 
-    /// A device has paired. Nothing calls this yet: it is for when devices can connect.
-    pub fn paired(&mut self, address: &str, name: &str) {
-        if let Some((slot, _)) = self.pairing.take() {
-            self.devices[slot] = Some(Device::new(address, name));
+    /// A device has paired; returns whether we were still waiting for one.
+    pub fn paired(&mut self, address: &str, name: &str, key: LinkKey) -> bool {
+        let Some((slot, _)) = self.pairing.take() else { return false };
+        let connected = self.slots_of(address).first().is_some_and(|&s| self.connected(s));
+        self.devices[slot] = Some(Device::new(address, name));
+        self.set_connected(Target::Slot(slot), connected);
+        self.keys.retain(|k| k.0 != address);
+        self.keys.push((address.into(), key));
+        true
+    }
+
+    fn forget_keys(&mut self) {
+        let devices = &self.devices;
+        self.keys.retain(|k| devices.iter().flatten().any(|d| d.address == k.0));
+    }
+
+    /// The device has ended the pairing.
+    pub fn remove_device(&mut self, address: &str) {
+        for slot in self.slots_of(address) {
+            self.set_connected(slot, false);
+            self.devices[slot.index()] = None;
         }
+        self.forget_keys();
+    }
+
+    /// Returns whether that is news.
+    pub fn set_name(&mut self, address: &str, name: &str) -> bool {
+        let new = Device::new(address, name);
+        let mut changed = false;
+        for d in self.devices.iter_mut().flatten().filter(|d| d.address == address && **d != new) {
+            (*d, changed) = (new.clone(), true);
+        }
+        changed
+    }
+
+    pub fn keys(&self) -> &[(String, LinkKey)] {
+        &self.keys
+    }
+
+    /// Every slot this device is in.
+    pub fn slots_of(&self, address: &str) -> Vec<Target> {
+        (0..SLOTS).filter(|&s| self.devices[s].as_ref().is_some_and(|d| d.address == address)).map(Target::Slot).collect()
+    }
+
+    /// Of the device in the active slot, if we have its key.
+    pub fn active_address(&self) -> Option<&str> {
+        let Target::Slot(slot) = self.active else { return None };
+        let address = &self.devices[slot].as_ref()?.address;
+        self.keys.iter().any(|k| k.0 == *address).then_some(address)
     }
 
     pub fn radio_off(&mut self) {
@@ -211,11 +316,13 @@ impl Hosts {
             let Some((key, value)) = line.trim().split_once(' ') else { continue };
             let (address, name) = value.split_once(' ').unwrap_or((value, ""));
             match (key, Target::from_name(key)) {
+                ("key", _) if is_address(address) => hosts.keys.extend(LinkKey::from_text(name).map(|k| (address.to_string(), k))),
                 ("active", _) => hosts.active = Target::from_name(value).unwrap_or(Target::Usb),
                 (_, Some(Target::Slot(s))) if is_address(address) => hosts.devices[s] = Some(Device::new(address, name)),
                 _ => {}
             }
         }
+        hosts.forget_keys();
         hosts
     }
 
@@ -226,6 +333,9 @@ impl Hosts {
                 text += format!("{} {} {}", Target::Slot(slot).name(), d.address, d.name).trim_end();
                 text += "\n";
             }
+        }
+        for (address, key) in &self.keys {
+            text += &format!("key {address} {}\n", key.to_text());
         }
         text
     }
@@ -255,6 +365,9 @@ mod tests {
     use Target::{Slot, Usb};
 
     const A: &str = "00:00:5E:00:53:01";
+
+    const B: &str = "00:00:5E:00:53:02";
+    const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
 
     fn with_devices(slots: &[usize]) -> Hosts {
         let mut h = Hosts::default();
@@ -315,13 +428,70 @@ mod tests {
         assert!(h.stop_pairing() && !h.stop_pairing() && !h.pairing_due(190.0));
         assert_eq!(h.bluetooth(true), Bluetooth::On); // the old device is gone
         assert!(h.devices[4].is_some()); // but not from another slot
-        h.paired(A, "PC"); // too late
+        assert!(!h.paired(A, "PC", KEY)); // too late
         assert!(h.devices[3].is_none());
         assert_eq!(h.device_name(), Some("empty"));
         h.start_pairing(3, 200.0);
-        h.paired(A, " Zoë's\nphone ");
+        assert!(h.paired(A, " Zoë's\nphone ", KEY));
         assert_eq!(h.device_name(), Some("Zoë'sphone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
+    }
+
+    #[test]
+    fn keys_stay_as_long_as_a_slot_has_the_device() {
+        let mut h = Hosts::default();
+        for (slot, address) in [(0, A), (1, B), (2, A)] {
+            h.start_pairing(slot, 0.0);
+            assert!(h.paired(address, "PC", KEY));
+        }
+        let known = |h: &Hosts| h.keys().iter().map(|k| k.0.clone()).collect::<Vec<_>>();
+        assert_eq!((known(&h), h.active_address()), (vec![B.into(), A.into()], Some(A)));
+        assert_eq!(h.slots_of(A), [Slot(0), Slot(2)]);
+        let back = Hosts::from_text(&h.to_text());
+        assert!(back.keys == h.keys && back.devices == h.devices);
+        h.start_pairing(0, 0.0);
+        assert_eq!((known(&h).len(), h.active_address()), (2, None));
+        h.set_connected(Slot(2), true);
+        assert!(h.paired(A, "PC", KEY) && h.connected(Slot(0))); // it already was
+        assert!(h.set_name(A, "laptop") && !h.set_name(A, "laptop") && !h.set_name("", "x"));
+        assert_eq!(h.device_name(), Some("laptop"));
+        h.remove_device(A);
+        assert_eq!((known(&h), h.connected(Slot(0)), h.slots_of(A)), (vec![B.to_string()], false, vec![]));
+        h.start_pairing(1, 0.0);
+        assert!(h.keys().is_empty());
+        // Without a key, or with a damaged one, there is nothing to connect with.
+        let odd = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} ABC 7 0\nkey {B} {} 7 0\n", "00".repeat(16)));
+        assert_eq!((odd.active_address(), odd.keys().len()), (None, 0));
+    }
+
+    #[test]
+    fn devices_that_connect_by_themselves() {
+        let mut h = Hosts::default();
+        for (slot, address) in [(0, A), (1, B), (2, A)] {
+            h.start_pairing(slot, 0.0);
+            h.paired(address, "PC", KEY);
+        }
+        h.select(Slot(4));
+        assert!(h.may_connect(A, 100.0) && h.may_connect(B, 100.0));
+        assert_eq!((h.taken_over_by(A), h.taken_over_by(B)), (Some(Slot(0)), Some(Slot(1))));
+        h.set_device_connected(A, true, 100.0);
+        assert!(h.connected(Slot(0)) && h.connected(Slot(2)));
+        assert!(h.may_connect(A, 110.0)); // again: the old connection may be dead
+        // Its screen reader gets some time to start, and then keeps the connection.
+        assert!(!h.may_connect(B, 110.0) && h.may_connect(B, 131.0));
+        h.write(Slot(0), 0, &[1]);
+        assert!(!h.may_connect(B, 131.0));
+        h.select(Slot(1)); // now we want it
+        assert!(h.may_connect(B, 131.0));
+        assert_eq!(h.taken_over_by(B), None);
+        h.select(Slot(2));
+        assert_eq!(h.taken_over_by(A), None); // also in this slot
+        h.select(Usb);
+        assert_eq!(h.taken_over_by(B), Some(Slot(1)));
+        h.set_connected(Usb, true);
+        assert_eq!(h.taken_over_by(B), None);
+        h.start_pairing(3, 200.0);
+        assert_eq!(h.taken_over_by(B), None);
     }
 
     #[test]

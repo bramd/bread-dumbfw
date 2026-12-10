@@ -62,6 +62,12 @@ pub fn raw_write(f: &File, buf: &[u8]) -> io::Result<usize> {
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
+/// A counter to wake a thread that polls: write a u64 to it, and read it to reset it.
+pub fn event_file() -> io::Result<File> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) }) }
+}
+
 pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
     if unsafe { libc::ioctl(f.as_raw_fd(), request as _, arg) } < 0 {
         Err(io::Error::last_os_error())

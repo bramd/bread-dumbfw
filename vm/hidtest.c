@@ -465,6 +465,118 @@ static void home_space(unsigned int space, long ms)
 
 /* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
  * 4. No device can connect yet. Ends with slot 5 active and a device in slot 2 only. */
+static void phone(const char *does)
+{
+    char cmd[64];
+    snprintf(cmd, sizeof cmd, "touch /tmp/fakechip-%s", does);
+    if (system(cmd))
+        printf("%s failed\n", cmd);
+}
+
+/* With the simulated phone of fakechip.c: it writes PC on the cells, or the code of a key
+ * that is down. */
+#define PC "⠏⠉"
+#define P2 "⠏⠆"
+#define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
+static void phone_test(void)
+{
+    home_command(1, 3300);
+    check_says("pairing", 1000);
+    phone("phone");
+    check(shows("⠏⠁⠊⠗⠑⠙⠱ " PHONE_NAME, 5000), "a device pairs: its name", NULL);
+    sleep_ms(2000);
+    check(shows("⠏⠁⠊⠗⠑⠙⠱ " PHONE_NAME, 0), "for 3 s, though it connects", NULL);
+    check_shows(PC, "then its braille");
+    scan(61, 1);
+    check_shows("⠒", "it gets a key");
+    scan(61, 0);
+    check_shows(PC, "and its release");
+    scan(61, 1);
+    check_shows("⠒", "a key held while switching");
+    home_command(6, 100);
+    check_says("usb", 2000);
+    scan(61, 0);
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "usb while bluetooth stays connected");
+    home_command(1, 100);
+    check_shows(SAYS(BT1, PHONE_NAME), "back to the slot: the device's name");
+    sleep_ms(3500);
+    check_shows(PC, "its braille is there, and the key was released");
+    tap(123, 100);
+    check_shows(SLOT(BT1, "⣿", "⣮⣵"), "connected on the status line");
+    tap(123, 100);
+    check_shows(PC, "and back");
+
+    phone("leave");
+    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device leaves");
+    sleep_ms(12000);
+    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "it is left alone");
+    tap(41, 50);
+    check(shows(PC, 20000), "a key connects again", NULL);
+    tap(123, 100);
+    check_shows(SLOT(BT1, "⣿", "⣮⣵"), "status line again");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⠤", "⣮⣵"), "bluetooth off: disconnected");
+    tap(BLUETOOTH_KEY, 50);
+    check(shows(PC, 20000), "bluetooth on: connects by itself", NULL);
+
+    home_command(6, 100);
+    check_says("usb", 2000);
+    phone("leave");
+    sleep_ms(3500);
+    phone("come");
+    sleep_ms(3000);
+    check_shows(BRAILLE_DISPLAY, "a device connects, but usb is in use");
+    home_command(1, 100);
+    check_shows(SAYS(BT1, PHONE_NAME), "to that device");
+    sleep_ms(3500);
+    check_shows(PC, "it was connected already");
+    phone("leave");
+    home_command(5, 100);
+    check_shows(SAYS(BT5, EMPTY), "an empty slot");
+    sleep_ms(3500);
+    phone("come");
+    check_shows(SAYS(BT1, PHONE_NAME), "a device takes over from an idle slot");
+    sleep_ms(3500);
+    check_shows(PC, "with its braille");
+
+    phone("unplug");
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "the device ends the pairing");
+    home_command(1, 3300);
+    check_says("pairing", 1000);
+    phone("phone");
+    check(shows(PC, 10000), "pairs again", NULL);
+
+    /* A second device, one connection at a time. */
+    home_command(3, 3300);
+    check_says("pairing", 1000);
+    phone("phone2");
+    check(shows(P2, 10000), "a second device pairs", NULL);
+    phone("come");
+    sleep_ms(4000);
+    check_shows(P2, "the first may not break in");
+    scan(61, 1);
+    check_shows("⠒", "a key for the second");
+    home_command(1, 100);
+    check(shows(PC, 10000), "back to the first, which gets no key", NULL);
+    scan(61, 0);
+    sleep_ms(500);
+    check_shows(PC, "nor its release");
+    home_command(3, 100);
+    check(shows(P2, 10000), "and to the second", NULL);
+    for (int i = 0; i < 10; i++) { /* quickly, without waiting for a connection */
+        home_command(1, 30);
+        sleep_ms(i * 20);
+        home_command(3, 30);
+        sleep_ms(i * 10);
+    }
+    check(shows(P2, 25000), "quickly to and fro ends at the second", NULL);
+    home_command(1, 30);
+    check(shows(PC, 25000), "and the first still connects", NULL);
+}
+
 static void slots_test(int buttons)
 {
     unsigned char on[CELLS], off[CELLS];
@@ -577,6 +689,9 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
+    phone_test();
+    home_command(5, 100);
+    check_shows(SAYS(BT5, EMPTY), "back to slot 5");
 
     airplane_chord(100);
     check_says("airplane mode on", 5000);

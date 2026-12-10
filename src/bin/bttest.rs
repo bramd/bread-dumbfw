@@ -475,7 +475,7 @@ impl Tester {
         log!("reset before the kernel takes over: {reset:x?}");
         msleep(200);
         // Before any device can connect.
-        let services = Listener::new(bluez::PSM_SDP).inspect_err(|e| log!("sdp: {e}")).ok();
+        let services = Listener::with(bluez::PSM_SDP, false).inspect_err(|e| log!("sdp: {e}")).ok();
         let result = sys::bluetooth_attach(self.uart.file())
             .map_err(|e| format!("attach: {e}"))
             .and_then(|device| set_up_kernel(device as u16))
@@ -530,7 +530,7 @@ fn serve_sdp(listener: Listener, stop: &AtomicBool) {
     let mut clients = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         match listener.accept(if clients.is_empty() { short } else { Duration::ZERO }) {
-            Ok(Some(client)) => {
+            Ok(Some((client, _))) => {
                 log("sdp: a device asks for services");
                 clients.push(client);
             }

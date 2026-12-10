@@ -4,7 +4,7 @@
 # 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
 #    so it must come out byte for byte the same.
 # 3. Switching the keyboard, Bluetooth and airplane mode, saved in stock's file.
-# 4. Bluetooth slots, pairing mode and the remembered connection, without devices.
+# 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
 # Usage: run-pid1.sh WORK_DIR
@@ -128,8 +128,10 @@ make_profile
 make_stick
 run slots $with_profile
 debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
-printf 'active bt5\nbt2 00:00:5E:00:53:02 phone\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
-if grep -aE '00:00:5E|dumbfw: .*(phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
+printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt3 06:05:04:03:02:02 secret two\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\nkey 06:05:04:03:02:02 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
+want 'dumbfw: bluetooth: bt1 wants to connect: refused' "$log"
+want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
+if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
 [ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
 compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"

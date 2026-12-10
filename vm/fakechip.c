@@ -3,9 +3,13 @@
  * (linked to /dev/ttyS1), with the boot loader first and Bluetooth after a firmware load
  * over serial, or over SDIO (vm/fake_sdio.h). Power comes from a gpio-sim line. Like the
  * real chip it is deaf at the wrong speed, and it makes a few errors on purpose. Once
- * visible, a simulated phone connects, pairs, and asks for services. When the file CRASH
- * appears, the running chip is deaf until its power has been off.
- * Usage: fakechip POWER_VALUE_FILE [dead] */
+ * visible, a simulated phone connects, pairs, and asks for services. If one of those is HID
+ * it opens the two channels, asks for the cell count and writes "pc" on the cells. While a
+ * key is down it writes the key's code there. A second one does the same, but writes "p2".
+ * Files that make something happen: CRASH, the running chip is deaf until its power has been
+ * off; PHONE, with "later" the phone waits for this; LEAVE, the phone disconnects; COME, it
+ * connects again; UNPLUG, it ends the pairing. With a 2 after it, the second phone.
+ * Usage: fakechip POWER_VALUE_FILE [dead|later] */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/ioctl.h>
@@ -26,12 +30,16 @@ struct radio_reg { __u32 addr, value; };
 #define RADIO_WRITE _IOW('r', 3, struct radio_reg)
 #define FAKE_RESET 0xfffff
 #define CRASH "/tmp/fakechip-crash"
+#define PHONE "/tmp/fakechip-phone"
+#define LEAVE "/tmp/fakechip-leave"
+#define COME "/tmp/fakechip-come"
+#define UNPLUG "/tmp/fakechip-unplug"
 #define HELPER_PAYLOAD 256 /* the most in a helper block; firmware has larger ones */
 
 enum { OFF, BOOT, RUN } state;
 static int port, radio;
 static speed_t speed;
-static bool dead;
+static bool dead, later;
 
 /* Boot loader. */
 static unsigned want, got, pieces;
@@ -43,11 +51,29 @@ static long long asked_at;
 static unsigned char packet[2048];
 static unsigned packet_len;
 static unsigned char name[248];
-static bool loopback, phone, pairing;
-static unsigned phone_cid; /* the kernel's end of the service discovery channel */
-#define HANDLE 1
-#define PHONE_CID 0x40
-static const unsigned char someone[6] = {1, 2, 3, 4, 5, 6};
+static bool loopback, visible;
+static int who; /* the phone that this is about: 0 or 1 */
+static struct {
+    bool here, pairing, bonded;
+    bool opened; /* the channels, not the reader */
+    bool coming; /* connects with the key it has */
+    unsigned kernel_cid[3];
+    long long opens_at; /* HID, a moment after encryption: the air takes time */
+} phones[2];
+#define phone phones[who].here
+#define pairing phones[who].pairing
+#define bonded phones[who].bonded
+#define phone_opened phones[who].opened
+#define coming phones[who].coming
+#define kernel_cid phones[who].kernel_cid /* the other ends */
+/* The phone's channels have the numbers CID + these. */
+enum { SDP, CONTROL, INTERRUPT, CHANNELS };
+static const unsigned char psm[CHANNELS] = {1, 17, 19};
+#define HANDLE (1 + who)
+#define CID 0x40
+static const unsigned char addresses[2][6] = {{1, 2, 3, 4, 5, 6}, {2, 2, 3, 4, 5, 6}};
+#define someone addresses[who]
+static const unsigned char greeting[2][2] = {{0x0f, 0x09}, {0x0f, 0x06}};
 
 static long long now_ms(void)
 {
@@ -114,7 +140,8 @@ static void start_bluetooth(speed_t at, const char *how)
     state = RUN;
     speed = at;
     packet_len = 0;
-    loopback = phone = pairing = false;
+    loopback = visible = false;
+    phones[0].here = phones[1].here = false;
     say("bluetooth runs, loaded over %s", how);
 }
 
@@ -198,32 +225,96 @@ static void phone_signals(unsigned char code, unsigned char ident, const void *d
     phone_sends(1, p, len + 4);
 }
 
-/* What the kernel sends to the phone: p is an L2CAP packet. */
-static void phone_gets(const unsigned char *p, unsigned len)
+static void phone_opens(int channel)
+{
+    phone_signals(0x02, 1 + channel, (unsigned char[]){psm[channel], 0, CID + channel, 0}, 4);
+}
+
+static void phone_writes(const unsigned char *cells, unsigned count)
+{
+    unsigned char r[45] = {0x52, 5, 1, 0, 40};
+    memcpy(r + 5, cells, count);
+    phone_sends(kernel_cid[CONTROL], r, sizeof r);
+}
+
+static void phone_channel_ready(int channel)
 {
     /* Service search for HID, all attributes. */
     static const unsigned char sdp[] = {6, 0, 1, 0, 15, 0x35, 3, 0x19, 0x11, 0x24, 0xff, 0xff,
                                         0x35, 5, 0x0a, 0, 0, 0xff, 0xff, 0};
+    if (channel == SDP)
+        phone_sends(kernel_cid[SDP], sdp, sizeof sdp);
+    else if (channel == CONTROL && phone_opened)
+        phone_opens(INTERRUPT);
+    else if (channel == INTERRUPT) /* as Windows: the capabilities, at most 39 bytes */
+        phone_sends(kernel_cid[CONTROL], (unsigned char[]){0x4b, 1, 39, 0}, 4);
+}
+
+static void phone_gets_data(int channel, const unsigned char *d, unsigned len)
+{
+    if (channel == SDP) {
+        say("service answer of %u bytes, kind %u", len, d[0]);
+        if (len > 100) {
+            phone_opened = true;
+            phone_opens(CONTROL);
+        }
+    } else if (channel == CONTROL && d[0] == 0xa3) {
+        say("%u bytes of capabilities, %u cells", len - 1, len > 25 ? d[25] : 0);
+        phone_writes(greeting[who], 2);
+    } else if (channel == CONTROL) {
+        if (len != 1 || d[0])
+            say("BAD: control answer %02x", d[0]);
+    } else if (len == 47 && d[0] == 0xa1 && d[1] == 4) {
+        phone_writes(d[2] ? d + 2 : greeting[who], 2);
+    } else {
+        say("BAD: %u bytes of input, %02x", len, d[0]);
+    }
+}
+
+static void phone_comes(bool again)
+{
+    coming = again;
+    if (!again)
+        pairing = bonded = false;
+    event(0x04, (unsigned char[]){1 + who, 2, 3, 4, 5, 6, 0x0c, 2, 0x5a, 1}, 10);
+}
+
+/* What the kernel sends to the phone: p is an L2CAP packet. */
+static void phone_gets(const unsigned char *p, unsigned len)
+{
     unsigned cid = p[2] | p[3] << 8;
     const unsigned char *s = p + 4, *d = p + 8;
-    if (cid == PHONE_CID) {
-        say("service answer of %u bytes, kind %u", len - 4, s[0]);
-        return;
-    }
+    if (cid >= CID && cid < CID + CHANNELS && len > 4)
+        return phone_gets_data(cid - CID, s, len - 4);
     if (cid != 1 || len < 8)
         return;
     unsigned n = s[2] | s[3] << 8;
+    int c;
     switch (s[0]) {
+    case 0x02: /* connection request: the reader comes back */
+        c = d[0] == psm[CONTROL] ? CONTROL : INTERRUPT;
+        phone_opened = false;
+        kernel_cid[c] = d[2] | d[3] << 8;
+        say("the reader opens channel %u", d[0]);
+        phone_signals(0x03, s[1], (unsigned char[]){CID + c, 0, d[2], d[3], 0, 0, 0, 0}, 8);
+        break;
     case 0x03: /* connection response */
-        if (!(d[4] | d[5]))
-            phone_cid = d[0] | d[1] << 8;
+        c = d[2] - CID;
+        if (d[4] | d[5])
+            say("channel %d: result %u", psm[c], d[4]);
+        else
+            kernel_cid[c] = d[0] | d[1] << 8;
         break;
     case 0x04: /* configuration request: agreed, and ours */
-        phone_signals(0x05, s[1], (unsigned char[]){phone_cid, phone_cid >> 8, 0, 0, 0, 0}, 6);
-        phone_signals(0x04, 9, (unsigned char[]){phone_cid, phone_cid >> 8, 0, 0}, 4);
+        c = d[0] - CID;
+        phone_signals(0x05, s[1], (unsigned char[]){kernel_cid[c], kernel_cid[c] >> 8, 0, 0, 0, 0}, 6);
+        phone_signals(0x04, 9, (unsigned char[]){kernel_cid[c], kernel_cid[c] >> 8, 0, 0}, 4);
         break;
     case 0x05:
-        phone_sends(phone_cid, sdp, sizeof sdp);
+        phone_channel_ready(d[0] - CID);
+        break;
+    case 0x06: /* the reader closes a channel */
+        phone_signals(0x07, s[1], d, 4);
         break;
     case 0x08: /* echo */
         phone_signals(0x09, s[1], d, n);
@@ -240,6 +331,7 @@ static void acl_data(const unsigned char *p, unsigned len)
         transmit(p, len);
         return;
     }
+    who = p[1] == 2;
     event(0x13, (unsigned char[]){1, HANDLE, 0, 1, 0}, 5); /* buffer free */
     if (phone && len >= 9)
         phone_gets(p + 5, len - 5);
@@ -250,6 +342,11 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     static const unsigned char zeros[64];
     static const unsigned char features[8] = {0xff, 0xfe, 0x8f, 0xfe, 0xdb, 0xff, 0x7b, 0x87};
     unsigned char e[256] = {0};
+    switch (opcode) {
+    case 0x0405: case 0x0406: case 0x0409: case 0x040b: case 0x040c: case 0x0411: case 0x0413: case 0x0419:
+    case 0x041b: case 0x041c: case 0x042b: case 0x042c: case 0x0c2d: case 0x1405: case 0x1408:
+        who = p[0] == 2; /* the first byte of the address, or the handle */
+    }
     switch (opcode) {
     case 0x0401: { /* inquiry: two devices, one of them twice */
         unsigned char r[15] = {1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0, 0, (unsigned char)-70};
@@ -263,6 +360,40 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         event(0x01, zeros, 1);
         break;
     }
+    case 0x0405: /* the reader looks for the phone */
+        command_status(opcode, 0);
+        say("connection from the reader, %s", bonded ? "known" : "unknown");
+        memcpy(e + 3, p, 6);
+        e[0] = bonded && !memcmp(p, someone, 6) ? 0 : 4;
+        e[1] = HANDLE;
+        e[9] = 1;
+        phone = !e[0];
+        coming = false;
+        event(0x03, e, 11);
+        break;
+    case 0x0411: /* the reader proves who it is */
+        command_status(opcode, 0);
+        event(0x17, someone, 6);
+        break;
+    case 0x040b:
+    case 0x040c:
+        complete(opcode, someone, 6);
+        memset(e + 100, 0x77, 16);
+        e[0] = opcode == 0x040b && !memcmp(p + 6, e + 100, 16) ? 0 : 6;
+        say("link key %s", e[0] ? "wrong" : "right");
+        e[1] = HANDLE;
+        if (!coming) {
+            event(0x06, e, 3);
+        } else if (!e[0]) { /* the phone asked: it turns on encryption, then opens HID */
+            coming = false;
+            event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
+            phones[who].opens_at = now_ms() + 20;
+        }
+        break;
+    case 0x0413:
+        command_status(opcode, 0);
+        event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
+        break;
     case 0x0406:
         command_status(opcode, 0);
         event(0x05, (unsigned char[]){0, HANDLE, 0, 0x16}, 4);
@@ -270,18 +401,20 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         break;
     case 0x0409: /* accept */
         command_status(opcode, 0);
-        event(0x03, (unsigned char[]){0, HANDLE, 0, 1, 2, 3, 4, 5, 6, 1, 0}, 11);
+        event(0x03, (unsigned char[]){0, HANDLE, 0, 1 + who, 2, 3, 4, 5, 6, 1, 0}, 11);
         phone = true;
         break;
     case 0x0419: /* the phone's name; then it starts pairing */
         command_status(opcode, 0);
         memcpy(e + 1, someone, 6);
-        memcpy(e + 7, "secret phone", 12);
+        strcpy((char *)e + 7, who ? "secret two" : "secret phone");
         event(0x07, e, 255);
+        if (coming)
+            event(0x17, someone, 6);
         if (pairing)
             break;
         pairing = true;
-        event(0x32, (unsigned char[]){1, 2, 3, 4, 5, 6, 1, 0, 2}, 9);
+        event(0x32, (unsigned char[]){1 + who, 2, 3, 4, 5, 6, 1, 0, 2}, 9);
         event(0x31, someone, 6);
         break;
     case 0x041b:
@@ -297,17 +430,18 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x042b:
         say("pairing, io capability %u", p[6]);
         complete(opcode, someone, 6);
-        event(0x33, (unsigned char[]){1, 2, 3, 4, 5, 6, 0x40, 0xe2, 1, 0}, 10);
+        event(0x33, (unsigned char[]){1 + who, 2, 3, 4, 5, 6, 0x40, 0xe2, 1, 0}, 10);
         break;
     case 0x042c: /* confirmed: paired, encrypted, and the phone asks for services */
         complete(opcode, someone, 6);
-        event(0x36, (unsigned char[]){0, 1, 2, 3, 4, 5, 6}, 7);
+        event(0x36, (unsigned char[]){0, 1 + who, 2, 3, 4, 5, 6}, 7);
         memcpy(e, someone, 6);
         memset(e + 6, 0x77, 16);
         e[22] = 7;
         event(0x18, e, 23);
         event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
-        phone_signals(0x02, 1, (unsigned char[]){1, 0, PHONE_CID, 0}, 4);
+        bonded = true;
+        phone_opens(SDP);
         break;
     case 0x0c2d:
         complete(opcode, (unsigned char[]){HANDLE, 0, 4}, 3);
@@ -331,10 +465,16 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x0c14:
         complete(opcode, name, sizeof name);
         break;
-    case 0x0c1a: /* connectable: the phone connects */
+    case 0x0c03: /* reset */
+        visible = phones[0].here = phones[1].here = false;
         complete(opcode, zeros, 0);
-        if (p[0] & 2 && !phone)
-            event(0x04, (unsigned char[]){1, 2, 3, 4, 5, 6, 0x0c, 2, 0x5a, 1}, 10);
+        break;
+    case 0x0c1a:
+        complete(opcode, zeros, 0);
+        visible = p[0] & 1;
+        who = 0;
+        if (visible && !phone && !later)
+            phone_comes(false);
         break;
     case 0x1002: { /* as the real chip with Laird's firmware */
         static const unsigned char commands[64] = {
@@ -393,6 +533,35 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     }
 }
 
+static bool told(const char *file)
+{
+    char path[64];
+    snprintf(path, sizeof path, "%s%s", file, who ? "2" : "");
+    return !unlink(path);
+}
+
+static void phones_act(void)
+{
+    for (who = 0; who < 2; who++) {
+        if (visible && !phone && later && told(PHONE))
+            phone_comes(false);
+        if (bonded && !phone && told(COME))
+            phone_comes(true);
+        if (phones[who].opens_at && now_ms() >= phones[who].opens_at) {
+            phones[who].opens_at = 0;
+            phone_opened = true;
+            phone_opens(CONTROL);
+        }
+        if (phone && told(UNPLUG))
+            phone_sends(kernel_cid[CONTROL], "\x15", 1);
+        if (phone && told(LEAVE)) {
+            phone = false;
+            event(0x05, (unsigned char[]){0, HANDLE, 0, 0x13}, 4);
+        }
+    }
+    who = 0;
+}
+
 static void bluetooth_byte(unsigned char b)
 {
     if (!packet_len && b != 1 && b != 2) {
@@ -433,7 +602,8 @@ int main(int argc, char **argv)
 {
     if (argc < 2)
         return 2;
-    dead = argc > 2;
+    dead = argc > 2 && !strcmp(argv[2], "dead");
+    later = argc > 2 && !dead;
     bool crashed = false;
     port = posix_openpt(O_RDWR | O_NOCTTY);
     if (port < 0 || grantpt(port) || unlockpt(port)) {
@@ -475,6 +645,8 @@ int main(int argc, char **argv)
         }
         if (crashed || host_speed() != speed)
             continue;
+        if (state == RUN)
+            phones_act();
         for (ssize_t i = 0; i < n && state != OFF; i++) {
             if (state == BOOT)
                 boot_byte(buf[i]);

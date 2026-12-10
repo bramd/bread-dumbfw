@@ -2,7 +2,7 @@
 //! Switches the BI 40X's Bluetooth on and off for real. The first time the chip gets power
 //! and its firmware over SDIO, which takes 3 s, 2 of which the firmware needs to start. Then
 //! the kernel's Bluetooth stack takes over on the serial port, and on and off are only its
-//! commands to the radio. Nothing can connect yet.
+//! commands to the radio. `bthid` does the connections.
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 
@@ -54,6 +54,11 @@ impl Chip {
         let power_down = sys::GpioOut::request("fffffa00.gpio", 26, true).ok_or("no power-down line")?;
         let uart = Tty::open(radio::PORT).map_err(|e| format!("{}: {e}", radio::PORT))?;
         Ok(Chip { uart, _power_down: power_down, attached: false, hci: None })
+    }
+
+    /// The kernel's number for the chip, once it runs.
+    pub fn number(&self) -> Option<u16> {
+        self.hci
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
