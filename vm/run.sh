@@ -9,6 +9,7 @@ timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographi
     -append "console=ttyAMA0 rdinit=/init" </dev/null | tee "$log" || true
 grep -q 'DUMBFW-TEST RESULT: PASS' "$log"
 grep -q 'dumbfw: status: power' "$log" || { echo "FAIL: power button not seen by the firmware"; exit 1; }
+grep -q 'dumbfw: status: volume down' "$log" || { echo "FAIL: volume down not seen by the firmware"; exit 1; }
 grep -q 'dumbfw: sound: Ready played' "$log" && grep -q 'dumbfw: sound: Connected played' "$log" || { echo "FAIL: ready or connect beep missing"; exit 1; }
 grep -q 'dumbfw: watchdog on' "$log" || { echo "FAIL: firmware did not open the watchdog"; exit 1; }
 grep -q '== watchdog: stopping the firmware' "$log" && ! grep -q 'WATCHDOG DID NOT FIRE' "$log" || { echo "FAIL: watchdog did not reset a hung firmware"; exit 1; }

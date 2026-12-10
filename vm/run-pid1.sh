@@ -20,6 +20,6 @@ timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographi
 mcopy -o -i "$stick" ::dumbfw-log.txt "$WORK/pid1-dumbfw-log.txt" || : >"$WORK/pid1-dumbfw-log.txt"
 fail=0
 grep -q 'DUMBFW-TEST RESULT: PASS' "$log" || { echo "FAIL: BRLTTY test"; fail=1; }
-grep -q 'keymap /mnt/dumbfw-keymap.txt: 61 keys' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: stick key map not used"; fail=1; }
+grep -q 'keymap /mnt/dumbfw-keymap.txt: 62 keys' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: stick key map not used"; fail=1; }
 grep -q 'dumbfw: status: rebooting' "$log" || { echo "FAIL: hold Home did not reboot"; fail=1; }
 if [ $fail = 0 ]; then echo "PID1 RESULT: PASS"; else echo "PID1 RESULT: FAIL"; exit 1; fi

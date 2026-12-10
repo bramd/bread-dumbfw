@@ -11,7 +11,7 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, MSC_SCAN};
+use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, KEY_BRL_DOT8, KEY_ENTER, KEY_POWER, KEY_VOLUMEDOWN, MSC_SCAN};
 use dumbfw::{cells, emmc, msleep, now, say, show, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -24,6 +24,8 @@ const FFS: &str = "/dev/ffs-hid";
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// Not a HumanWare key: Home is our exit and never reaches the host.
 const HOME_CODE: u8 = 255;
+/// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
+const VOLUME_DOWN_CODE: u8 = 254;
 
 struct Model {
     eeprom: &'static str, // bread-model output
@@ -270,6 +272,12 @@ impl Keys {
         if code == HOME_CODE {
             self.home_down = down;
             self.home_since = now();
+            return;
+        }
+        if code == VOLUME_DOWN_CODE {
+            if down {
+                status(&sys::key_name(KEY_VOLUMEDOWN));
+            }
             return;
         }
         let mut st = fw().state.lock().unwrap();

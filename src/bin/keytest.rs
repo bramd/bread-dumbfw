@@ -25,6 +25,7 @@ const PROMPTS: &[(&str, u8)] = &[
     ("command4", 14), ("command5", 15), ("command6", 16),
     ("thumb previous", 17), ("thumb left", 18), ("thumb right", 19), ("thumb next", 20),
     ("home", 255), // the firmware's exit key, not a HumanWare key
+    ("volume down", 254), // not a HumanWare key; on the keypad only on the BI 40X
     ("joystick up", 21), ("joystick down", 22), ("joystick left", 23),
     ("joystick right", 24), ("joystick press", 25),
 ];
@@ -189,7 +190,7 @@ impl Tester {
 
     fn write_keymap(&mut self) {
         let mut text = String::from(
-            "# dumbfw key map written by the key tester\n# scan  humanware-code  name (255: home, the exit key)\n",
+            "# dumbfw key map written by the key tester\n# scan  humanware-code  name (255: home, the exit key; 254: volume down)\n",
         );
         // A lost routing key shifts every later index, so say so in the file itself.
         if self.events_dropped > 0 {

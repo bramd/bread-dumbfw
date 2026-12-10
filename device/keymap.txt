@@ -1,6 +1,6 @@
 # Built-in key map for the Brailliant BI 40X, from the key tester on a real reader.
 # Other models: put the key tester's dumbfw-keymap.txt on the stick to override this.
-# scan  humanware-code  name (255: home, the exit key)
+# scan  humanware-code  name (255: home, the exit key; 254: volume down)
 1 80 routing1
 2 81 routing2
 3 82 routing3
@@ -62,3 +62,4 @@
 121 19 thumb right
 122 20 thumb next
 123 255 home
+124 254 volume down

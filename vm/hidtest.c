@@ -215,6 +215,11 @@ int main(int argc, char **argv)
     scan(123, 0);
     check(!next_key(&g1, &n1, &p1), "home is not sent", NULL);
 
+    /* The BI 40X's volume down is on the keypad: run.sh checks the firmware's log for it. */
+    scan(124, 1);
+    scan(124, 0);
+    check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
+
     scan(5, 1); /* not in the keymap: firmware drops it */
     scan(5, 0);
     check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);

@@ -71,8 +71,8 @@ into it, as with leaven and the boot-time tests.
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
 2. One prompt per key: dots, both space bars, `command1` … `command6`, the four thumb
-   keys, Home and the joystick. **Dot 8 skips a key your model doesn't have.** No key
-   for 20 s also skips.
+   keys, Home, volume down (on the keypad only on the BI 40X) and the joystick.
+   **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
 3. `routing left to right`: press every routing key once, from left to right.
 4. `other keys then wait`: press any key not asked for yet, including power, volume
    and OK (shown as `button …`), then wait 20 s.
@@ -160,7 +160,8 @@ it shows `battery empty` and switches off.
 - **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
   model with the stock DT's pins and pin settings. Volume is meant for switching hosts
-  once Bluetooth exists.
+  once Bluetooth exists. The exception is volume down on the BI 40X: keypad scan 124,
+  code 254 in the key map, and like the others never sent to the host.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. The speaker is driven through ALSA's
