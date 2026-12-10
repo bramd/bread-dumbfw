@@ -99,10 +99,9 @@ impl Shared {
         woke
     }
 
-    fn sleep_if_due(&mut self) {
-        if !self.sleep.due(now()) {
-            return;
-        }
+    /// After `Sleep` said so.
+    fn cells_off(&mut self) {
+        self.message = None;
         say("cells: asleep");
         if let Err(e) = dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), "1") {
             // At least the pins down.
@@ -713,12 +712,12 @@ fn main() {
                     say!("button {}", sys::key_name(ev.code));
                 }
                 if ev.kind == EV_KEY && ev.code == KEY_POWER {
-                    if ev.value == 0 && power_down && !power_woke {
-                        let charging = matches!(charge_state(charger.as_ref()), Some((1 | 2, _)));
-                        notice(&match battery(gauge.as_ref()) {
-                            Some(b) => format!("battery {b}%{}", if charging { " charging" } else { "" }),
-                            None => "battery unknown".into(),
-                        });
+                    // Longer is a power-off that was called off.
+                    if ev.value == 0 && power_down && !power_woke && now() - power_since < 1.0 {
+                        let mut st = fw().state.lock().unwrap();
+                        if st.sleep.start() {
+                            st.cells_off();
+                        }
                     }
                     power_down = ev.value != 0;
                     power_since = now();
@@ -731,7 +730,9 @@ fn main() {
                 st.message = None;
                 st.refresh();
             }
-            st.sleep_if_due();
+            if st.sleep.due(now()) {
+                st.cells_off();
+            }
         }
         let connected = fw().state.lock().unwrap().connected;
         if connected && !usb_up && now() - usb_changed >= 0.5 {

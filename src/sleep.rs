@@ -26,9 +26,12 @@ impl Sleep {
 
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
-        let due = !self.asleep && self.timeout.is_some_and(|t| now - self.active >= t);
-        self.asleep |= due;
-        due
+        self.timeout.is_some_and(|t| now - self.active >= t) && self.start()
+    }
+
+    /// Sleeps now, whatever the timeout; returns whether the cells were still awake.
+    pub fn start(&mut self) -> bool {
+        !std::mem::replace(&mut self.asleep, true)
     }
 }
 
@@ -69,7 +72,10 @@ mod tests {
         assert!(!s.due(700.0)); // already asleep
         assert!(s.activity(800.0) && !s.asleep());
         assert!(!s.due(1099.0) && s.due(1100.0));
-        assert!(!Sleep::new(None, 0.0).due(1e9));
+        let mut never = Sleep::new(None, 0.0);
+        assert!(!never.due(1e9) && !never.asleep());
+        assert!(never.start() && !never.start() && never.asleep());
+        assert!(never.activity(1e9));
     }
 
     #[test]

@@ -273,7 +273,9 @@ static void sleep_test(int buttons, const char *line1)
         {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
     if (write(buttons, power, sizeof power) != sizeof power)
         perror("buttons write");
-    check_shows(line1, "wake: power button, no battery");
+    check_shows(line1, "wake: power button");
+    sleep_ms(500);
+    check(!cells_off(), "wake: power doesn't sleep again", NULL);
     tap(123, 100);
     check(display_matches(dots, 3000), "home after waking: newest braille", NULL);
 }
@@ -440,9 +442,18 @@ reader_keys:;
         {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
     if (write(buttons, power, sizeof power) != sizeof power)
         perror("buttons write");
-    check_shows("⠃⠁⠞⠞⠑⠗⠽ ⠥⠝⠅⠝⠕⠺⠝", "power: battery over the braille");
     check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
-    check(display_matches(dots, 5000), "the braille returns", NULL);
+    check(cells_off(), "power: cells sleep at once", NULL);
+    tap(51, 50);
+    check(display_matches(dots, 3000), "a key: the braille returns", NULL);
+    check(!next_key(&g1, &n1, &p1), "that key is not sent", NULL);
+    if (write(buttons, power, 2 * sizeof power[0]) != 2 * sizeof power[0])
+        perror("buttons write");
+    sleep_ms(1500);
+    if (write(buttons, power + 2, 2 * sizeof power[0]) != 2 * sizeof power[0])
+        perror("buttons write");
+    sleep_ms(500);
+    check(!cells_off(), "power for 1.5 s does nothing", NULL);
     int sleep_on = has_arg(argc, argv, "--sleep-test");
     if (sleep_on)
         sleep_test(buttons, line1);
