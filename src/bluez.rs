@@ -318,7 +318,8 @@ impl AsRawFd for Listener {
 impl Listener {
     /// `secure`: only for devices we have a key of.
     pub fn with(psm: u16, secure: bool) -> io::Result<Listener> {
-        let s = socket(libc::SOCK_SEQPACKET, BTPROTO_L2CAP)?;
+        // Non-blocking: a channel can go between poll and accept, and accept must not wait then.
+        let s = socket(libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK, BTPROTO_L2CAP)?;
         if secure {
             require_key(&s)?;
         }
@@ -334,7 +335,10 @@ impl Listener {
             return Ok(None);
         }
         let (mut a, mut len) = (L2capAddress::new([0; 6], 0), size_of::<L2capAddress>() as u32);
-        let fd = check(unsafe { libc::accept4(self.0.as_raw_fd(), (&raw mut a).cast(), &mut len, libc::SOCK_CLOEXEC) })?;
+        let fd = match check(unsafe { libc::accept4(self.0.as_raw_fd(), (&raw mut a).cast(), &mut len, libc::SOCK_CLOEXEC) }) {
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ECONNABORTED)) => return Ok(None),
+            fd => fd?,
+        };
         Ok(Some((unsafe { File::from_raw_fd(fd) }, address_text(&a.address))))
     }
 }

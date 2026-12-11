@@ -404,14 +404,16 @@ impl Tester {
     }
 
     /// Everything there is to know before dumbfw can use this firmware over SDIO.
-    fn test_more(&mut self, fw: &Firmware) -> String {
+    /// Also whether every restart worked.
+    fn test_more(&mut self, fw: &Firmware) -> (String, bool) {
         self.status(60, "data test");
         let data = loopback_test(&mut Hci::new(&mut self.uart)).unwrap_or_else(|e| format!("failed: {e}"));
         log!("loopback: {data}");
         self.status(60, "without sdio");
         let detached = self.without_sdio();
         log!("without sdio: {detached}");
-        format!("loopback {data}; without sdio {detached}; {}", self.restarts(fw))
+        let (restarts, all) = self.restarts(fw);
+        (format!("loopback {data}; without sdio {detached}; {restarts}"), all)
     }
 
     /// Whether Bluetooth goes on when the SDIO side, only needed for loading, is let go.
@@ -451,7 +453,7 @@ impl Tester {
         Ok([found, runs, answers])
     }
 
-    fn restarts(&mut self, fw: &Firmware) -> String {
+    fn restarts(&mut self, fw: &Firmware) -> (String, bool) {
         let mut times = Vec::new();
         for (i, off_ms) in RESTARTS.into_iter().enumerate() {
             self.status(60, &format!("restart {} of {}", i + 1, RESTARTS.len()));
@@ -464,12 +466,12 @@ impl Tester {
         let at = |i: usize| times.get(i).copied().unwrap_or(0);
         let text = format!("{} of {} restarts ok, {} to {} ms, median {}", times.len(), RESTARTS.len(), at(0), at(times.len().saturating_sub(1)), at(times.len() / 2));
         log(&text);
-        text
+        (text, times.len() == RESTARTS.len())
     }
 
     /// Hands the running chip to the kernel's Bluetooth stack, as stock does, and lets
     /// devices pair with it.
-    fn kernel_stack(&mut self) -> String {
+    fn kernel_stack(&mut self) -> Result<String, String> {
         self.status(60, "kernel");
         let reset = Hci::new(&mut self.uart).command(op::RESET, &[]);
         log!("reset before the kernel takes over: {reset:x?}");
@@ -479,12 +481,11 @@ impl Tester {
         let result = sys::bluetooth_attach(self.uart.file())
             .map_err(|e| format!("attach: {e}"))
             .and_then(|device| set_up_kernel(device as u16))
-            .and_then(|mut mgmt| let_pair(&mut mgmt, services))
-            .unwrap_or_else(|e| format!("FAILED: {e}"));
+            .and_then(|mut mgmt| let_pair(&mut mgmt, services));
         if let Err(e) = sys::bluetooth_detach(self.uart.file()) {
             log!("detach: {e}");
         }
-        log!("kernel: {result}");
+        log!("kernel: {}", result.as_ref().map_or_else(|e| format!("FAILED: {e}"), String::clone));
         result
     }
 }
@@ -924,18 +925,28 @@ fn run(uart: Tty) {
         let result = started.and_then(|(baud, flow)| t.explore(baud, flow));
         let works = result.is_ok();
         let mut text = result.unwrap_or_else(|e| format!("FAILED: {e}"));
+        // On the cells: whether all of it worked, not only the start.
+        let mut verdict = if works { "works" } else { "failed" };
         if works && !over_serial {
-            let _ = write!(text, "; {}", t.test_more(fw));
+            let (more, restarts_ok) = t.test_more(fw);
+            let _ = write!(text, "; {more}");
+            if !restarts_ok {
+                verdict = "works, restarts failed";
+            }
         }
         if works && !paired {
-            paired = true;
             // The tests above may have left the chip in any state.
             let again = if over_serial { Ok((FAST, true)) } else { t.start_sdio(fw) };
-            let kernel = again.map_or_else(|e| format!("FAILED: {e}"), |_| t.kernel_stack());
-            let _ = write!(text, "; kernel: {kernel}");
+            let kernel = again.and_then(|_| t.kernel_stack());
+            // Tried again with the next firmware if this one failed.
+            paired = kernel.is_ok();
+            let _ = write!(text, "; kernel: {}", kernel.as_ref().map_or_else(|e| format!("FAILED: {e}"), String::clone));
+            if kernel.is_err() {
+                verdict = "works, kernel failed";
+            }
         }
-        t.status(20, if works { "works" } else { "failed" });
-        results.push((works, format!("{} over {}: {text}", fw.name, if over_serial { "serial" } else { "sdio" })));
+        t.status(20, verdict);
+        results.push((verdict == "works", format!("{} over {}: {text}", fw.name, if over_serial { "serial" } else { "sdio" })));
         log_kernel();
         flush();
         msleep(2000);

@@ -168,9 +168,13 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    - **Hold Home with command 1 to 5 for 3 s** to pair: the slot's old device is removed,
      `pairing` shows for 3 s, and then the status line with, say, `bt4 ⣉`. Any key or button stops it and does nothing
      else, and so do 3 minutes without a device: `pairing stopped`. Once a device has paired, `paired: ` and its name show for 3 s. Add a Bluetooth
-     device on the PC and choose `Brailliant BI 40X` with the serial number; there is no code to compare. If the
-     PC already knows the reader from stock, remove it there first: both firmwares probably
-     have the same address, but not the same link key. Stock then has to pair again too.
+     device on the PC and choose `Brailliant BI 40X` with the serial number; there is no code to compare.
+   - **Devices paired in stock** work here too: the first time, without a slots file yet,
+     the firmware takes over stock's pairings, the five most recently connected, the last
+     one in `bt1`. Stock's own files are only read. Both firmwares have the chip's own
+     address, so the PC sees one reader. A device paired here, though, has to pair in
+     stock again, and the other way round once the slots file exists: each firmware keeps
+     its own keys.
    - The reader looks for the slot's device for 2 minutes after you choose the slot or
      Bluetooth goes on. When a device has disconnected, any key on the reader looks for it
      again: doing that at once could wake a PC that just went to sleep.
@@ -292,7 +296,10 @@ resets the reader to stock.
   after a change or before a restart. Stock's own list of devices
   (`wirelessprofile/known_hid_devices.json`) has no slots, and stock drops fields it
   doesn't know. Names and addresses of devices never go to the log, and neither do link
-  keys, which are in the same file.
+  keys, which are in the same file. A slots file that is there but can't be read is never
+  saved over until the next restart, as that would lose every pairing; a failed save is
+  tried again 30 s later and before a reboot. A device's name is only taken once it has
+  connected with its key: anyone can send a name with a paired device's address.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
   on the cells. The battery and charger are read at each new second, plus once when Home,
   a thumb key or the connection changes the view; the USB-C controller at least four times
@@ -311,7 +318,9 @@ resets the reader to stock.
   keeps UTC: stock's `userTime.xml`
   has the offset to local time, and whether the user switched summer time on, which adds
   an hour. The offset is the time the user once chose minus the clock's, with the seconds
-  taken as 00, so it differs per reader (3574 s instead of an hour, say).
+  taken as 00, so it differs per reader (3574 s instead of an hour, say). Stock only writes
+  that file once the user sets the time; without it the clock's own time is shown. A file
+  that is there but can't be used gives dashes.
 - **Stock's settings:** `src/settings.rs` reads `globalConfig.xml` and `userTime.xml` from
   `userprofile` on stock's profile partition (`mmcblk0p6`) at boot. It follows "disable
   perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both space bars
@@ -337,7 +346,9 @@ resets the reader to stock.
   its power and firmware. If it stops answering, its power goes off and the firmware is
   loaded again. `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that made that
   happen now and then. A setting is saved only after the radio has really gone on or off. The
-  chip is powered off before a reboot, so stock finds it as after a cold start.
+  chip is powered off before a reboot, so stock finds it as after a cold start: by the
+  firmware, for good so that nothing switches it on again, and by `device/radio/radio.c`
+  at every restart, a kernel panic's or the watchdog's included.
 - **HID over Bluetooth:** classic Bluetooth only, as stock.
   - `src/sdp.rs` answers service discovery with what stock's record has. The report
     descriptor is the USB one. Stock adds a keyboard and a standard braille display

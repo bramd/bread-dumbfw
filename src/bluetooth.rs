@@ -10,6 +10,7 @@ use crate::bluez::{op, Mgmt};
 use crate::hci::{self, Hci};
 use crate::radio::{self, Image, Radio, Tty, Uart};
 use crate::{msleep, say, sys};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,13 @@ const OFF_MS: u64 = 100;
 /// High: the chip is on. Apart from `Chip`, so that it can be cut at any moment.
 static POWER: OnceLock<sys::GpioOut> = OnceLock::new();
 
-/// Before a reset, which would leave the chip on: stock expects one without firmware.
+/// Set by `cut_power`: from then on nothing switches the chip on again.
+static CUT: AtomicBool = AtomicBool::new(false);
+
+/// Before a reset, which would leave the chip on: stock expects one without firmware. For
+/// good, so that a start running meanwhile can't power it again.
 pub fn cut_power() {
+    CUT.store(true, Ordering::SeqCst);
     if let Some(p) = POWER.get() {
         p.set(false);
     }
@@ -62,6 +68,9 @@ impl Chip {
     }
 
     fn set_power(&self, on: bool) -> Result<(), String> {
+        if on && CUT.load(Ordering::SeqCst) {
+            return Err("the power is cut for a reboot".into());
+        }
         if POWER.get().is_some_and(|p| p.set(on)) { Ok(()) } else { Err("cannot switch the power".into()) }
     }
 

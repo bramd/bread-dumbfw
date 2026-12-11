@@ -35,13 +35,15 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn from_xml(config: &str, user_time: &str) -> Settings {
+    /// `user_time` is None when stock has no such file: the user never set the time, and
+    /// stock shows the clock's time as it is.
+    pub fn from_xml(config: &str, user_time: Option<&str>) -> Settings {
         let default = Settings::default();
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
             bluetooth: bool_value(config, BLUETOOTH).unwrap_or(default.bluetooth),
             airplane: bool_value(config, AIRPLANE).unwrap_or(default.airplane),
-            utc_offset: utc_offset(user_time),
+            utc_offset: user_time.map_or(Some(0), utc_offset),
             sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
         }
     }
@@ -157,18 +159,25 @@ pub fn save(name: &str, on: impl FnOnce() -> bool) -> Result<(), String> {
 pub fn load() -> Settings {
     let files = partition::read(PART, |dir| {
         [CONFIG, USER_TIME].map(|name| {
-            partition::read_text(&format!("{dir}/{name}"), CONFIG_MAX).unwrap_or_else(|e| {
+            partition::read_text_if_there(&format!("{dir}/{name}"), CONFIG_MAX).unwrap_or_else(|e| {
                 say!("settings: {name}: {e}");
-                String::new()
+                Some(String::new())
             })
         })
     });
     let settings = match files {
         Ok([config, user_time]) => {
+            let config = config.unwrap_or_else(|| {
+                say!("settings: no {CONFIG}");
+                String::new()
+            });
             if bool_value(&config, DISABLE_PERKINS).is_none() {
                 say!("settings: no usable {DISABLE_PERKINS}, using the default");
             }
-            Settings::from_xml(&config, &user_time)
+            if user_time.is_none() {
+                say("settings: the time was never set in stock, so the clock's time is shown");
+            }
+            Settings::from_xml(&config, user_time.as_deref())
         }
         Err(e) => {
             say!("settings: {e}; using the defaults");
@@ -195,7 +204,7 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<BrailleReaderProfile version=\"0.4\">\n\
              \t<Setting name=\"Beep\">1</Setting>\n\t{setting}\n\t<Setting name=\"WordWrap\">true</Setting>\n</BrailleReaderProfile>\n"
         );
-        Settings::from_xml(&xml, "").disable_perkins
+        Settings::from_xml(&xml, Some("")).disable_perkins
     }
 
     #[test]
@@ -214,7 +223,7 @@ mod tests {
         assert!(!perkins_off("<Setting name=\"DisablePerkinsInTerminal\">yes</Setting>"));
         assert!(!perkins_off("<Setting name=\"DisablePerkinsInTerminalX\">1</Setting>"));
         for broken in ["", "<Setting ", "<Setting name=\"DisablePerkinsInTerminal\">", "<Setting name=\"DisablePerkinsInTerminal\">1", "\u{fffd}>"] {
-            assert_eq!(Settings::from_xml(broken, broken), Settings::default());
+            assert_eq!(Settings::from_xml(broken, Some(broken)), Settings::default());
         }
     }
 
@@ -223,7 +232,7 @@ mod tests {
         let on = |bluetooth: &str, airplane: &str| {
             let xml = format!("<Setting name=\"AirplaneMode\">{airplane}</Setting>
 <Setting name=\"BluetoothEnabled\">{bluetooth}</Setting>");
-            let s = Settings::from_xml(&xml, "");
+            let s = Settings::from_xml(&xml, Some(""));
             (s.bluetooth, s.airplane)
         };
         assert_eq!([on("true", "false"), on("1", "0"), on("true", "")], [(true, false); 3]);
@@ -268,10 +277,10 @@ mod tests {
 
     #[test]
     fn sleep_minutes() {
-        let minutes = |v: &str| Settings::from_xml(&format!("<Setting name=\"SleepTimeout\">{v}</Setting>"), "").sleep_minutes;
+        let minutes = |v: &str| Settings::from_xml(&format!("<Setting name=\"SleepTimeout\">{v}</Setting>"), Some("")).sleep_minutes;
         assert_eq!((minutes("30"), minutes("0")), (30, 0));
         assert_eq!((minutes(""), minutes("-1"), minutes("x")), (5, 5, 5));
-        assert_eq!(Settings::from_xml("", "").sleep_minutes, 5);
+        assert_eq!(Settings::from_xml("", Some("")).sleep_minutes, 5);
     }
 
     #[test]
@@ -284,6 +293,9 @@ mod tests {
         assert_eq!(offset("3574", ""), None);
         assert_eq!(offset("9223372036854775807", "on"), None);
         assert_eq!(utc_offset("<Offset>3574</Offset>"), None);
+        // Stock has no file until the user sets the time: the clock as it is.
+        assert_eq!(Settings::from_xml("", None).utc_offset, Some(0));
+        assert_eq!(Settings::from_xml("", Some("")).utc_offset, None);
     }
 
     #[test]

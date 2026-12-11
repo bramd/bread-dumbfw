@@ -78,11 +78,13 @@ struct Shared {
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
     hosts_unsaved: bool,    // until the file is being written
+    hosts_unreadable: bool, // the file was there at boot but couldn't be read: never saved over
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     message: Option<(String, f64)>, // over everything else, until then
     shown: Option<[u8; 40]>,        // on the cells now
     display_failed: bool,           // the last write
+    display_retry: (f64, f64),      // after a failed write: when to try again, and the wait after that
     host_alive: bool,               // on USB: took or sent a report since the last disconnect
     wrong_role: bool,               // of the USB-C port
     info: Info,
@@ -104,11 +106,13 @@ impl Shared {
             hosts: Hosts::default(),
             hosts_due: None,
             hosts_unsaved: false,
+            hosts_unreadable: false,
             on_status: false,
             line: 0,
             message: None,
             shown: None,
             display_failed: false,
+            display_retry: (0.0, 1.0),
             host_alive: false,
             wrong_role: false,
             info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
@@ -206,7 +210,7 @@ impl Shared {
 
     /// Soon, so that going past a few slots writes once. Without Bluetooth there is no choice.
     fn save_hosts(&mut self) {
-        if self.bluetooth.is_some() {
+        if self.bluetooth.is_some() && !self.hosts_unreadable {
             (self.hosts_due, self.hosts_unsaved) = (Some(now() + 2.0), true);
         }
     }
@@ -287,19 +291,23 @@ impl Shared {
             None if self.host_view() => self.hosts.cells(),
             None => dumbfw::text_cells(&self.info.line(self.line, cells())),
         };
-        if self.shown == Some(cells) {
+        if self.shown == Some(cells) || (self.display_failed && now() < self.display_retry.0) {
             return;
         }
         self.shown = Some(cells);
         if let Some(mut d) = fw().display.as_ref() {
             match d.write_all(&cells[..dumbfw::cells()]) {
-                Ok(()) => self.display_failed = false,
-                // Once more within a second; after that only when there is something else to show.
-                Err(e) if !std::mem::replace(&mut self.display_failed, true) => {
-                    say!("display write failed: {e}");
+                Ok(()) => (self.display_failed, self.display_retry.1) = (false, 1.0),
+                // The driver switches the cells off then. Logged once, and tried again after
+                // 1, 2, 4 s and so on up to 30: a driver that refuses all writes stays quiet.
+                Err(e) => {
+                    if !std::mem::replace(&mut self.display_failed, true) {
+                        say!("display write failed: {e}");
+                    }
                     self.shown = None;
+                    let wait = self.display_retry.1;
+                    self.display_retry = (now() + wait, (wait * 2.0).min(30.0));
                 }
-                Err(_) => {}
             }
         }
     }
@@ -503,7 +511,7 @@ impl bthid::Reader for Bluetooth {
         if st.holding.as_deref() == Some(address) {
             st.holding = None;
         }
-        let taken_over = st.hosts.taken_over_by(address).filter(|_| connected);
+        let taken_over = st.hosts.taken_over_by(address, now()).filter(|_| connected);
         if let Some(slot) = taken_over {
             st.hosts.select(slot);
             st.save_hosts();
@@ -611,16 +619,31 @@ fn pair(slot: usize) {
     if st.bluetooth == Some(true) {
         return start(&mut st);
     }
+    let before = st.hosts.active();
     with_chip(&mut st, STARTING_TEXT, move || {
         if turn_on_bluetooth() {
-            start(&mut fw().state.lock().unwrap());
+            let mut st = fw().state.lock().unwrap();
+            // The user may have gone elsewhere while the chip started.
+            if st.hosts.active() == before {
+                start(&mut st);
+            } else {
+                say!("pairing {} called off: {} chosen meanwhile", Target::Slot(slot).name(), st.hosts.active().name());
+                st.connection_notice();
+            }
+            drop(st);
             save_bluetooth_on();
         }
     });
 }
 
 fn save_hosts() {
-    let name = fw().state.lock().unwrap().hosts.active().name();
+    let name = {
+        let st = fw().state.lock().unwrap();
+        if st.hosts_unreadable {
+            return say("slots: not saved, the file couldn't be read at boot");
+        }
+        st.hosts.active().name()
+    };
     let saved = hosts::save(settings::PART, || {
         let mut st = fw().state.lock().unwrap();
         st.hosts_unsaved = false;
@@ -631,6 +654,10 @@ fn save_hosts() {
         Err(e) => {
             say!("slots: not saved: {e}");
             notice(&format!("{name} unsaved"));
+            // Again later, and at the latest before a reboot or power-off.
+            let mut st = fw().state.lock().unwrap();
+            st.hosts_unsaved = true;
+            st.hosts_due.get_or_insert(now() + 30.0);
         }
     }
 }
@@ -671,19 +698,33 @@ fn toggle_airplane() {
 }
 
 /// Before a reboot or power-off.
+/// The watchdog is fed between the steps: together they can take longer than its 15 s.
 fn finish_up() {
+    feed_watchdog();
     within(2, "disconnecting", || {
         stop_service();
         msleep(100);
     });
     bluetooth::cut_power();
+    feed_watchdog();
     if fw().state.lock().unwrap().hosts_unsaved {
         within(5, "saving the slots", save_hosts);
     }
+    feed_watchdog();
     if !partition::close(std::time::Duration::from_secs(5)) {
         say("a partition is still in use after 5 s");
     }
+    feed_watchdog();
     msleep(100); // for the chip to lose its power
+}
+
+/// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
+static WATCHDOG: Mutex<Option<File>> = Mutex::new(None);
+
+fn feed_watchdog() {
+    if let Some(w) = WATCHDOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        let _ = w.write_all(b"\0");
+    }
 }
 
 fn handle_output(from: Target, r: &[u8]) {
@@ -863,9 +904,16 @@ struct Keys {
 }
 
 impl Keys {
-    /// The main loop updates the cells, and no host knows of a key that is down.
+    /// The main loop updates the cells, and no host knows of a key that is down: also when the
+    /// view didn't change after all, as when a chord was refused.
     fn other_view(&mut self) {
         (self.sent, self.view_changed) = ([false; 128], true);
+        let mut st = fw().state.lock().unwrap();
+        if st.pressed != [0; 256] {
+            st.pressed = [0; 256];
+            st.send_usb_keys();
+            st.send_bluetooth_keys();
+        }
     }
 
     fn show(&mut self, on_status: bool) {
@@ -1119,6 +1167,7 @@ fn power_off(why: &str, route: Option<sound::Route>) {
     // Heard as soon as the hold counts, so the button can be let go.
     play_and_wait(route, sound::Cue::Disconnected);
     finish_up();
+    feed_watchdog();
     let e = sys::power_off();
     say!("power off failed ({e}), rebooting instead");
     sys::reboot();
@@ -1291,9 +1340,18 @@ fn main() {
     let ready = now();
     // Other models have another chip, or other pins.
     if is_reader && model.eeprom == "_HWBI40" {
-        let hosts = Hosts::load(settings::PART);
-        say!("slots: {} active", hosts.active().name());
-        fw().state.lock().unwrap().hosts = hosts;
+        let mut st = fw().state.lock().unwrap();
+        match Hosts::load(settings::PART) {
+            Ok(hosts) => {
+                say!("slots: {} active", hosts.active().name());
+                st.hosts = hosts;
+            }
+            Err(e) => {
+                say!("slots: not read: {e}; nothing is saved over them until a restart");
+                st.hosts_unreadable = true;
+            }
+        }
+        drop(st);
         set_up_bluetooth();
     }
     if have_stick {
@@ -1312,17 +1370,15 @@ fn main() {
     let mut boot_stats_due = true;
     let (mut power_down, mut power_since) = (false, 0.0);
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
-    // Fed every loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
-    let mut watchdog = sys::open_watchdog();
+    let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
+    *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     if from_emmc {
         std::thread::spawn(emmc::boot_succeeded);
     }
     loop {
-        if let Some(w) = watchdog.as_mut() {
-            let _ = w.write_all(b"\0");
-        }
+        feed_watchdog();
         if boot_stats_due && now() >= 20.0 {
             boot_stats_due = false;
             say!("boot: {}", dumbfw::boot_stats());

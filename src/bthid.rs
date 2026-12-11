@@ -24,6 +24,12 @@ const TRIES: u32 = 12;
 const AFTER_PAIRING: Duration = Duration::from_secs(15);
 /// For a device that opened one channel, or that we are connecting to.
 const SLOW: Duration = Duration::from_secs(20);
+/// Service searches at a time: anyone in range may ask, without pairing. The oldest goes
+/// when there are more, and one that asks nothing for a while.
+const ASKERS: usize = 4;
+const ASKER_IDLE: Duration = Duration::from_secs(5);
+/// After a failed accept, as when out of file descriptors, the listeners rest this long.
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 
 pub struct Wanted {
     pub pairing: bool,
@@ -129,9 +135,14 @@ struct Session {
     sdp: Listener,
     control: Listener,
     interrupt: Listener,
-    askers: Vec<File>,
+    /// SDP channels and when each last asked something.
+    askers: Vec<(File, Instant)>,
     clients: Vec<Client>,
+    /// From the link's remote name request, before any pairing: only applied to slots once
+    /// the device has shown it has the key.
     names: Vec<(String, String)>,
+    /// No accepts until then.
+    accept_pause: Instant,
     /// What the kernel has.
     keys: Vec<(String, LinkKey)>,
     pairing: bool,
@@ -219,6 +230,7 @@ impl Session {
             askers: Vec::new(),
             clients: Vec::new(),
             names: Vec::new(),
+            accept_pause: Instant::now(),
             keys: wanted.keys,
             pairing: false,
             target: None,
@@ -238,9 +250,10 @@ impl Session {
             }
             self.accept();
             let services = &self.services;
-            self.askers.retain(|a| match bluez::receive(a, Duration::ZERO) {
-                Ok(None) => true,
+            self.askers.retain_mut(|(a, last)| match bluez::receive(a, Duration::ZERO) {
+                Ok(None) => last.elapsed() < ASKER_IDLE,
                 Ok(Some(request)) if !request.is_empty() => {
+                    *last = Instant::now();
                     services.answer(&request, bluez::send_limit(a)).is_some_and(|answer| bluez::send(a, &answer).is_ok())
                 }
                 _ => false,
@@ -354,10 +367,13 @@ impl Session {
         if let Some((f, _)) = wake_pipe() {
             add(f.as_raw_fd(), libc::POLLIN);
         }
-        for fd in [self.mgmt.as_raw_fd(), self.sdp.as_raw_fd(), self.control.as_raw_fd(), self.interrupt.as_raw_fd()] {
-            add(fd, libc::POLLIN);
+        add(self.mgmt.as_raw_fd(), libc::POLLIN);
+        if Instant::now() >= self.accept_pause {
+            for fd in [self.sdp.as_raw_fd(), self.control.as_raw_fd(), self.interrupt.as_raw_fd()] {
+                add(fd, libc::POLLIN);
+            }
         }
-        self.askers.iter().for_each(|a| add(a.as_raw_fd(), libc::POLLIN));
+        self.askers.iter().for_each(|a| add(a.0.as_raw_fd(), libc::POLLIN));
         for c in &self.clients {
             add(c.control.as_raw_fd(), if let Stage::OpeningControl = c.stage { libc::POLLOUT } else { libc::POLLIN });
             match &c.stage {
@@ -401,7 +417,6 @@ impl Session {
             ev::CONNECTED => {
                 if let Some(name) = data.get(13..).and_then(bluez::name_in) {
                     self.names.retain(|n| n.0 != address);
-                    self.reader.named(&address, &name);
                     self.names.push((address, name));
                 }
             }
@@ -427,22 +442,39 @@ impl Session {
             ev::CONFIRM_REQUEST => self.command("confirm", if self.pairing { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer),
             ev::PIN_REQUEST => self.command("pin", op::PIN_REFUSE, peer),
             ev::PAIRING_FAILED => say!("bluetooth: pairing with {} failed, status {detail:02x}", self.reader.label(&address)),
-            ev::DISCONNECTED => say!("bluetooth: link to {} ended, reason {detail} (1 timeout, 2 us, 3 them, 4 pairing)", self.reader.label(&address)),
+            ev::DISCONNECTED => {
+                self.names.retain(|n| n.0 != address);
+                say!("bluetooth: link to {} ended, reason {detail} (1 timeout, 2 us, 3 them, 4 pairing)", self.reader.label(&address))
+            }
             _ => {}
         }
     }
 
     fn accept(&mut self) {
-        let next = |l: &Listener| {
+        if Instant::now() < self.accept_pause {
+            return;
+        }
+        let mut failed = false;
+        let mut next = |l: &Listener| {
             l.accept(Duration::ZERO).unwrap_or_else(|e| {
                 say!("bluetooth: accept: {e}");
+                failed = true;
                 None
             })
         };
-        if let Some((asker, _)) = next(&self.sdp) {
-            self.askers.push(asker);
+        let asker = next(&self.sdp);
+        let control = next(&self.control);
+        let interrupt = next(&self.interrupt);
+        if failed {
+            self.accept_pause = Instant::now() + ACCEPT_PAUSE;
         }
-        if let Some((control, address)) = next(&self.control) {
+        if let Some((asker, _)) = asker {
+            if self.askers.len() >= ASKERS {
+                self.askers.remove(0);
+            }
+            self.askers.push((asker, Instant::now()));
+        }
+        if let Some((control, address)) = control {
             // Asked again, as it may have paired just now.
             let known = self.reader.wanted().keys.iter().any(|k| k.0 == address);
             if known && self.reader.welcome(&address) {
@@ -455,8 +487,13 @@ impl Session {
                 say!("bluetooth: {} wants to connect: refused", self.reader.label(&address));
             }
         }
-        if let Some((interrupt, address)) = next(&self.interrupt) {
+        if let Some((interrupt, address)) = interrupt {
             match self.client(&address) {
+                // Asked again: the device in use may have connected since the first channel.
+                Some(i) if matches!(self.clients[i].stage, Stage::Waiting) && !self.reader.welcome(&address) => {
+                    say!("bluetooth: {} wants to connect: refused, another device is in use", self.reader.label(&address));
+                    self.remove(i);
+                }
                 Some(i) if matches!(self.clients[i].stage, Stage::Waiting) => self.up(i, interrupt),
                 _ => say("bluetooth: a second channel without the first: refused"),
             }
@@ -467,8 +504,12 @@ impl Session {
         let client = &mut self.clients[i];
         client.stage = Stage::Up(interrupt);
         say!("bluetooth: {} connected", self.reader.label(&client.address));
-        self.reader.connected(&client.address, true);
         let address = client.address.clone();
+        // It has the key now, so its name can be trusted.
+        if let Some((_, name)) = self.names.iter().find(|n| n.0 == address) {
+            self.reader.named(&address, name);
+        }
+        self.reader.connected(&address, true);
         // The oldest has to go, now that the new one is there.
         let is_up = |c: &Client| matches!(c.stage, Stage::Up(_));
         while self.clients.iter().filter(|c| is_up(c)).count() > CONNECTIONS {
@@ -495,6 +536,10 @@ impl Session {
             Some(Ok(false)) if matches!(client.stage, Stage::OpeningControl) => return Fate::Stays,
             Some(Ok(false)) => {}
             Some(Ok(true)) => match std::mem::replace(&mut self.clients[i].stage, Stage::Waiting) {
+                // The user may have chosen another slot since we started on this one.
+                Stage::OpeningInterrupt(_) if self.reader.wanted().connect.as_ref() != Some(&self.clients[i].address) => {
+                    return Fate::Leaves;
+                }
                 Stage::OpeningInterrupt(f) => {
                     self.up(i, f);
                     return Fate::Stays; // `i` may be another one now

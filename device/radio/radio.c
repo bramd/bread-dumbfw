@@ -2,7 +2,8 @@
 /* /dev/radio: raw access to the SDIO side of the BI 40X's WiFi/Bluetooth chip
  * (Marvell 88W8997), so firmware can be loaded without a WiFi stack.
  * The probe of the "dumbfw,radio" node also sets the pins and starts the chip's 32 kHz
- * clock; power itself is up to the programs.
+ * clock; power itself is up to the programs. Except at a restart, a panic's or the
+ * watchdog's included: stock expects the chip without firmware, so the power goes off first.
  *
  * The VM test builds this file with RADIO_FAKE, and a simulated chip behind it. */
 #include <linux/clk.h>
@@ -16,6 +17,9 @@
 #ifdef RADIO_FAKE
 #include "fake_sdio.h"
 #else
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/reboot.h>
 #include <linux/mmc/card.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
@@ -169,13 +173,34 @@ static struct sdio_driver radio_sdio_driver = {
 	.remove = radio_sdio_remove,
 };
 
+/* PB16, the chip's power, high = on: PIOB's clear output data register. Written directly,
+ * as the line belongs to a program; after the reset its pull-up powers the chip again. */
+#define PIOB_CODR	0xfffff434
+#define RADIO_POWER	BIT(16)
+
+static int radio_cut_power(struct sys_off_data *data)
+{
+	writel(RADIO_POWER, data->cb_data);
+	mdelay(100);	/* 10 ms was enough in 4 of 4 restarts */
+	return NOTIFY_DONE;
+}
+
 static int radio_probe(struct platform_device *pdev)
 {
 	struct clk *clk = devm_clk_get_enabled(&pdev->dev, NULL);
+	void __iomem *codr;
+	int ret;
 
 	if (IS_ERR(clk))
 		return dev_err_probe(&pdev->dev, PTR_ERR(clk), "no sleep clock\n");
 	dev_info(&pdev->dev, "sleep clock at %lu Hz\n", clk_get_rate(clk));
+	codr = devm_ioremap(&pdev->dev, PIOB_CODR, 4);
+	if (!codr)
+		return -ENOMEM;
+	/* Before the SoC's own reset handler, which has priority 192. */
+	ret = devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_RESTART, 200, radio_cut_power, codr);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "no restart handler\n");
 	return 0;
 }
 

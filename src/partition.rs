@@ -55,6 +55,15 @@ pub fn read_text(path: &str, max: u64) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "not UTF-8".into())
 }
 
+/// Like `read_text`, but None when the file isn't there at all.
+pub fn read_text_if_there(path: &str, max: u64) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+        Ok(_) => read_text(path, max).map(Some),
+    }
+}
+
 /// Whether ext4 noted damage in its superblock. Then we keep our hands off.
 fn has_errors(part: &str) -> io::Result<bool> {
     const STATE: u64 = 1024 + 0x3a;
@@ -76,7 +85,13 @@ pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) 
     sys::set_block_read_only(part, false).map_err(err("write access"))?;
     // Replays the journal if needed, as stock does.
     let replaced = sys::mount(part, MNT, "ext4", FLAGS, "errors=remount-ro").map_err(err("mount")).and_then(|_| {
-        let replaced = replace(&format!("{MNT}/{name}"), max, change);
+        // The mount itself can mark it: a journal error from stock's last session is only
+        // written to the superblock then.
+        let replaced = match has_errors(part) {
+            Ok(false) => replace(&format!("{MNT}/{name}"), max, change),
+            Ok(true) => Err("the file system was marked as damaged when mounted".into()),
+            Err(e) => Err(err("superblock")(e)),
+        };
         if let Err(e) = sys::unmount(MNT) {
             // Never seen: we are the only user. At least nothing is written any more.
             say!("partition: unmount: {e}");
