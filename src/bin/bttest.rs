@@ -22,7 +22,7 @@ const PAIR_SECONDS: u64 = 180;
 const RESTARTS: [u64; 20] = [300, 300, 300, 300, 300, 300, 300, 300, 100, 100, 100, 100, 30, 30, 30, 30, 10, 10, 10, 10];
 
 static LOG: Mutex<String> = Mutex::new(String::new());
-static KERNEL_LOG_DONE: Mutex<usize> = Mutex::new(0);
+static KERNEL_LOG_ANCHOR: Mutex<String> = Mutex::new(String::new());
 /// Up to when the watchdog is fed, in ms since boot.
 static FED_UNTIL: AtomicU64 = AtomicU64::new(0);
 
@@ -50,15 +50,31 @@ fn flush() {
 /// Adds the kernel messages since the last call, without the tester's own lines.
 fn log_kernel() {
     let Some(all) = sys::kernel_log() else { return };
-    let mut done = KERNEL_LOG_DONE.lock().unwrap_or_else(|e| e.into_inner());
-    let text = String::from_utf8_lossy(all.get(*done..).unwrap_or(&all)).into_owned();
-    *done = all.len();
+    let all = String::from_utf8_lossy(&all);
+    let mut anchor = KERNEL_LOG_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
+    let text = after(&all, &anchor);
+    *anchor = last_lines(&all, 3).to_string();
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     log.push_str("--- kernel\n");
     for line in text.lines().filter(|l| !l.contains("] bttest: ")) {
         let _ = writeln!(log, "{line}");
     }
     log.push_str("---\n");
+}
+
+/// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
+/// goes stale. The last lines saved find the place again; stamps alone don't, as the
+/// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
+fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
+    match all.rfind(anchor) {
+        Some(at) if !anchor.is_empty() => &all[at + anchor.len()..],
+        _ => all,
+    }
+}
+
+fn last_lines(text: &str, n: usize) -> &str {
+    let start = text.trim_end_matches('\n').rmatch_indices('\n').nth(n - 1).map_or(0, |(i, _)| i + 1);
+    &text[start..]
 }
 
 fn feed(seconds: u64) {
@@ -497,23 +513,14 @@ fn set_up_kernel(device: u16) -> Result<Mgmt, String> {
     let mut mgmt = Mgmt::open_ready(device, Duration::from_secs(20))?;
     let info = mgmt.command(op::READ_INFO, &[])?;
     log!("kernel: hci{device} known after {} ms, settings {}", begin.elapsed().as_millis(), hex(info.get(9..17).unwrap_or_default()));
-    // No keys on this side, so pairing needs no comparing of numbers. A peripheral,
-    // keyboard.
-    const NO_INPUT_OUTPUT: u8 = 3;
-    let name = bluez::name_params(NAME);
-    let commands: [(&str, u16, &[u8]); 9] = [
-        ("simple pairing", op::SET_SIMPLE_PAIRING, &[1]),
-        ("secure connections", op::SET_SECURE_CONNECTIONS, &[1]),
-        ("bondable", op::SET_BONDABLE, &[1]),
-        ("io capability", op::SET_IO_CAPABILITY, &[NO_INPUT_OUTPUT]),
-        ("name", op::SET_NAME, &name),
-        ("class keyboard", op::SET_CLASS, &[5, 0x40]),
-        ("power", op::SET_POWERED, &[1]),
-        ("connectable", op::SET_CONNECTABLE, &[1]),
-        ("visible", op::SET_DISCOVERABLE, &[1, 0, 0]),
+    let ours = [
+        ("class keyboard", op::SET_CLASS, bluez::CLASS_KEYBOARD.to_vec()),
+        ("power", op::SET_POWERED, vec![1]),
+        ("connectable", op::SET_CONNECTABLE, vec![1]),
+        ("visible", op::SET_DISCOVERABLE, vec![1, 0, 0]),
     ];
-    for (what, opcode, params) in commands {
-        let answer = mgmt.command(opcode, params);
+    for (what, opcode, params) in bluez::peripheral_setup(NAME, true).into_iter().chain(ours) {
+        let answer = mgmt.command(opcode, &params);
         log!("kernel: {what}: {:?}", answer.as_ref().map(|a| hex(&a[..a.len().min(4)])));
         // Without the others, something still works.
         if matches!(opcode, op::SET_POWERED | op::SET_CONNECTABLE | op::SET_DISCOVERABLE) {
@@ -1006,4 +1013,22 @@ fn main() {
     show("rebooting");
     sys::reboot();
     dumbfw::stop_here();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_log_resumes_after_the_last_saved_lines() {
+        let first = "[0.01] a\n[0.01] b\n[0.01] b\n[0.02] c\n";
+        let anchor = last_lines(first, 3);
+        assert_eq!(anchor, "[0.01] b\n[0.01] b\n[0.02] c\n");
+        // The ring dropped "a" and grew: the same stamps again, only new lines come out.
+        assert_eq!(after("[0.01] b\n[0.01] b\n[0.02] c\n[0.02] c\n[0.03] d\n", anchor), "[0.02] c\n[0.03] d\n");
+        // The saved lines fell off the front: everything.
+        assert_eq!(after("[9.00] x\n", anchor), "[9.00] x\n");
+        assert_eq!(after(first, ""), first);
+        assert_eq!(last_lines("[0.01] a\n", 3), "[0.01] a\n");
+    }
 }

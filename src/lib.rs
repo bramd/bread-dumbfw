@@ -9,6 +9,7 @@ pub mod emmc;
 pub mod hci;
 pub mod hid;
 pub mod hosts;
+pub mod keys;
 pub mod linklog;
 pub mod partition;
 pub mod radio;

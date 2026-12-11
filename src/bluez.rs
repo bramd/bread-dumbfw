@@ -237,6 +237,22 @@ pub fn serial_in(record: &[u8]) -> Option<&str> {
     record.windows(14).find(fits).and_then(|w| std::str::from_utf8(w).ok())
 }
 
+/// A keyboard's class of device, as stock.
+pub const CLASS_KEYBOARD: [u8; 2] = [5, 0x40];
+
+/// How the firmware and the tester both start: pairing without comparing numbers, as a
+/// peripheral with no way to show or enter them. Shared so the tester tests what ships.
+pub fn peripheral_setup(name: &str, bondable: bool) -> [(&'static str, u16, Vec<u8>); 5] {
+    const NO_INPUT_OUTPUT: u8 = 3;
+    [
+        ("simple pairing", op::SET_SIMPLE_PAIRING, vec![1]),
+        ("secure connections", op::SET_SECURE_CONNECTIONS, vec![1]),
+        (if bondable { "bondable" } else { "not pairing" }, op::SET_BONDABLE, vec![bondable as u8]),
+        ("io capability", op::SET_IO_CAPABILITY, vec![NO_INPUT_OUTPUT]),
+        ("name", op::SET_NAME, name_params(name)),
+    ]
+}
+
 /// SET_NAME's parameters: the name, and an empty short one.
 pub fn name_params(name: &str) -> Vec<u8> {
     let mut v = name.as_bytes().to_vec();
