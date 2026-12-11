@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the reader images into out/flash-dumbfw and out/flash-keytest. Runs in the
+# Builds the reader images into out/flash-dumbfw, -keytest and -bttest. Runs in the
 # dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
 set -eu
 # A fixed version banner, so anyone's build can be checked against SHA256SUMS.
@@ -14,7 +14,8 @@ CROSS=arm-linux-gnueabihf-
 DTBS="bread-sama5d3_br20 bread-sama5d3_qt40 bread-sama5d3_bi40"
 . "$TOP/scripts/fetch.sh"
 
-linux=$(fetch_source linux "$WORK/linux-dev")
+linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
+fix_hci_uart "$linux"
 drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"
 cp "$LEAVEN"/src/recovery/*.c "$LEAVEN"/src/recovery/*.h "$LEAVEN/src/recovery/Makefile" "$drivers/"
@@ -26,6 +27,8 @@ sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0
 sed -i 's|^\(\s*\)input_set_capability(k->input, EV_KEY, KEY_UNKNOWN);|&\n\1input_set_capability(k->input, EV_MSC, MSC_SCAN);|' \
     "$drivers/braille_keypad.c"
 [ "$(grep -c MSC_SCAN "$drivers/braille_keypad.c")" = 2 ] || { echo "keypad patch did not apply" >&2; exit 1; }
+# Display: cells_off, so the cells can sleep. leaven only turns them off at shutdown.
+patch -s "$drivers/braille_display.c" "$HERE/display-off.patch"
 for dts in "$LEAVEN"/src/boards/*.dts*; do
     cp "$dts" "$linux/arch/arm/boot/dts/microchip/"
 done
@@ -37,13 +40,30 @@ for d in $DTBS; do
     cp "$HERE/dts/buttons-$board.dtsi" "$linux/arch/arm/boot/dts/microchip/"
     printf '#include "buttons-%s.dtsi"\n' "$board" >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
+# The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
+printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# The BI 40X's WiFi/Bluetooth chip.
+cp "$HERE/radio/radio-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "radio-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+mkdir -p "$linux/drivers/misc/dumbfw-radio"
+cp "$HERE/radio/radio.c" "$linux/drivers/misc/dumbfw-radio/"
+echo 'obj-y += radio.o' >"$linux/drivers/misc/dumbfw-radio/Makefile"
+grep -q dumbfw-radio "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-radio/' >>"$linux/drivers/misc/Makefile"
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
-for option in KEYBOARD_GPIO SOFT_WATCHDOG RD_GZIP USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS; do
+for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
+    BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
-$kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+codecs="rl6231 rt5640"
+for codec in $codecs; do
+    grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
+done
+$kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+for codec in $codecs; do
+    ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
+done
 
 uboot=$(fetch_source uboot "$WORK/uboot")
 if [ ! -x "$WORK/fw_printenv" ]; then
@@ -55,7 +75,7 @@ fi
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
 ${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
 sh "$TOP/scripts/build-fw.sh"
-for program in bread-model fw_printenv dumbfw-arm keytest-arm; do
+for program in bread-model fw_printenv dumbfw-arm keytest-arm bttest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1
     fi
@@ -67,14 +87,38 @@ CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
     cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
 ramdisk=$WORK/leaven-tools/release/ramdisk
 
-for image in dumbfw keytest; do
+# Laird's firmware for the BI 40X's Bluetooth chip, from their own release; it is not in this
+# repository. Ezurio's licence allows distribution for use with their products. The release
+# also comes with NXP's, which doesn't unless a register says so that isn't in there.
+laird=summit-60-radio-firmware-sdio-uart-12.103.8.3
+archive=$WORK/downloads/$laird.tar.bz2
+[ -f "$archive" ] || curl -fsSL -o "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"
+echo "0770235c1e6b1cc2c9efab213d49f3aa0c6242536cfa1d4936c81df09f0c2cee  $archive" | sha256sum -c --quiet -
+rm -rf "$WORK/laird"
+mkdir "$WORK/laird"
+tar -xf "$archive" -C "$WORK/laird"
+
+for image in dumbfw keytest bttest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
     mkdir -p "$dir"
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
+    bluetooth=$WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin
+    case $image in
+    dumbfw)
+        echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec"
+        printf 'dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\n' >>"$WORK/$image.spec"
+        for codec in $codecs; do echo "file /lib/modules/snd-soc-$codec.ko $WORK/snd-soc-$codec.ko 0644 0 0" >>"$WORK/$image.spec"; done
+        ;;
+    bttest) mkdir "$dir/bttest" && cp "$bluetooth" "$dir/bttest/sdio-laird-5.5.59.5.bin" ;;
+    esac
+    if [ $image != keytest ]; then
+        for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
+    fi
     "$ramdisk" "$WORK/$image.spec" "$dir/rootfs.cpio.uboot"
+    python3 "$HERE/ramdisk-lzo.py" "$dir/rootfs.cpio.uboot"
     # leaven's activation marker: the stock firmware reboots into a stick that has it.
     : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
     (cd "$dir" && sha256sum zImage rootfs.cpio.uboot ./*.dtb >SHA256SUMS)

@@ -9,10 +9,9 @@ all: test device
 vm:
 	sh vm/build.sh
 
+# All VM tests side by side; TESTS picks some, e.g. make test TESTS="pid1-slots dumbfw".
 test: vm
-	sh vm/run.sh $(WORK)
-	sh vm/run-keytest.sh $(WORK)
-	sh vm/run-pid1.sh $(WORK)
+	sh vm/run-all.sh $(WORK) $(TESTS)
 
 device:
 	sh device/build.sh

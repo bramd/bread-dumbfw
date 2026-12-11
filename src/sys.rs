@@ -18,9 +18,13 @@ pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: 
     if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-pub fn umount(target: &str) {
+pub fn unmount(target: &str) -> io::Result<()> {
     let target = CString::new(target).unwrap();
-    unsafe { libc::umount(target.as_ptr()) };
+    if unsafe { libc::umount(target.as_ptr()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+pub fn umount(target: &str) {
+    let _ = unmount(target);
 }
 
 pub fn sync() {
@@ -58,7 +62,18 @@ pub fn raw_write(f: &File, buf: &[u8]) -> io::Result<usize> {
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
-fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
+/// To wake a thread that polls: its end to read, and the end to write to. Neither ever blocks.
+/// Not an eventfd: the reader's kernel is built without.
+pub fn wake_pipe() -> io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [read, write] = fds.map(|fd| unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+    Ok((read, write))
+}
+
+pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
     if unsafe { libc::ioctl(f.as_raw_fd(), request as _, arg) } < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -67,11 +82,19 @@ fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
 }
 
 /// _IOC from the kernel's asm-generic/ioctl.h.
-const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
+pub(crate) const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
     dir << 30 | (size as u32) << 16 | kind << 8 | nr
 }
 
 const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
+
+const BLKROSET: u32 = ioc(0, 0x12, 93, 0);
+
+/// Makes the kernel refuse writes to a block device, or allow them again.
+pub fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
+    let mut on = on as libc::c_int;
+    ioctl(&File::open(dev)?, BLKROSET, &mut on)
+}
 
 /// Opens /dev/watchdog with a 15 s timeout where the driver allows it (softdog's
 /// default is 60 s). Every write then restarts the countdown.
@@ -104,13 +127,24 @@ pub fn power_off() -> io::Error {
 /// given offsets. Only pass status registers without read side effects: reading
 /// ISR (0x4c) would clear pending GPIO interrupts.
 pub fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
+    let base = 0x200 + bank * 0x200;
+    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
+}
+
+/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
+pub fn read_soc_id() -> io::Result<(u32, u32)> {
+    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
+    Ok((ids[0], ids[1]))
+}
+
+/// Reads 32-bit registers at the given offsets in one page of physical memory.
+fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
     let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), 0xfffff000u32 as libc::off_t) };
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
     if p == libc::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
-    let base = 0x200 + bank * 0x200;
-    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add((base + off) / 4).read_volatile() }).collect();
+    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add(off / 4).read_volatile() }).collect();
     unsafe { libc::munmap(p, 4096) };
     Ok(values)
 }
@@ -132,6 +166,8 @@ pub const INPUT_EVENT_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 pub struct InputEvent {
+    /// When it happened, on the clock of `now()`.
+    pub time: f64,
     pub kind: u16,
     pub code: u16,
     pub value: i32,
@@ -139,12 +175,21 @@ pub struct InputEvent {
 
 impl InputEvent {
     pub fn from_bytes(b: &[u8]) -> Self {
+        let word = |i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f64;
         InputEvent {
+            time: word(0) + word(4) / 1e6,
             kind: u16::from_ne_bytes([b[8], b[9]]),
             code: u16::from_ne_bytes([b[10], b[11]]),
             value: i32::from_ne_bytes([b[12], b[13], b[14], b[15]]),
         }
     }
+}
+
+/// Event times on the clock of `now()`, instead of the wall clock.
+pub fn use_boot_time(input: &File) -> io::Result<()> {
+    const EVIOCSCLOCKID: u32 = 0x4004_45a0;
+    let mut clock: libc::c_int = libc::CLOCK_BOOTTIME;
+    ioctl(input, EVIOCSCLOCKID, &mut clock).map(|_| ())
 }
 
 pub fn key_name(code: u16) -> String {
@@ -159,6 +204,7 @@ pub fn key_name(code: u16) -> String {
 
 // I2C (linux/i2c-dev.h, linux/i2c.h).
 const I2C_SLAVE: u32 = 0x0703;
+const I2C_SLAVE_FORCE: u32 = 0x0706;
 const I2C_SMBUS: u32 = 0x0720;
 
 #[repr(C)]
@@ -171,6 +217,16 @@ struct I2cSmbusIoctlData {
 
 /// Opens the I2C bus whose device-tree node path contains `node` and selects `addr`.
 pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
+    i2c_open_with(I2C_SLAVE, node, addr)
+}
+
+/// Like `i2c_open`, also for a chip a kernel driver is using. Only for reading
+/// registers without side effects.
+pub fn i2c_open_shared(node: &str, addr: u32) -> Option<File> {
+    i2c_open_with(I2C_SLAVE_FORCE, node, addr)
+}
+
+fn i2c_open_with(select: u32, node: &str, addr: u32) -> Option<File> {
     for bus in 0..8 {
         let link = format!("/sys/class/i2c-dev/i2c-{bus}/device/of_node");
         let Ok(target) = std::fs::read_link(&link) else { continue };
@@ -178,19 +234,61 @@ pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
             continue;
         }
         let f = std::fs::OpenOptions::new().read(true).write(true).open(format!("/dev/i2c-{bus}")).ok()?;
-        ioctl(&f, I2C_SLAVE, addr as usize as *mut u8).ok()?;
+        ioctl(&f, select, addr as usize as *mut u8).ok()?;
         return Some(f);
     }
     None
 }
 
-pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
+fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
     const I2C_SMBUS_READ: u8 = 1;
+    let mut data = [0u8; 34];
+    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size, data: &mut data };
+    ioctl(f, I2C_SMBUS, &mut args).ok()?;
+    Some(data)
+}
+
+pub fn i2c_write_byte(f: &File, reg: u8, value: u8) -> io::Result<()> {
+    const I2C_SMBUS_WRITE: u8 = 0;
     const I2C_SMBUS_BYTE_DATA: u32 = 2;
     let mut data = [0u8; 34];
-    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_READ, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
-    ioctl(f, I2C_SMBUS, &mut args).ok()?;
-    Some(data[0])
+    data[0] = value;
+    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_WRITE, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
+    ioctl(f, I2C_SMBUS, &mut args)
+}
+
+pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
+    const I2C_SMBUS_BYTE_DATA: u32 = 2;
+    i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])
+}
+
+/// A 16-bit register of a chip that sends the high byte first.
+pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
+    const I2C_SMBUS_WORD_DATA: u32 = 3;
+    i2c_read(f, reg, I2C_SMBUS_WORD_DATA).map(|d| u16::from_be_bytes([d[0], d[1]]))
+}
+
+// The kernel's Bluetooth stack on a serial port (drivers/bluetooth/hci_uart.h).
+const HCIUARTSETPROTO: u32 = ioc(1, b'U' as u32, 200, 4);
+const HCIUARTGETDEVICE: u32 = ioc(2, b'U' as u32, 202, 4);
+
+fn set_line_discipline(tty: &File, mut number: libc::c_int) -> io::Result<()> {
+    ioctl(tty, libc::TIOCSETD as u32, &mut number)
+}
+
+/// Gives the port to the Bluetooth stack and returns the number of the new hci device.
+/// Undo with `bluetooth_detach`, also after an error.
+pub fn bluetooth_attach(tty: &File) -> io::Result<i32> {
+    const N_HCI: libc::c_int = 15;
+    const H4: usize = 0;
+    set_line_discipline(tty, N_HCI)?;
+    ioctl(tty, HCIUARTSETPROTO, H4 as *mut u8)?;
+    let device = unsafe { libc::ioctl(tty.as_raw_fd(), HCIUARTGETDEVICE as _, 0) };
+    if device < 0 { Err(io::Error::last_os_error()) } else { Ok(device) }
+}
+
+pub fn bluetooth_detach(tty: &File) -> io::Result<()> {
+    set_line_discipline(tty, 0)
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).
@@ -293,5 +391,7 @@ mod tests {
         assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
+        assert_eq!(super::BLKROSET, 0x125d);
+        assert_eq!([super::HCIUARTSETPROTO, super::HCIUARTGETDEVICE], [0x4004_55c8, 0x8004_55ca]);
     }
 }

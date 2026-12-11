@@ -8,8 +8,8 @@ stick=$WORK/keytest-stick.img
 log=$WORK/keytest-vm.log
 rm -f "$stick"
 mkfs.vfat -C "$stick" 32768 >/dev/null
-: >"$WORK/marker"
-mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
+: >"$WORK/keytest-marker"
+mcopy -i "$stick" "$WORK/keytest-marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
 timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
     -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-keytest.cpio" \
     -append "console=ttyAMA0 rdinit=/init" \
@@ -18,6 +18,7 @@ timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographi
 grep -q 'KEYTEST-VM: done' "$log" || { echo "KEYTEST RESULT: FAIL (tester did not finish)"; exit 1; }
 mcopy -o -i "$stick" ::dumbfw-keymap.txt "$WORK/keytest-keymap.txt"
 mcopy -o -i "$stick" ::keytest-log.txt "$WORK/keytest-log.txt"
+grep -q '^--- chip ids' "$WORK/keytest-log.txt" || { echo "KEYTEST RESULT: FAIL (no chip ids in the log)"; exit 1; }
 echo "== key map written by the tester"
 cat "$WORK/keytest-keymap.txt"
 pairs() { grep -v '^#' "$1" | awk 'NF >= 2 { print $1, $2 }' | sort; }

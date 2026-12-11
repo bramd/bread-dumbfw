@@ -1,6 +1,6 @@
 #!/bin/sh
-# Runs the host-side tests, then builds the firmware and the key tester as static
-# armhf binaries: $WORK/dumbfw-arm and $WORK/keytest-arm. Runs in the dumbfw-build container.
+# Runs the host-side tests, then builds the firmware and the testers as static armhf
+# binaries: $WORK/dumbfw-arm, $WORK/keytest-arm and $WORK/bttest-arm. Runs in the dumbfw-build container.
 set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-/work}
@@ -11,7 +11,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-feature=+
 cd "$TOP"
 cargo test --locked --quiet
 cargo build --locked --release --quiet --target $TARGET
-for program in dumbfw keytest; do
+for program in dumbfw keytest bttest; do
     bin=$CARGO_TARGET_DIR/$TARGET/release/$program
     if arm-linux-gnueabihf-readelf -l "$bin" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1

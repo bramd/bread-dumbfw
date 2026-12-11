@@ -14,18 +14,16 @@ use std::sync::mpsc::{channel, Sender};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Cue {
-    Ready,
     Connected,
     Disconnected,
 }
 
 impl Cue {
-    /// (Hz, ms) pairs: one short tone when ready, rising for connect, falling for disconnect.
+    /// (Hz, ms) pairs: two rising for connect, falling for disconnect.
     fn tones(self) -> &'static [(u32, u32)] {
         match self {
             Cue::Connected => &[(1568, 90), (2349, 120)],
             Cue::Disconnected => &[(2349, 90), (1568, 120)],
-            Cue::Ready => &[(2093, 80)],
         }
     }
 }
@@ -63,6 +61,36 @@ pub fn play_now(route: Route, cue: Cue) {
     match result {
         Ok(()) => crate::say!("sound: {cue:?} played"),
         Err(e) => crate::say!("sound: {cue:?} failed: {e}"),
+    }
+}
+
+/// Kernel modules in the RAM disk, in load order: the RT5640 codec and the helper it uses.
+const MODULES: [&str; 2] = ["/lib/modules/snd-soc-rl6231.ko", "/lib/modules/snd-soc-rt5640.ko"];
+/// The control device of the first sound card, there once the codec has started.
+const CONTROL: &str = "/dev/snd/controlC0";
+
+/// Loads the sound modules that are in the RAM disk. A model without that codec only gets
+/// an unused driver.
+pub fn load_drivers() {
+    let begin = std::time::Instant::now();
+    for path in MODULES {
+        let Ok(file) = File::open(path) else { continue };
+        // SAFETY: finit_module with an open file, empty options and no flags.
+        let r = unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) };
+        if r != 0 {
+            crate::say!("sound: loading {path}: {}", io::Error::last_os_error());
+        }
+    }
+    crate::say!("sound: drivers loaded in {} ms", begin.elapsed().as_millis());
+}
+
+/// Up to 3 s for the card, as its driver may still be starting.
+fn wait_for_card() {
+    for _ in 0..60 {
+        if std::path::Path::new(CONTROL).exists() {
+            return;
+        }
+        crate::msleep(50);
     }
 }
 
@@ -138,7 +166,8 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
     // lost beeps on a BI 40X, and the kernel powers the amp down between streams anyway.
     static MIXER_SET: AtomicBool = AtomicBool::new(false);
     if !MIXER_SET.load(Ordering::Relaxed) {
-        let ctl = OpenOptions::new().read(true).write(true).open("/dev/snd/controlC0")?;
+        wait_for_card();
+        let ctl = OpenOptions::new().read(true).write(true).open(CONTROL)?;
         let controls = speaker_on(route);
         let failed: Vec<String> = controls
             .iter()
@@ -150,9 +179,10 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
         }
     }
     // Lead silence covers the amp powering up (BI 40X): without it the tone starts
-    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer.
+    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer:
+    // after 200 ms a first beep wasn't heard on a BI 40X.
     static PLAYED: AtomicBool = AtomicBool::new(false);
-    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 200 };
+    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 500 };
     play(&tone_pcm(cue, lead_ms))
 }
 

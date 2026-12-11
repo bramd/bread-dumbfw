@@ -1,25 +1,207 @@
 #!/bin/sh
-# Runs the firmware as PID 1 with a virtual stick holding the key map, then checks
-# the BRLTTY test, the stick key map override, the stick log and the exit hold.
-# Usage: run-pid1.sh WORK_DIR
+# Runs the firmware as PID 1 with a virtual stick and a simulated Bluetooth chip:
+# 1. Without stock's profile partition: default settings, the BRLTTY test.
+# 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
+#    so it must come out byte for byte the same.
+# 3. Switching the keyboard, Bluetooth and airplane mode, saved in stock's file.
+# 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
+# 5. A dead chip and a damaged profile partition: nothing is written.
+# 6. The power failing while settings are saved.
+# Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures
+# or powercuts; without one, all in turn. Each case has a folder of its own, so they can run
+# side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK=$1
+case ${2:-} in
+'') for c in plain dirty switches slots failures powercuts; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+esac
+CASE=$2
+WORK=$1/pid1-$CASE
+rm -rf "$WORK"
+mkdir -p "$WORK"
+IMAGES=$1
 stick=$WORK/pid1-stick.img
+profile=$WORK/pid1-profile.img
+tree=$WORK/pid1-profile
+config=$tree/userprofile/globalConfig.xml
 log=$WORK/pid1-vm.log
-rm -f "$stick"
-mkfs.vfat -C "$stick" 32768 >/dev/null
-: >"$WORK/marker"
-mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
-mcopy -i "$stick" "$HERE/keymap.txt" ::dumbfw-keymap.txt
-timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
-    -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-rootfs.cpio" \
-    -append "console=ttyAMA0 rdinit=/pid1-init" \
-    -drive if=none,id=stick,format=raw,file="$stick" \
-    -device qemu-xhci -device usb-storage,drive=stick </dev/null | tee "$log" || true
-mcopy -o -i "$stick" ::dumbfw-log.txt "$WORK/pid1-dumbfw-log.txt" || : >"$WORK/pid1-dumbfw-log.txt"
+saved=$WORK/pid1-dumbfw-log.txt
 fail=0
-grep -q 'DUMBFW-TEST RESULT: PASS' "$log" || { echo "FAIL: BRLTTY test"; fail=1; }
-grep -q 'keymap /mnt/dumbfw-keymap.txt: 61 keys' "$WORK/pid1-dumbfw-log.txt" || { echo "FAIL: stick key map not used"; fail=1; }
-grep -q 'dumbfw: status: rebooting' "$log" || { echo "FAIL: hold Home did not reboot"; fail=1; }
-if [ $fail = 0 ]; then echo "PID1 RESULT: PASS"; else echo "PID1 RESULT: FAIL"; exit 1; fi
+bad() { echo "FAIL: $1"; fail=1; }
+want() { grep -qE -- "$1" "$2" || bad "not in the log: $1"; }
+
+make_stick() {
+    rm -f "$stick"
+    mkfs.vfat -C "$stick" 32768 >/dev/null
+    : >"$WORK/marker"
+    mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
+    mcopy -i "$stick" "$HERE/keymap.txt" ::dumbfw-keymap.txt
+}
+vm() {
+    append=$1
+    shift
+    exec timeout 600 qemu-system-arm -pidfile "$WORK/pid1-qemu.pid" -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
+        -rtc base=2026-09-29T12:34:00 \
+        -kernel "$IMAGES/vm-kernel/arch/arm/boot/zImage" -initrd "$IMAGES/vm-rootfs.cpio" \
+        -append "console=ttyAMA0 rdinit=/pid1-init $append" \
+        -drive if=none,id=stick,format=raw,file="$stick" \
+        -device qemu-xhci -device usb-storage,drive=stick "$@" </dev/null
+}
+run() {
+    (vm "$@") | tee "$log" || true
+    mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
+    want 'DUMBFW-TEST RESULT: PASS' "$log"
+    want 'keymap /mnt/dumbfw-keymap.txt: 62 keys' "$saved"
+    want 'dumbfw: shown: rebooting' "$log"
+    if grep -E 'fakechip: BAD|EXIT-HOLD|still in use|Oops|BUG:' "$log"; then bad "see above"; fi
+}
+# ext3 like stock's mke2fs -j.
+make_profile() {
+    rm -f "$profile"
+    mke2fs -q -t ext3 -d "$tree" "$profile" 16M
+}
+with_profile="-drive if=none,id=profile,format=raw,file=$profile -device virtio-blk-pci,drive=profile"
+features() { dumpe2fs -h "$1" 2>/dev/null | grep -i '^filesystem features'; }
+# Compares the file on the partition with the original, changed by a sed script.
+compare() {
+    debugfs -R 'cat /userprofile/globalConfig.xml' "$2" 2>/dev/null >"$WORK/pid1-config.xml"
+    sed "$1" "$config" | cmp - "$WORK/pid1-config.xml"
+}
+
+# The braille keyboard off; Bluetooth on.
+make_tree() {
+rm -rf "$tree"
+mkdir -p "$tree/userprofile"
+cat >"$config" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<BrailleReaderProfile version="0.4">
+	<Setting name="AirplaneMode">false</Setting>
+	<Setting name="BluetoothEnabled">true</Setting>
+	<Setting name="CursorVisibility">true</Setting>
+	<Setting name="DisablePerkinsInTerminal">1</Setting>
+	<Setting name="SecondKeyboardLayout"/>
+	<Setting name="SleepTimeout">10</Setting>
+</BrailleReaderProfile>
+XML
+# Stock's own oddity kept: an offset that isn't a whole hour.
+cat >"$tree/userprofile/userTime.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<UserTime>
+    <GMTLastDate>1788102686</GMTLastDate>
+    <Offset>3574</Offset>
+    <DST>on</DST>
+    <Clock24Hour>true</Clock24Hour>
+</UserTime>
+XML
+}
+
+case $CASE in
+plain)
+echo "== no profile partition"
+make_stick
+run ''
+want 'settings: perkins on' "$saved"
+;;
+
+dirty)
+echo "== profile partition with the braille keyboard off"
+make_tree
+make_profile
+# Marked as after a power cut: an ordinary read-only mount would write to it.
+debugfs -w -R 'set_super_value last_orphan 12' "$profile" 2>/dev/null
+debugfs -w -R 'feature needs_recovery' "$profile" >/dev/null 2>&1
+features "$profile" | grep -q needs_recovery || bad "test partition is not dirty"
+before=$(sha256sum <"$profile")
+make_stick
+run '' $with_profile
+want 'settings: perkins off' "$saved"
+want 'settings: sleep after 10 min' "$saved"
+want 'dumbfw: bluetooth: on after' "$log"
+[ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
+;;
+
+switches)
+echo "== switching"
+make_tree
+make_profile
+debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml uid 1000' "$profile" 2>/dev/null
+debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$profile" 2>/dev/null
+was=$(features "$profile")
+make_stick
+run switches $with_profile
+[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 10 ] || bad "not 10 settings saved"
+# At boot, and after the crash.
+[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 2 ] || bad "the firmware was not loaded twice"
+[ "$(grep -c 'dumbfw: bluetooth: on again after' "$log")" = 2 ] || bad "bluetooth did not go on twice without loading"
+[ "$(grep 'fakechip: power' "$log" | tail -1 | tr -d '\r')" = 'fakechip: power off' ] || bad "the chip was left on"
+e2fsck -fn "$profile" || bad "the profile partition is damaged"
+[ "$(features "$profile")" = "$was" ] || bad "other file system features: $(features "$profile"), was $was"
+compare 's/\(Bluetooth.*\)true/\1false/; s/\(Perkins.*\)1/\10/' "$profile" || bad "not the right settings saved"
+debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'User: *1000 .*' || bad "another owner"
+debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'Mode: *0640' || bad "other permissions"
+debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep dumbfw && bad "a temporary file is left"
+;;
+
+slots)
+echo "== slots"
+make_tree
+slots=$tree/userprofile/dumbfw-slots.txt
+printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$slots"
+sed -i '/Bluetooth/s/true/false/' "$config"
+make_profile
+make_stick
+run slots $with_profile
+debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
+printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt3 06:05:04:03:02:02 secret two\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\nkey 06:05:04:03:02:02 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
+want 'dumbfw: bluetooth: bt1 wants to connect: refused' "$log"
+want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
+if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
+[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
+compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
+e2fsck -fn "$profile" || bad "the profile partition is damaged"
+;;
+
+failures)
+echo "== dead chip, damaged profile partition"
+make_tree
+make_profile
+debugfs -w -R 'set_super_value state 3' "$profile" 2>/dev/null
+before=$(sha256sum <"$profile")
+make_stick
+run 'failures dead radio.absent=1' $with_profile
+want 'marked as damaged' "$log"
+[ "$(sha256sum <"$profile")" = "$before" ] || bad "the damaged partition was written to"
+;;
+
+powercuts)
+
+# Rounds go on with the partition as the power cut left it. A killed QEMU keeps what it was
+# given to write, in order; a disk that loses its cache is not simulated.
+echo "== power cuts while saving"
+make_tree
+make_profile
+for round in 1 2 3 4 5; do
+    make_stick
+    : >"$log"
+    (vm "saving dead radio.absent=1" $with_profile) >"$log" 2>&1 &
+    pid=$!
+    for _ in $(seq 1200); do
+        [ "$(grep -c 'dumbfw: settings: saved' "$log")" -lt $((round * 2)) ] || break
+        sleep 0.1
+    done
+    sleep "0.$(od -An -N1 -tu1 /dev/urandom | tr -d ' ')"
+    kill -KILL "$(cat "$WORK/pid1-qemu.pid")"
+    wait $pid || true
+    [ "$(grep -c 'dumbfw: settings: saved' "$log")" -ge $((round * 2)) ] || { tail -20 "$log"; bad "round $round: nothing saved"; }
+    if grep -E 'not saved|EXT4-fs error' "$log"; then bad "round $round: see above"; fi
+    state=$(features "$profile" | grep -o needs_recovery || echo clean)
+    cp "$profile" "$WORK/pid1-cut.img"
+    e2fsck -fp "$WORK/pid1-cut.img" >"$WORK/pid1-fsck.log" 2>&1 || [ $? = 1 ] || { cat "$WORK/pid1-fsck.log"; bad "round $round: damaged"; }
+    compare '' "$WORK/pid1-cut.img" >/dev/null || compare 's/\(Perkins.*\)1/\10/' "$WORK/pid1-cut.img" || bad "round $round: neither the old nor the new file"
+    echo "round $round: $(grep -c 'dumbfw: settings: saved' "$log") saved, partition $state"
+done
+;;
+*) echo "unknown case $CASE"; exit 2 ;;
+esac
+
+if [ $fail = 0 ]; then echo "PID1 RESULT ($CASE): PASS"; else echo "PID1 RESULT ($CASE): FAIL"; exit 1; fi

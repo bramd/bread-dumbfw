@@ -1,10 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! Helpers shared by the dumb firmware and the key tester.
 
+pub mod bluetooth;
+pub mod bthid;
+pub mod bluez;
+pub mod clock;
 pub mod emmc;
+pub mod hci;
 pub mod hid;
+pub mod hosts;
+pub mod partition;
+pub mod radio;
+pub mod sdp;
+pub mod settings;
+pub mod sleep;
 pub mod sound;
+pub mod status;
 pub mod sys;
+pub mod usbc;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -81,30 +94,57 @@ pub fn read_file(path: &str) -> Option<String> {
     Some(text.lines().next().unwrap_or("").to_string())
 }
 
-/// North American Computer Braille, lower case only. Bit 0 is dot 1.
+/// North American Computer Braille, as far as our texts need it; capitals get dot 7.
+/// Unicode braille stands for itself. Bit 0 is dot 1.
 pub fn nabcc(c: char) -> u8 {
     const LETTERS: [u8; 26] = [
         0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d, 0x1d, 0x15,
         0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35,
     ];
     const DIGITS: [u8; 10] = [0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14];
-    match c.to_ascii_lowercase() {
-        c @ 'a'..='z' => LETTERS[c as usize - 'a' as usize],
-        c @ '0'..='9' => DIGITS[c as usize - '0' as usize],
-        ' ' => 0,
-        '.' => 0x28,
-        '-' => 0x24,
-        _ => 0x3f,
+    match c {
+        '\u{2800}'..='\u{28ff}' => (c as u32 - 0x2800) as u8,
+        'a'..='z' => LETTERS[c as usize - 'a' as usize],
+        'A'..='Z' => LETTERS[c as usize - 'A' as usize] | 0x40,
+        '0'..='9' => DIGITS[c as usize - '0' as usize],
+        ' '..='~' => SIGNS.iter().find(|s| s.0 == c).map_or(0, |s| s.1),
+        // For names of devices.
+        '‘' | '’' => nabcc('\''),
+        '“' | '”' => nabcc('"'),
+        '–' | '—' => nabcc('-'),
+        '\u{a0}' => 0,
+        _ => match LATIN.iter().find(|l| l.1.contains(c)) {
+            Some((plain, _)) => nabcc(*plain),
+            None => 0x3f,
+        },
     }
 }
 
-/// Pads with blanks so shorter text fully replaces what was shown before.
-pub fn show(text: &str) -> bool {
-    let n = cells().min(40);
+const SIGNS: [(char, u8); 32] = [
+    ('!', 0x2e), ('"', 0x10), ('#', 0x3c), ('$', 0x2b), ('%', 0x29), ('&', 0x2f), ('\'', 0x04), ('(', 0x37),
+    (')', 0x3e), ('*', 0x21), ('+', 0x2c), (',', 0x20), ('-', 0x24), ('.', 0x28), ('/', 0x0c), (':', 0x31),
+    (';', 0x30), ('<', 0x23), ('=', 0x3f), ('>', 0x1c), ('?', 0x39), ('@', 0x48), ('[', 0x6a), ('\\', 0x73),
+    (']', 0x7b), ('^', 0x58), ('_', 0x38), ('`', 0x08), ('{', 0x2a), ('|', 0x33), ('}', 0x3b), ('~', 0x18),
+];
+
+/// Letters shown without their accent.
+const LATIN: [(char, &str); 14] = [
+    ('a', "àáâãäå"), ('c', "ç"), ('e', "èéêë"), ('i', "ìíîï"), ('n', "ñ"), ('o', "òóôõöø"), ('u', "ùúûü"),
+    ('A', "ÀÁÂÃÄÅ"), ('C', "Ç"), ('E', "ÈÉÊË"), ('I', "ÌÍÎÏ"), ('N', "Ñ"), ('O', "ÒÓÔÕÖØ"), ('U', "ÙÚÛÜ"),
+];
+
+/// Padded with blanks so shorter text fully replaces what was shown before.
+pub fn text_cells(text: &str) -> [u8; 40] {
     let mut dots = [0u8; 40];
-    for (d, c) in dots.iter_mut().zip(text.chars()).take(n) {
+    for (d, c) in dots.iter_mut().zip(text.chars()) {
         *d = nabcc(c);
     }
+    dots
+}
+
+pub fn show(text: &str) -> bool {
+    let n = cells().min(40);
+    let dots = text_cells(text);
     OpenOptions::new()
         .write(true)
         .open("/dev/brailledisplay")
@@ -164,6 +204,11 @@ pub fn reader_init() {
     let _ = sys::mount("configfs", "/sys/kernel/config", "configfs", 0, "");
     let _ = sys::mount("debugfs", "/sys/kernel/debug", "debugfs", 0, "");
     say("init started");
+    // The kernel waits 1 s by default before it looks at a stick it has found; the stick is
+    // usually found after this, so it saves that second on a boot from the stick.
+    if let Err(e) = write_file("/sys/module/usb_storage/parameters/delay_use", "0") {
+        say!("usb-storage delay not changed: {e}");
+    }
 
     let cell_type = run(&["/usr/sbin/bread-model", "--cell-type"]);
     match &cell_type {
@@ -196,6 +241,36 @@ pub fn reader_init() {
     if read_file("/sys/bus/platform/devices/reboot-marker/ready").as_deref() != Some("1") {
         say("reboot marker not ready: a restart may power the reader off instead");
     }
+}
+
+/// Where the time since boot went, for the log: the CPU's share and each disk's reads and
+/// writes. From /proc/stat and /proc/diskstats.
+pub fn boot_stats() -> String {
+    let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+    let disks = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
+    format!("at {:.1} s: {}", now(), load_text(&stat, &disks))
+}
+
+fn load_text(stat: &str, disks: &str) -> String {
+    let mut parts = Vec::new();
+    // user nice system idle iowait irq softirq, in hundredths of a second
+    let cpu: Vec<u64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
+    if let [user, nice, system, idle, iowait, rest @ ..] = &cpu[..] {
+        let busy = user + nice + system + rest.iter().take(3).sum::<u64>();
+        let total = busy + idle + iowait;
+        if total > 0 {
+            parts.push(format!("cpu busy {}%, waiting for disks {}%", busy * 100 / total, iowait * 100 / total));
+        }
+    }
+    for line in disks.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let whole = |n: &str| n.strip_prefix("mmcblk").is_some_and(|r| r.chars().all(|c| c.is_ascii_digit())) || (n.starts_with("sd") && n.len() == 3);
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        if f.len() > 12 && whole(f[2]) && n(3) + n(7) > 0 {
+            parts.push(format!("{} read {} kB in {} ms, wrote {} kB in {} ms, busy {} ms", f[2], n(5) / 2, n(6), n(9) / 2, n(10), n(12)));
+        }
+    }
+    parts.join("; ")
 }
 
 /// Takes the cell count from the display driver: 40, or 20 for anything else.
@@ -240,18 +315,28 @@ fn input_event_number(devices: &str, name: &str) -> Option<u32> {
 pub fn open_input(name: &str) -> Option<File> {
     let devices = std::fs::read_to_string("/proc/bus/input/devices").ok()?;
     let event = input_event_number(&devices, name)?;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(format!("/dev/input/event{event}"))
-        .ok()
+    let f = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(format!("/dev/input/event{event}")).ok()?;
+    sys::use_boot_time(&f).map_err(|e| say!("{name}: no event times: {e}")).ok()?;
+    Some(f)
 }
 
-/// Reads whatever input events are queued (non-blocking device).
+/// Reads all input events that are queued (non-blocking device). All, because a press whose
+/// release is still in the queue would look like a key held since then.
 pub fn read_events(f: &mut File) -> io::Result<Vec<sys::InputEvent>> {
-    let mut buf = [0u8; 16 * sys::INPUT_EVENT_SIZE];
-    let n = f.read(&mut buf)?;
-    Ok(buf[..n].chunks_exact(sys::INPUT_EVENT_SIZE).map(sys::InputEvent::from_bytes).collect())
+    let mut events = Vec::new();
+    let mut buf = [0u8; 64 * sys::INPUT_EVENT_SIZE];
+    loop {
+        match f.read(&mut buf) {
+            Ok(n) => {
+                events.extend(buf[..n].chunks_exact(sys::INPUT_EVENT_SIZE).map(sys::InputEvent::from_bytes));
+                if n < buf.len() {
+                    return Ok(events);
+                }
+            }
+            Err(_) if !events.is_empty() => return Ok(events),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn append_file(path: &str, data: &[u8]) -> io::Result<()> {
@@ -291,12 +376,35 @@ pub fn install_panic_hook(cleanup: fn()) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn load() {
+        let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n";
+        let disks = "   8       0 sda 40 0 2048 300 0 0 0 0 0 310 300\n 179 0 mmcblk0 10 0 64 20 2 0 8 4 0 25 24 0 0 0 0\n 179 1 mmcblk0p1 10 0 64 20 0 0 0 0 0 20 20\n   7 0 loop0 0 0 0 0 0 0 0 0 0 0 0\n";
+        assert_eq!(
+            super::load_text(stat, disks),
+            "cpu busy 15%, waiting for disks 5%; sda read 1024 kB in 300 ms, wrote 0 kB in 0 ms, busy 310 ms; mmcblk0 read 32 kB in 20 ms, wrote 4 kB in 4 ms, busy 25 ms"
+        );
+    }
+
+    #[test]
     fn input_event_number_with_and_without_kbd() {
         let devices = "I: Bus=0019\nN: Name=\"stm32hw-keypad\"\nH: Handlers=event0 \nB: EV=13\n\n\
                        I: Bus=0019\nN: Name=\"dumbfw-buttons\"\nH: Handlers=kbd event1 \n";
         assert_eq!(super::input_event_number(devices, "stm32hw-keypad"), Some(0));
         assert_eq!(super::input_event_number(devices, "dumbfw-buttons"), Some(1));
         assert_eq!(super::input_event_number(devices, "other"), None);
+    }
+
+    #[test]
+    fn text_to_cells() {
+        let cells = super::text_cells("xX%:-⢎⡱⠀⣿");
+        assert_eq!(cells[..9], [0x2d, 0x6d, 0x29, 0x31, 0x24, 0x8e, 0x71, 0, 0xff]);
+        assert!(cells[9..].iter().all(|&c| c == 0));
+        assert_eq!(super::text_cells("Zoë’s (2)")[..9], super::text_cells("Zoe's (2)")[..9]);
+        // Each sign of ASCII has its own cell.
+        let mut all: Vec<u8> = (' '..='~').map(super::nabcc).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 95);
     }
 
     #[test]

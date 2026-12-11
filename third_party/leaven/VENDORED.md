@@ -17,4 +17,5 @@ future leaven.
 
 Trimmed, not byte-identical:
 - `sources.lock.json`: only the `linux` and `uboot` entries.
+  `scripts/fetch.sh` takes a newer 6.6 kernel than the one pinned there.
 - `tools/Cargo.toml` and `tools/Cargo.lock`: the workspace without leaven's `usb-image` tool.

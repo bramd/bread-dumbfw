@@ -1,0 +1,67 @@
+--- a/braille_display.c
++++ b/braille_display.c
+@@ -45,6 +45,18 @@
+     return ret;
+ }
+ 
++/* Pins down, then the voltage off. The next write turns it on again. */
++static void bread_cells_off(struct bread_display *d)
++{
++    int length;
++    if (!d->powered)
++        return;
++    length = bread_frame(NULL, 0, d->cells, d->kind, d->frame, sizeof(d->frame));
++    if (length > 0)
++        bread_transmit(d, length);
++    bread_power_off(d);
++}
++
+ static ssize_t bread_display_write(struct file *file, const char __user *buf,
+                                   size_t count, loff_t *offset)
+ {
+@@ -132,9 +144,30 @@
+ }
+ static DEVICE_ATTR_RW(cells_model);
+ 
++static ssize_t cells_off_show(struct device *dev, struct device_attribute *attr,
++                              char *buf)
++{
++    struct bread_display *d = dev_get_drvdata(dev);
++    return sysfs_emit(buf, "%d\n", !READ_ONCE(d->powered));
++}
++
++static ssize_t cells_off_store(struct device *dev, struct device_attribute *attr,
++                               const char *buf, size_t count)
++{
++    struct bread_display *d = dev_get_drvdata(dev);
++    if (!sysfs_streq(buf, "1"))
++        return -EINVAL;
++    mutex_lock(&d->lock);
++    bread_cells_off(d);
++    mutex_unlock(&d->lock);
++    return count;
++}
++static DEVICE_ATTR_RW(cells_off);
++
+ static struct attribute *bread_display_attrs[] = {
+     &dev_attr_nb_cells.attr,
+     &dev_attr_cells_model.attr,
++    &dev_attr_cells_off.attr,
+     NULL,
+ };
+ ATTRIBUTE_GROUPS(bread_display);
+@@ -198,13 +231,7 @@
+ {
+     struct bread_display *d = spi_get_drvdata(spi);
+     mutex_lock(&d->lock);
+-    if (d->powered) {
+-        int length = bread_frame(NULL, 0, d->cells, d->kind,
+-                                 d->frame, sizeof(d->frame));
+-        if (length > 0)
+-            bread_transmit(d, length);
+-        bread_power_off(d);
+-    }
++    bread_cells_off(d);
+     mutex_unlock(&d->lock);
+ }
+ 
