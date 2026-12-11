@@ -80,7 +80,7 @@ struct Shared {
     cue: Option<sound::Cue>, // for the main loop to play
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
-    hosts_on_disk: String,  // as read at boot or last saved: the same again isn't written
+    hosts_on_disk: Option<String>, // as read at boot or last saved: the same again isn't written; None when unknown
     hosts_unsaved: bool,    // until the file is being written
     hosts_failures: u32,    // saves that failed in a row: only the first one shows
     hosts_unreadable: bool, // the file was there at boot but couldn't be read: never saved over
@@ -110,7 +110,7 @@ impl Shared {
             cue: None,
             hosts: Hosts::default(),
             hosts_due: None,
-            hosts_on_disk: Hosts::default().to_text(),
+            hosts_on_disk: Some(Hosts::default().to_text()),
             hosts_unsaved: false,
             hosts_failures: 0,
             hosts_unreadable: false,
@@ -632,8 +632,8 @@ fn save_hosts() {
         }
         // Back where it was, as after going round with the volume keys: no write at all,
         // which would also replay the journal of a partition stock left unclean.
-        if st.hosts.to_text() == st.hosts_on_disk {
-            st.hosts_unsaved = false;
+        if st.hosts_on_disk.as_ref() == Some(&st.hosts.to_text()) {
+            (st.hosts_unsaved, st.hosts_failures) = (false, 0);
             return say("slots: unchanged");
         }
         st.hosts.active().name()
@@ -649,12 +649,14 @@ fn save_hosts() {
         Ok(()) => {
             say!("slots: saved, {name} active");
             let mut st = fw().state.lock().unwrap();
-            (st.hosts_on_disk, st.hosts_failures) = (written, 0);
+            (st.hosts_on_disk, st.hosts_failures) = (Some(written), 0);
         }
         Err(e) => {
             // Again later, less and less often, and at the latest before a reboot or power-off.
             // Shown once: a message every time would cover the braille and keep the cells awake.
             let mut st = fw().state.lock().unwrap();
+            // The new file may already be in place: the read-back or a sync failed after the rename.
+            st.hosts_on_disk = None;
             st.hosts_failures += 1;
             let wait = 30.0 * f64::from(1u32 << st.hosts_failures.min(5).saturating_sub(1));
             say!("slots: not saved: {e}; again in {wait} s");
@@ -1386,7 +1388,7 @@ fn main() {
         match Hosts::load(settings::PART) {
             Ok(hosts) => {
                 say!("slots: {} active", hosts.active().name());
-                st.hosts_on_disk = hosts.to_text();
+                st.hosts_on_disk = Some(hosts.to_text());
                 st.hosts = hosts;
             }
             Err(e) => {
