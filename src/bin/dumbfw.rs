@@ -1169,9 +1169,13 @@ impl Keys {
             if muted {
                 return;
             }
-            // What is under the message can't be seen, so the key only takes the message away.
-            if ROUTING_KEYS.contains(&code) && st.message.take().is_some() {
-                self.view_changed = true;
+            // What is under a message can't be seen: a routing key only takes it away, and
+            // other keys go nowhere while it is there.
+            if st.message.as_ref().is_some_and(|m| now() < m.1) {
+                if ROUTING_KEYS.contains(&code) {
+                    st.message = None;
+                    self.view_changed = true;
+                }
                 return;
             }
             if !st.host_view() {

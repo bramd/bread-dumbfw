@@ -153,7 +153,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it for 3 s, and it is saved in stock's settings. While any message
-   is shown, a routing key only takes it away.
+   is shown, a routing key only takes it away, and other keys go nowhere, not to the host.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar, under 1 s, does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip

@@ -589,6 +589,24 @@ static void standard_usb_test(int perkins_off)
     check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
+
+    /* A message covers the braille: keys go nowhere, a routing key only takes it away. */
+    home_command(6, 100); /* USB again, which it is: only a message, for 3 s */
+    sleep_ms(300);
+    scan(63, 1);
+    sleep_ms(300);
+    unsigned char now[64] = {0};
+    n = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
+    check(n == 10 && !memcmp(now, none, 10), "standard: no keys under a message", NULL);
+    scan(63, 0);
+    tap(70, 50);
+    sleep_ms(300);
+    n = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
+    check(n == 10 && !memcmp(now, none, 10), "standard: a routing key only takes the message away", NULL);
+    check(display_matches(out + 1, 1000), "standard: and the braille is back", NULL);
+    scan(63, 1);
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0x40}), "standard: keys go again", NULL);
+    scan(63, 0);
     unsigned int interface = 0;
     ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
     close(fd);
