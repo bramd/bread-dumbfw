@@ -15,6 +15,16 @@ pub const KEYS_PAYLOAD: usize = 45;
 pub const CAPS_SIZE: usize = 39;
 pub const SERIAL: &str = "DUMBFW0000000001";
 
+/// The HID protocol a host speaks. Stock 2.6 offers both at once, HumanWare's and the
+/// standard braille display (usage page 0x41) that an iPhone or Windows' own braille
+/// support needs, and follows the one the host uses: its keys go out that way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Protocol {
+    HumanWare,
+    // shortcut: not offered yet, so never heard.
+    Standard,
+}
+
 /// Channels of HID over Bluetooth.
 pub const PSM_CONTROL: u16 = 17;
 pub const PSM_INTERRUPT: u16 = 19;

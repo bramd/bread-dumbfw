@@ -17,6 +17,7 @@ pub mod sleep;
 pub mod sound;
 pub mod status;
 pub mod sys;
+pub mod usbc;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};

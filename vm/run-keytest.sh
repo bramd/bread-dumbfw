@@ -8,8 +8,8 @@ stick=$WORK/keytest-stick.img
 log=$WORK/keytest-vm.log
 rm -f "$stick"
 mkfs.vfat -C "$stick" 32768 >/dev/null
-: >"$WORK/marker"
-mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
+: >"$WORK/keytest-marker"
+mcopy -i "$stick" "$WORK/keytest-marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
 timeout 600 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
     -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-keytest.cpio" \
     -append "console=ttyAMA0 rdinit=/init" \

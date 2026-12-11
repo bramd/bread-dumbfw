@@ -7,10 +7,19 @@
 # 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
-# Usage: run-pid1.sh WORK_DIR
+# Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures
+# or powercuts; without one, all in turn. Each case has a folder of its own, so they can run
+# side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK=$1
+case ${2:-} in
+'') for c in plain dirty switches slots failures powercuts; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+esac
+CASE=$2
+WORK=$1/pid1-$CASE
+rm -rf "$WORK"
+mkdir -p "$WORK"
+IMAGES=$1
 stick=$WORK/pid1-stick.img
 profile=$WORK/pid1-profile.img
 tree=$WORK/pid1-profile
@@ -33,7 +42,7 @@ vm() {
     shift
     exec timeout 600 qemu-system-arm -pidfile "$WORK/pid1-qemu.pid" -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
         -rtc base=2026-09-29T12:34:00 \
-        -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-rootfs.cpio" \
+        -kernel "$IMAGES/vm-kernel/arch/arm/boot/zImage" -initrd "$IMAGES/vm-rootfs.cpio" \
         -append "console=ttyAMA0 rdinit=/pid1-init $append" \
         -drive if=none,id=stick,format=raw,file="$stick" \
         -device qemu-xhci -device usb-storage,drive=stick "$@" </dev/null
@@ -59,12 +68,8 @@ compare() {
     sed "$1" "$config" | cmp - "$WORK/pid1-config.xml"
 }
 
-echo "== no profile partition"
-make_stick
-run ''
-want 'settings: perkins on' "$saved"
-
-echo "== profile partition with the braille keyboard off"
+# The braille keyboard off; Bluetooth on.
+make_tree() {
 rm -rf "$tree"
 mkdir -p "$tree/userprofile"
 cat >"$config" <<'XML'
@@ -88,6 +93,19 @@ cat >"$tree/userprofile/userTime.xml" <<'XML'
     <Clock24Hour>true</Clock24Hour>
 </UserTime>
 XML
+}
+
+case $CASE in
+plain)
+echo "== no profile partition"
+make_stick
+run ''
+want 'settings: perkins on' "$saved"
+;;
+
+dirty)
+echo "== profile partition with the braille keyboard off"
+make_tree
 make_profile
 # Marked as after a power cut: an ordinary read-only mount would write to it.
 debugfs -w -R 'set_super_value last_orphan 12' "$profile" 2>/dev/null
@@ -100,8 +118,11 @@ want 'settings: perkins off' "$saved"
 want 'settings: sleep after 10 min' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
+;;
 
+switches)
 echo "== switching"
+make_tree
 make_profile
 debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml uid 1000' "$profile" 2>/dev/null
 debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$profile" 2>/dev/null
@@ -119,8 +140,11 @@ compare 's/\(Bluetooth.*\)true/\1false/; s/\(Perkins.*\)1/\10/' "$profile" || ba
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'User: *1000 .*' || bad "another owner"
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null | grep -E 'Mode: *0640' || bad "other permissions"
 debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep dumbfw && bad "a temporary file is left"
+;;
 
+slots)
 echo "== slots"
+make_tree
 slots=$tree/userprofile/dumbfw-slots.txt
 printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$slots"
 sed -i '/Bluetooth/s/true/false/' "$config"
@@ -135,11 +159,11 @@ if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; th
 [ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
 compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
-rm "$slots"
-sed -i '/Bluetooth/s/false/true/' "$config"
-# The file doesn't exist yet in the next one, nor on a reader.
+;;
 
+failures)
 echo "== dead chip, damaged profile partition"
+make_tree
 make_profile
 debugfs -w -R 'set_super_value state 3' "$profile" 2>/dev/null
 before=$(sha256sum <"$profile")
@@ -147,10 +171,14 @@ make_stick
 run 'failures dead radio.absent=1' $with_profile
 want 'marked as damaged' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the damaged partition was written to"
+;;
+
+powercuts)
 
 # Rounds go on with the partition as the power cut left it. A killed QEMU keeps what it was
 # given to write, in order; a disk that loses its cache is not simulated.
 echo "== power cuts while saving"
+make_tree
 make_profile
 for round in 1 2 3 4 5; do
     make_stick
@@ -172,5 +200,8 @@ for round in 1 2 3 4 5; do
     compare '' "$WORK/pid1-cut.img" >/dev/null || compare 's/\(Perkins.*\)1/\10/' "$WORK/pid1-cut.img" || bad "round $round: neither the old nor the new file"
     echo "round $round: $(grep -c 'dumbfw: settings: saved' "$log") saved, partition $state"
 done
+;;
+*) echo "unknown case $CASE"; exit 2 ;;
+esac
 
-if [ $fail = 0 ]; then echo "PID1 RESULT: PASS"; else echo "PID1 RESULT: FAIL"; exit 1; fi
+if [ $fail = 0 ]; then echo "PID1 RESULT ($CASE): PASS"; else echo "PID1 RESULT ($CASE): FAIL"; exit 1; fi

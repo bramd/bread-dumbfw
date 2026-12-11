@@ -38,6 +38,11 @@ The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds
 kernels: about 15 minutes. Later runs reuse the `dumbfw-work` Docker volume.
 Outputs: `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
 
+The VM tests run side by side, eleven QEMUs at once, in about the time of the longest one;
+each prints one line, and a failing one its output (all of it is in `results/` in the work
+volume). Some only: `sh scripts/docker.sh test TESTS="pid1-slots dumbfw"`; the names are in
+`vm/run-all.sh`.
+
 The firmware is Rust (Debian's rustc, static armhf, no NEON: the reader's Cortex-A5 lacks it). The
 last C version is tagged `c-final`. `.github/workflows/test.yml` runs everything in CI.
 Nothing in it needs privileges or KVM.
@@ -134,7 +139,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
      names and gaps are shorter.
      - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
-       role, or `bt1` to `bt5` for a Bluetooth slot.
+       role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role should be rare: on the
+       BI 40X, host without a USB device for 1 s makes the USB-C chip choose again, up to
+       five times per cable (`USB-C: host without a device` in the log).
      - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
        connected, ⣉ pairing.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
@@ -146,7 +153,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip
      needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed` nothing is saved. In airplane
      mode it stays off: `airplane mode is on`.
-     Home with volume down does the same in both views.
+     Home with volume down does the same in both views, when released within 3 s.
 
    `unsaved` after a message means that it works until the reader restarts.
 
@@ -159,13 +166,22 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    chip is ready.
 4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
    Bluetooth it works like stock's display for NVDA's Brailliant driver. Not for an iPhone
-   or iPad: they need the standard HID braille reports, which we don't have yet.
+   or iPad: they need the standard HID braille reports, which we don't have yet. Stock 2.6
+   offers both at once and follows the one the host uses; so far the log only says when a
+   host speaks HumanWare's (`the host speaks HumanWare's protocol`).
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
      `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the
-     braille of that device, or the status line if it isn't connected. A slot turns Bluetooth on, except in airplane mode.
+     braille of that device, or the status line if it isn't connected. Bluetooth stays as it
+     is: with it off the slots and their names show, but nothing connects until you switch
+     it on (its cell on the status line, or Home with volume down), and pairing says
+     `bluetooth off`.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
-   - **Volume up and down** go round `bt1` to `bt5` and `usb`, past slots without a device.
-   - **Hold Home with command 1 to 5 for 3 s** to pair: the slot's old device is removed,
+   - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too. The reader
+     only looks for the slot's device once its name has gone after 3 s, so going past a
+     slot to get to another wakes nothing. Home with a command key looks at once.
+   - **Hold Home with command 1 to 5 for 3 s** to pair, or Home with volume down for the
+     active slot (on USB that does nothing). With Bluetooth off it only says `bluetooth off`.
+     The slot's old device is removed,
      `pairing` shows for 3 s, and then the status line with, say, `bt4 ⣉`. Any key or button stops it and does nothing
      else, and so do 3 minutes without a device: `pairing stopped`. Once a device has paired, `paired: ` and its name show for 3 s. Add a Bluetooth
      device on the PC and choose `Brailliant BI 40X` with the serial number; there is no code to compare.
@@ -478,6 +494,11 @@ Still needed from a real reader:
 
    Only PA2 follows the mode. Our levels already match stock's PC state, and a PC
    works on the BI 40X without touching them.
+   Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
+   reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
+   takes host the second time. dumbfw does the same from userspace until a device shows on
+   the USB-C host port, `1-3` in stock's PowerManager.xml (`1-2` is the USB-A port). Not yet
+   tried on a reader.
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
    - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,

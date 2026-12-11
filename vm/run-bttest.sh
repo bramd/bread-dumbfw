@@ -1,8 +1,16 @@
 #!/bin/sh
 # Runs the Bluetooth tester in the VM with a simulated chip, then with a dead one and one
-# that hangs, and checks its log. Usage: run-bttest.sh WORK_DIR
+# that hangs, and checks its log. Usage: run-bttest.sh WORK_DIR [CASE]: CASE is working, dead
+# or hang; without one, all in turn. Each case has a folder of its own.
 set -eu
-WORK=$1
+case ${2:-} in
+'') for c in working dead hang; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+esac
+CASE=$2
+IMAGES=$1
+WORK=$1/bttest-$CASE
+rm -rf "$WORK"
+mkdir -p "$WORK"
 stick=$WORK/bttest-stick.img
 out=$WORK/bttest-log.txt
 fail=0
@@ -34,7 +42,7 @@ run() {
     mcopy -i "$stick" "$WORK/marker" ::boottoprod.cca106dead404bcdbfa2092c5c89ffda
     mcopy -s -i "$stick" "$files" ::bttest
     timeout 900 qemu-system-arm -M virt,highmem=off -cpu cortex-a15 -m 512 -nographic -no-reboot -nic none \
-        -kernel "$WORK/vm-kernel/arch/arm/boot/zImage" -initrd "$WORK/vm-bttest.cpio" \
+        -kernel "$IMAGES/vm-kernel/arch/arm/boot/zImage" -initrd "$IMAGES/vm-bttest.cpio" \
         -append "console=ttyAMA0 rdinit=/init $1" -device i6300esb \
         -drive if=none,id=stick,format=raw,file="$stick" \
         -device qemu-xhci -device usb-storage,drive=stick </dev/null | tr -d '\r' >"$WORK/bttest-vm.log" || true
@@ -47,6 +55,8 @@ finished() { grep -q 'BTTEST-VM: done' "$WORK/bttest-vm.log" || bad "the tester 
 bad() { echo "FAIL: $1"; fail=1; }
 want() { grep -qE -- "$1" "$out" || bad "not in the log: $1"; }
 
+case $CASE in
+working)
 echo "== working chip"
 run bttest_pair=30
 finished
@@ -70,7 +80,9 @@ want 'load: done in .* resent: 1, odd_lengths: 0'
 want 'cells: done: 2 of 3 work - remove usb'
 # The log must not identify the reader or the devices around it.
 if grep -iE '11.22.33|33.22.11|01.02.03.04|06.05.04|secret|77.77.77' "$out"; then bad "an address, name or key in the log"; fi
+;;
 
+dead)
 echo "== dead chip"
 run 'dead radio.absent=1'
 finished
@@ -80,7 +92,9 @@ want 'cells: 2 of 5 sdio: no chip'
 want 'a-good over serial: FAILED: no request from the boot loader'
 want 'b-good over sdio: FAILED: no chip on sdio'
 want 'cells: done: 0 of 3 work - remove usb'
+;;
 
+hang)
 echo "== chip that hangs during a load over SDIO"
 rm "$files"/uart-*
 start=$(date +%s)
@@ -90,5 +104,8 @@ tail -5 "$out"
 [ $(($(date +%s) - start)) -lt 600 ] || bad "no watchdog reset"
 if grep -q 'BTTEST-VM: done' "$WORK/bttest-vm.log"; then bad "did not hang"; fi
 [ "$(tail -1 "$out" | sed 's/^.*\] //')" = 'cells: 3 of 4 b-good load' ] || bad "the log does not end at the load"
+;;
+*) echo "unknown case $CASE"; exit 2 ;;
+esac
 
-[ $fail = 0 ] && echo "BTTEST RESULT: PASS" || { echo "BTTEST RESULT: FAIL"; exit 1; }
+[ $fail = 0 ] && echo "BTTEST RESULT ($CASE): PASS" || { echo "BTTEST RESULT ($CASE): FAIL"; exit 1; }

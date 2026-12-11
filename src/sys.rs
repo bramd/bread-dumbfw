@@ -248,6 +248,15 @@ fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
     Some(data)
 }
 
+pub fn i2c_write_byte(f: &File, reg: u8, value: u8) -> io::Result<()> {
+    const I2C_SMBUS_WRITE: u8 = 0;
+    const I2C_SMBUS_BYTE_DATA: u32 = 2;
+    let mut data = [0u8; 34];
+    data[0] = value;
+    let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_WRITE, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
+    ioctl(f, I2C_SMBUS, &mut args)
+}
+
 pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
     const I2C_SMBUS_BYTE_DATA: u32 = 2;
     i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])

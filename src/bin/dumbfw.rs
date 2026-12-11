@@ -13,6 +13,7 @@
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
+use dumbfw::usbc;
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::settings::{self, Settings};
@@ -42,6 +43,8 @@ const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
 const CHORD: f64 = 1.0;
 /// Home with a command key, held this long, pairs instead.
 const PAIRING_HOLD: f64 = 3.0;
+/// How long a slot's name and similar notices show.
+const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
 /// remembered slot.
 const STARTING: f64 = 10.0;
@@ -77,7 +80,9 @@ struct Shared {
     cue: Option<sound::Cue>, // for the main loop to play
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
+    hosts_on_disk: String,  // as read at boot or last saved: the same again isn't written
     hosts_unsaved: bool,    // until the file is being written
+    hosts_failures: u32,    // saves that failed in a row: only the first one shows
     hosts_unreadable: bool, // the file was there at boot but couldn't be read: never saved over
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
@@ -105,7 +110,9 @@ impl Shared {
             cue: None,
             hosts: Hosts::default(),
             hosts_due: None,
+            hosts_on_disk: Hosts::default().to_text(),
             hosts_unsaved: false,
+            hosts_failures: 0,
             hosts_unreadable: false,
             on_status: false,
             line: 0,
@@ -210,8 +217,12 @@ impl Shared {
 
     /// Soon, so that going past a few slots writes once. Without Bluetooth there is no choice.
     fn save_hosts(&mut self) {
+        self.save_hosts_after(2.0);
+    }
+
+    fn save_hosts_after(&mut self, wait: f64) {
         if self.bluetooth.is_some() && !self.hosts_unreadable {
-            (self.hosts_due, self.hosts_unsaved) = (Some(now() + 2.0), true);
+            (self.hosts_due, self.hosts_unsaved) = (Some(now() + wait), true);
         }
     }
 
@@ -244,7 +255,7 @@ impl Shared {
     fn connection_notice(&mut self) {
         let target = self.hosts.active().name();
         let text = self.hosts.device_name().map_or(target.into(), |device| format!("{target}: {device}"));
-        self.put_message(&text, now() + 3.0);
+        self.put_message(&text, now() + NOTICE);
         say!("shown: {target} and its device");
     }
 
@@ -472,7 +483,7 @@ impl bthid::Reader for Bluetooth {
         Wanted {
             pairing: st.hosts.pairing(),
             keys: st.hosts.keys().to_vec(),
-            connect: st.hosts.active_address().map(String::from),
+            connect: st.hosts.wanted_address(now()).map(String::from),
             presses: st.presses,
         }
     }
@@ -483,7 +494,11 @@ impl bthid::Reader for Bluetooth {
 
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
         match (kind, id) {
-            (3, hid::REP_CAPS) => Some(hid::caps_report(cells()).to_vec()),
+            (3, hid::REP_CAPS) => {
+                let slots = fw().state.lock().unwrap().hosts.slots_of(address);
+                slots.into_iter().for_each(heard);
+                Some(hid::caps_report(cells()).to_vec())
+            }
             (1, hid::REP_KEYS) => {
                 let st = fw().state.lock().unwrap();
                 let active = st.hosts.active_address() == Some(address);
@@ -567,18 +582,19 @@ impl bthid::Reader for Bluetooth {
     }
 }
 
-/// Goes to a slot or USB: its braille if it is connected, otherwise the status line. A slot
-/// turns Bluetooth on.
-fn select(target: Target) {
+/// Goes to a slot or USB: its braille if it is connected, otherwise the status line. Only the
+/// user switches Bluetooth on. `look_after`: seconds before looking for the slot's device.
+fn select(target: Target, look_after: f64) {
     let mut st = fw().state.lock().unwrap();
     let slot = target != Target::Usb;
     if slot && st.bluetooth.is_none() {
         return st.notice("no bluetooth yet");
     }
     if st.hosts.active() != target {
-        st.save_hosts();
+        // Once settled: going past slots and back writes nothing.
+        st.save_hosts_after(look_after + 2.0);
     }
-    st.hosts.select(target);
+    st.hosts.select_from(target, now() + look_after);
     st.show(false);
     let airplane = slot && st.settings.airplane;
     if airplane {
@@ -586,24 +602,9 @@ fn select(target: Target) {
     } else {
         st.connection_notice();
     }
-    if slot && st.bluetooth == Some(false) && st.no_bluetooth().is_none() {
-        with_chip(&mut st, STARTING_TEXT, || {
-            if !turn_on_bluetooth() {
-                return;
-            }
-            {
-                // The name again, if the firmware had to be loaded.
-                let mut st = fw().state.lock().unwrap();
-                if st.message.as_ref().is_some_and(|m| m.0 == STARTING_TEXT) {
-                    st.connection_notice();
-                }
-            }
-            save_bluetooth_on();
-        });
-    }
 }
 
-/// Empties the slot and waits for a device to pair with it, once the chip is on.
+/// Empties the slot and waits for a device to pair with it. Bluetooth must be on.
 fn pair(slot: usize) {
     let mut st = fw().state.lock().unwrap();
     if let Some(text) = st.no_bluetooth() {
@@ -617,47 +618,51 @@ fn pair(slot: usize) {
         st.notice("pairing");
     };
     if st.bluetooth == Some(true) {
-        return start(&mut st);
+        start(&mut st);
+    } else {
+        st.notice("bluetooth off");
     }
-    let before = st.hosts.active();
-    with_chip(&mut st, STARTING_TEXT, move || {
-        if turn_on_bluetooth() {
-            let mut st = fw().state.lock().unwrap();
-            // The user may have gone elsewhere while the chip started.
-            if st.hosts.active() == before {
-                start(&mut st);
-            } else {
-                say!("pairing {} called off: {} chosen meanwhile", Target::Slot(slot).name(), st.hosts.active().name());
-                st.connection_notice();
-            }
-            drop(st);
-            save_bluetooth_on();
-        }
-    });
 }
 
 fn save_hosts() {
     let name = {
-        let st = fw().state.lock().unwrap();
+        let mut st = fw().state.lock().unwrap();
         if st.hosts_unreadable {
             return say("slots: not saved, the file couldn't be read at boot");
         }
+        // Back where it was, as after going round with the volume keys: no write at all,
+        // which would also replay the journal of a partition stock left unclean.
+        if st.hosts.to_text() == st.hosts_on_disk {
+            st.hosts_unsaved = false;
+            return say("slots: unchanged");
+        }
         st.hosts.active().name()
     };
+    let mut written = String::new();
     let saved = hosts::save(settings::PART, || {
         let mut st = fw().state.lock().unwrap();
         st.hosts_unsaved = false;
-        st.hosts.to_text()
+        written = st.hosts.to_text();
+        written.clone()
     });
     match saved {
-        Ok(()) => say!("slots: saved, {name} active"),
-        Err(e) => {
-            say!("slots: not saved: {e}");
-            notice(&format!("{name} unsaved"));
-            // Again later, and at the latest before a reboot or power-off.
+        Ok(()) => {
+            say!("slots: saved, {name} active");
             let mut st = fw().state.lock().unwrap();
+            (st.hosts_on_disk, st.hosts_failures) = (written, 0);
+        }
+        Err(e) => {
+            // Again later, less and less often, and at the latest before a reboot or power-off.
+            // Shown once: a message every time would cover the braille and keep the cells awake.
+            let mut st = fw().state.lock().unwrap();
+            st.hosts_failures += 1;
+            let wait = 30.0 * f64::from(1u32 << st.hosts_failures.min(5).saturating_sub(1));
+            say!("slots: not saved: {e}; again in {wait} s");
+            if st.hosts_failures == 1 {
+                st.notice(&format!("{name} unsaved"));
+            }
             st.hosts_unsaved = true;
-            st.hosts_due.get_or_insert(now() + 30.0);
+            st.hosts_due.get_or_insert(now() + wait);
         }
     }
 }
@@ -727,7 +732,16 @@ fn feed_watchdog() {
     }
 }
 
+/// The host speaks HumanWare's protocol: it read the capabilities or sent a report.
+// shortcut: once the standard braille display is offered too, its reports say Standard.
+fn heard(from: Target) {
+    if fw().state.lock().unwrap().hosts.heard(from, hid::Protocol::HumanWare) {
+        say!("{}: the host speaks HumanWare's protocol", from.name());
+    }
+}
+
 fn handle_output(from: Target, r: &[u8]) {
+    heard(from);
     let n = cells();
     match r {
         [REP_CELLS, _, offset, count, data @ ..] => {
@@ -817,7 +831,10 @@ fn handle_setup(ep0: &File, req: &[u8]) {
         (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
         (0xa1, 0x01) => match value {
             // GET_REPORT
-            0x0301 => return reply(&hid::caps_report(cells())),
+            0x0301 => {
+                heard(Target::Usb);
+                return reply(&hid::caps_report(cells()));
+            }
             0x0104 => {
                 let r = hid::keys_report(&fw().state.lock().unwrap().usb_keys());
                 return reply(&r);
@@ -899,6 +916,7 @@ struct Keys {
     home_used: bool,     // in a chord since its last press, so it does nothing by itself
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     volume_down: bool, // held, and not with Home: it works when released
+    bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
     slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
     view_changed: bool, // the main loop updates the cells
 }
@@ -922,13 +940,19 @@ impl Keys {
     }
 
     fn select(&mut self, target: Target) {
-        select(target);
+        select(target, 0.0);
         self.other_view();
     }
 
+    /// Looks for the device once the slot's name has gone, so passing a slot wakes nothing.
     fn volume(&mut self, up: bool) {
-        let target = fw().state.lock().unwrap().hosts.step(up);
-        self.select(target);
+        let target = {
+            let st = fw().state.lock().unwrap();
+            // Without Bluetooth only USB is there.
+            if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
+        };
+        select(target, NOTICE);
+        self.other_view();
     }
 
     /// A PC came or left. It takes over from a slot without a connection.
@@ -958,10 +982,26 @@ impl Keys {
         }
     }
 
+    /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
+    /// the active slot. On USB there is nothing to pair.
+    fn bluetooth_chord_done(&mut self, time: f64) {
+        match self.bluetooth_chord.take() {
+            Some(since) if time - since >= PAIRING_HOLD => {
+                let active = fw().state.lock().unwrap().hosts.active();
+                if let Target::Slot(slot) = active {
+                    pair(slot);
+                    self.other_view();
+                }
+            }
+            Some(_) => toggle_bluetooth(),
+            None => {}
+        }
+    }
+
     /// Events were lost, perhaps releases: from here on all keys count as up.
     fn release_all(&mut self) {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
-        (self.space_chord, self.slot_key, self.volume_down) = (None, None, false);
+        (self.space_chord, self.slot_key, self.volume_down, self.bluetooth_chord) = (None, None, false, None);
         let mut st = fw().state.lock().unwrap();
         st.pressed = [0; 256];
         st.send_usb_keys();
@@ -1011,8 +1051,7 @@ impl Keys {
                 self.home_used = true;
             }
             if !muted && self.volume_down && chord.iter().any(|&s| self.map[s] == VOLUME_DOWN_CODE) {
-                (self.home_used, self.volume_down) = (true, false);
-                toggle_bluetooth();
+                (self.home_used, self.volume_down, self.bluetooth_chord) = (true, false, Some(time));
             }
         }
         // Home with one space bar, pressed shortly, switches the braille keyboard, with both
@@ -1040,6 +1079,9 @@ impl Keys {
         if !down && (code == HOME_CODE || COMMAND_KEYS.contains(&code)) {
             self.slot_chord(time);
         }
+        if !down && (code == HOME_CODE || code == VOLUME_DOWN_CODE) {
+            self.bluetooth_chord_done(time);
+        }
         if code == HOME_CODE {
             // Longer is an exit that was called off.
             if !down && !muted && !self.home_used && time - self.home_since < 1.0 {
@@ -1055,8 +1097,7 @@ impl Keys {
                 say!("button {}", sys::key_name(KEY_VOLUMEDOWN));
                 // With Home, in either order, it switches Bluetooth.
                 if !muted && self.home_down {
-                    self.home_used = true;
-                    toggle_bluetooth();
+                    (self.home_used, self.bluetooth_chord) = (true, Some(time));
                 } else {
                     self.volume_down = !muted;
                 }
@@ -1273,6 +1314,7 @@ fn main() {
         home_used: false,
         space_chord: None,
         volume_down: false,
+        bluetooth_chord: None,
         slot_key: None,
         view_changed: false,
     };
@@ -1344,6 +1386,7 @@ fn main() {
         match Hosts::load(settings::PART) {
             Ok(hosts) => {
                 say!("slots: {} active", hosts.active().name());
+                st.hosts_on_disk = hosts.to_text();
                 st.hosts = hosts;
             }
             Err(e) => {
@@ -1364,6 +1407,7 @@ fn main() {
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
+    let mut role_check = usbc::RoleCheck::default();
     let mut cable_at_start = None;
     let mut next_poll = 0.0;
     // Once more when Bluetooth has started too.
@@ -1537,6 +1581,13 @@ fn main() {
         // On every pass, to notice a quick change of cables.
         if is_reader {
             let a = tusb_attached(tusb.as_ref());
+            if let Some(chip) = tusb.as_ref().filter(|_| role_check.step(now(), a, Path::new(usbc::HOST_PORT).exists())) {
+                // Twice with a pause, as stock does.
+                let reset = sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET)
+                    .and_then(|_| { msleep(5); sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET) });
+                let ports: Vec<String> = fs::read_dir("/sys/bus/usb/devices").map_or(Vec::new(), |d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.starts_with("1-") && !n.contains(':')).collect());
+                say!("USB-C: host without a device, the chip chooses again (try {}): {reset:?}; devices on {ports:?}", role_check.tries());
+            }
             if last_attach == -2 && a >= 0 {
                 cable_at_start = Some(a == 2);
             }

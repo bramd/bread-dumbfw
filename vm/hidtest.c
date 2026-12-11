@@ -596,12 +596,21 @@ static void slots_test(int buttons)
     unsigned char on[CELLS], off[CELLS];
     /* Slot 2 is remembered, but with Bluetooth off its device can't come. */
     check(shows(BRAILLE_DISPLAY, 60000), "bluetooth off: the PC there from the start takes over", NULL);
+    /* A slot leaves Bluetooth off, and pairing needs it on. */
     home_command(2, 100);
+    sleep_ms(3500);
+    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "slot 2 again, bluetooth stays off");
+    home_command(2, 3300);
+    check_says("bluetooth off", 1000);
+    sleep_ms(3500);
+    tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 5000);
-    check(shows(SLOT(BT2, "⣶", "⣮⣵"), 20000), "slot 2 again, bluetooth on", NULL);
+    check(shows(SLOT(BT2, "⣶", "⣮⣵"), 20000), "slot 2, bluetooth switched on", NULL);
 
     volume_up(buttons);
-    check(shows(SAYS(BT4, NAME4), 5000), "volume up: past the empty slot 3", NULL);
+    check(shows(SAYS(BT3, EMPTY), 5000), "volume up: the empty slot 3 too", NULL);
+    volume_up(buttons);
+    check_shows(SAYS(BT4, NAME4), "volume up: slot 4");
     sleep_ms(2000);
     check(shows(SAYS(BT4, NAME4), 0), "for 3 s", NULL);
     sleep_ms(1500);
@@ -630,6 +639,8 @@ static void slots_test(int buttons)
     check(switched == 80, "bluetooth off and on 40 times", NULL);
 
     volume_up(buttons);
+    check_shows(SAYS(BT5, EMPTY), "volume up: slot 5");
+    volume_up(buttons);
     check_says("usb", 2000);
     sleep_ms(3000);
     check_shows(BRAILLE_DISPLAY, "usb: connected");
@@ -639,9 +650,15 @@ static void slots_test(int buttons)
     sleep_ms(500);
     check_shows(STATUS("⣤", "⣮⣵"), "usb has no name to show");
     volume_up(buttons);
-    check_shows(SAYS(BT2, NAME2), "volume up: round to slot 2");
+    check_shows(SAYS(BT1, EMPTY), "volume up: round to slot 1");
+    volume_up(buttons);
+    check_shows(SAYS(BT2, NAME2), "and slot 2");
+    tap(124, 50);
+    check_shows(SAYS(BT1, EMPTY), "volume down: slot 1");
     tap(124, 50);
     check_says("usb", 2000);
+    tap(124, 50);
+    check_shows(SAYS(BT5, EMPTY), "volume down: round to slot 5");
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
     scan(123, 1);
@@ -653,11 +670,11 @@ static void slots_test(int buttons)
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
-    check_says("bluetooth on", 5000);
     sleep_ms(2500);
     scan(124, 0);
     scan(123, 0);
-    sleep_ms(1500);
+    check_says("bluetooth on", 5000); /* on release: held longer it pairs */
+    sleep_ms(3500);
     check_shows(SLOT(BT4, "⣶", "⣮⣵"), "volume down before home: on, and no reboot");
 
     home_command(3, 100);
@@ -737,6 +754,16 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
+    scan(123, 1);
+    scan(124, 1);
+    sleep_ms(3300);
+    scan(124, 0);
+    scan(123, 0);
+    check_says("pairing", 1000);
+    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
+    tap(KEYBOARD_KEY, 50);
+    check_says("pairing stopped", 2000);
+    sleep_ms(3500);
     phone_test();
     home_command(5, 100);
     check_shows(SAYS(BT5, EMPTY), "back to slot 5");
@@ -772,8 +799,6 @@ static void failure_test(void)
     sleep_ms(3000);
     check_shows(STATUS("⠤", "⣎⣱"), "unsaved, but switched");
     home_command(2, 100);
-    check_says("bluetooth starting", 2000);
-    check_says("bluetooth failed", 30000);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");
     airplane_chord(100);
@@ -953,7 +978,9 @@ reader_keys:;
     scan(124, 1);
     scan(124, 0);
     check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
-    check_says("usb", 0); /* there is nothing else to go to */
+    /* To bt5 with Bluetooth, empty slot or not; without, there is nothing else to go to. */
+    home_command(6, 100);
+    check_says("usb", 2000);
     if (has_arg(argc, argv, "--sleep-test")) {
         home_command(1, 100);
         check_says("no bluetooth yet", 2000);

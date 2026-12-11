@@ -2,6 +2,7 @@
 //! What the display can belong to: five Bluetooth slots and USB. Each keeps its own braille,
 //! so that switching shows it at once. Times are in seconds, as from `now()`.
 
+use crate::hid::Protocol;
 use crate::sleep::HostOutput;
 use crate::status::Bluetooth;
 use crate::{partition, text_cells};
@@ -64,12 +65,14 @@ struct Host {
     cells: [u8; 40], // its braille, or FALLBACK until it sends any
     wrote: bool,
     output: HostOutput,
+    /// What it used since it connected.
+    protocol: Option<Protocol>,
 }
 
 impl Host {
     fn new() -> Host {
         let cells = text_cells(FALLBACK);
-        Host { connected: false, since: 0.0, cells, wrote: false, output: HostOutput::new(cells) }
+        Host { connected: false, since: 0.0, cells, wrote: false, output: HostOutput::new(cells), protocol: None }
     }
 }
 
@@ -121,11 +124,13 @@ pub struct Hosts {
     keys: Vec<(String, LinkKey)>,
     /// The slot, which is then the active one, and when it ends.
     pairing: Option<(usize, f64)>,
+    /// When the reader may start looking for the active slot's device.
+    look_from: f64,
 }
 
 impl Default for Hosts {
     fn default() -> Hosts {
-        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), keys: Vec::new(), pairing: None }
+        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), keys: Vec::new(), pairing: None, look_from: 0.0 }
     }
 }
 
@@ -135,8 +140,20 @@ impl Hosts {
     }
 
     pub fn select(&mut self, target: Target) {
+        self.select_from(target, 0.0);
+    }
+
+    /// The reader looks for the slot's device only from then on: going round with the volume
+    /// keys shouldn't wake each device on the way.
+    pub fn select_from(&mut self, target: Target, look_from: f64) {
         self.active = target;
         self.pairing = None;
+        self.look_from = look_from;
+    }
+
+    /// The device to look for now, if any.
+    pub fn wanted_address(&self, now: f64) -> Option<&str> {
+        self.active_address().filter(|_| now >= self.look_from)
     }
 
     /// Name of the device in the active slot; None for USB.
@@ -149,16 +166,10 @@ impl Hosts {
         })
     }
 
-    /// Where a volume key goes: round, past the slots without a device.
+    /// Where a volume key goes: round all slots and USB, empty slots too.
     pub fn step(&self, up: bool) -> Target {
         let (n, from) = (Target::ALL.len(), self.active.index());
-        (1..=n)
-            .map(|i| Target::ALL[if up { from + i } else { from + n - i } % n])
-            .find(|t| match t {
-                Target::Slot(s) => self.devices[*s].is_some(),
-                Target::Usb => true,
-            })
-            .unwrap_or(Target::Usb)
+        Target::ALL[if up { from + 1 } else { from + n - 1 } % n]
     }
 
     pub fn connected(&self, target: Target) -> bool {
@@ -171,7 +182,17 @@ impl Hosts {
         host.connected = connected;
         if !connected {
             (host.cells, host.wrote) = (text_cells(FALLBACK), false);
+            host.protocol = None;
         }
+    }
+
+    /// The host used this protocol. True when that is news for this connection.
+    pub fn heard(&mut self, target: Target, protocol: Protocol) -> bool {
+        self.hosts[target.index()].protocol.replace(protocol) != Some(protocol)
+    }
+
+    pub fn protocol(&self, target: Target) -> Option<Protocol> {
+        self.hosts[target.index()].protocol
     }
 
     /// In every slot it is in.
@@ -486,17 +507,39 @@ mod tests {
     }
 
     #[test]
-    fn volume_goes_round_past_empty_slots() {
+    fn volume_goes_round_all_slots() {
         let mut h = with_devices(&[1, 3]);
         let mut go = |up| {
             h.select(h.step(up));
             h.active()
         };
-        assert_eq!([go(true), go(true), go(true), go(true)], [Slot(1), Slot(3), Usb, Slot(1)]);
-        assert_eq!([go(false), go(false), go(false)], [Usb, Slot(3), Slot(1)]);
-        h.select(Slot(2)); // an empty one
-        assert_eq!((h.step(true), h.step(false)), (Slot(3), Slot(1)));
-        assert_eq!((Hosts::default().step(true), Hosts::default().step(false)), (Usb, Usb));
+        assert_eq!([go(true), go(true), go(true)], [Slot(0), Slot(1), Slot(2)]);
+        assert_eq!([go(true), go(true), go(true)], [Slot(3), Slot(4), Usb]);
+        assert_eq!([go(false), go(false)], [Slot(4), Slot(3)]);
+        assert_eq!((Hosts::default().step(true), Hosts::default().step(false)), (Slot(0), Slot(4)));
+    }
+
+    #[test]
+    fn follows_the_protocol_the_host_uses() {
+        let mut h = Hosts::default();
+        h.set_connected(Usb, true);
+        assert_eq!(h.protocol(Usb), None);
+        assert!(h.heard(Usb, Protocol::HumanWare));
+        assert!(!h.heard(Usb, Protocol::HumanWare));
+        assert!(h.heard(Usb, Protocol::Standard));
+        assert_eq!(h.protocol(Usb), Some(Protocol::Standard));
+        h.set_connected(Usb, false);
+        assert_eq!(h.protocol(Usb), None);
+    }
+
+    #[test]
+    fn looks_for_the_device_once_settled() {
+        let mut h = with_devices(&[1]);
+        h.keys.push((A.into(), LinkKey { kind: 7, value: [0; 16], pin_len: 0 }));
+        h.select_from(Slot(1), 13.0);
+        assert_eq!((h.wanted_address(12.9), h.wanted_address(13.0)), (None, Some(A)));
+        h.select(Slot(1));
+        assert_eq!(h.wanted_address(0.0), Some(A));
     }
 
     #[test]
