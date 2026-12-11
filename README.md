@@ -387,7 +387,9 @@ resets the reader to stock.
   its I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them; and the
   input limit set to what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it,
   after which the chip's Input Current Optimizer finds the most it gives without sagging.
-  A source offering the default leaves the chip's own D+/D- choice, 500 mA at a PC.
+  A source offering the default leaves the chip's own D+/D- choice, 500 mA at a PC;
+  when the offer drops back to it (or the TUSB320 stays unreadable for 10 s) the chip's
+  own limit is put back. If the chip keeps resetting the limit, it is set again each minute.
   The ILIM pin still caps the input. The log gets the source, the limits, VBUS and the
   current into the battery on every change and each minute with power. On the BI 40X, stock's
   `/etc/PowerManager.xml` enables charging by driving PA2 low and stops at 100%; unset,
