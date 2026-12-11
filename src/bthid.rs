@@ -9,7 +9,7 @@ use crate::bluez::{self, ev, op, Listener, Mgmt, PSM_SDP};
 use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
 use crate::hosts::{LinkKey, CONNECTIONS};
 use crate::sdp::{self, Services};
-use crate::{say, say_seldom, sys};
+use crate::{linklog, say, say_seldom, sys};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -131,6 +131,47 @@ enum Stage {
     Up(File),
 }
 
+const DIAGNOSIS_EVERY: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct Diagnosis {
+    next: Option<Instant>,
+    /// When the chip was asked; its answers are logged a moment later.
+    asked: Option<Instant>,
+    /// Per device (or the chip), its answers.
+    lines: Vec<(String, Vec<String>)>,
+    /// Links asked what their device can do.
+    known: Vec<u16>,
+    /// Packets sent per link since the last time.
+    sent: Vec<(u16, u32)>,
+    loops: u32,
+    /// Links that asked for 10 ms.
+    hasty: Vec<u16>,
+    ticks: u64,
+    since: Option<Instant>,
+}
+
+impl Diagnosis {
+    fn add(&mut self, who: String, text: String) {
+        match self.lines.iter_mut().find(|l| l.0 == who) {
+            Some(l) => l.1.push(text),
+            None => self.lines.push((who, vec![text])),
+        }
+    }
+}
+
+/// CPU time of the whole firmware, in ticks of 10 ms.
+fn cpu_ticks() -> u64 {
+    ticks_of(&std::fs::read_to_string("/proc/self/stat").unwrap_or_default())
+}
+
+fn ticks_of(stat: &str) -> u64 {
+    let after = stat.rsplit_once(") ").map_or("", |s| s.1);
+    let fields: Vec<&str> = after.split(' ').collect();
+    // utime and stime are fields 14 and 15, here 11 and 12.
+    fields.get(11).zip(fields.get(12)).map_or(0, |(u, s)| u.parse::<u64>().unwrap_or(0) + s.parse::<u64>().unwrap_or(0))
+}
+
 struct Client {
     address: String,
     control: File,
@@ -142,11 +183,13 @@ struct Client {
     /// The firmware was told it is connected. A newer connection of the same device takes
     /// this over, so that a device that connects again doesn't go and come back.
     told_up: bool,
+    /// The kernel's number for the link, once up.
+    handle: Option<u16>,
 }
 
 impl Client {
     fn new(address: String, control: File, stage: Stage) -> Client {
-        Client { address, control, stage, since: Instant::now(), to_control: Outbox::default(), to_interrupt: Outbox::default(), told_up: false }
+        Client { address, control, stage, since: Instant::now(), to_control: Outbox::default(), to_interrupt: Outbox::default(), told_up: false, handle: None }
     }
 }
 
@@ -243,9 +286,11 @@ struct Session {
     control: Listener,
     interrupt: Listener,
     askers: Vec<Asker>,
-    /// Links going to sleep (sniff) and back, and changing who leads: logged, to see what
-    /// makes keys and braille slow with two devices.
-    links: Option<bluez::LinkEvents>,
+    /// What the chip says and knows about links, logged, to see what makes keys and
+    /// braille slow with two devices.
+    links: Option<linklog::LinkLog>,
+    monitor: Option<linklog::Monitor>,
+    diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while: one we just sent away, which would come
     /// back at once, and one whose key we refused, while it may still have a link. With
     /// when that started and until when.
@@ -354,7 +399,9 @@ impl Session {
             control,
             interrupt,
             askers: Vec::new(),
-            links: bluez::LinkEvents::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
+            links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
+            monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
+            diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
             mgmt_errors: 0,
             clients: Vec::new(),
@@ -379,7 +426,9 @@ impl Session {
             while let Some((code, data)) = self.next_event() {
                 self.event(code, &data);
             }
+            self.diagnosis.loops += 1;
             self.link_events();
+            self.diagnose();
             if self.mgmt_errors >= MGMT_ERRORS {
                 say("bluetooth: the management socket keeps failing: hid stopped");
                 return false;
@@ -537,8 +586,11 @@ impl Session {
             add(f.as_raw_fd(), libc::POLLIN);
         }
         add(self.mgmt.as_raw_fd(), libc::POLLIN);
-        if let Some(links) = &self.links {
+        if let Some(links) = self.links.as_ref().filter(|l| l.alive()) {
             add(links.as_raw_fd(), libc::POLLIN);
+        }
+        if let Some(monitor) = self.monitor.as_ref().filter(|m| m.alive()) {
+            add(monitor.as_raw_fd(), libc::POLLIN);
         }
         if Instant::now() >= self.accept_pause {
             for fd in [self.sdp.as_raw_fd(), self.control.as_raw_fd(), self.interrupt.as_raw_fd()] {
@@ -592,25 +644,100 @@ impl Session {
         }
     }
 
-    /// Logs what the chip says about our devices' links. Others' are left out.
-    fn link_events(&self) {
+    /// The label of the device on a link, or the link's number.
+    fn on_link(&self, handle: u16) -> String {
+        let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle));
+        up.next().map_or(format!("link {handle}"), |c| self.reader.label(&c.address))
+    }
+
+    /// Logs what the chip says about links: news at once, answers to `diagnose` together.
+    fn link_events(&mut self) {
         let Some(links) = &self.links else { return };
-        while let Some(event) = links.next() {
-            let (address, what) = match event {
-                bluez::LinkEvent::Mode { handle, sniff_ms } => {
-                    let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)));
-                    let address = up.find(|c| bluez::link(self.mgmt.device(), &c.address).is_ok_and(|l| l.handle == handle)).map(|c| c.address.clone());
-                    (address, sniff_ms.map_or("awake".into(), |ms| format!("asleep, wakes every {ms} ms")))
+        let mut notes = Vec::new();
+        while let Some(note) = links.next() {
+            notes.push(note);
+        }
+        let signals = self.monitor.as_mut().map(|m| m.read()).unwrap_or_default();
+        for (handle, text) in signals {
+            say!("bluetooth: {} {text}", self.on_link(handle));
+        }
+        for note in notes {
+            match note {
+                linklog::Note::Link { handle, text, now: true } => say!("bluetooth: {} {text}", self.on_link(handle)),
+                linklog::Note::Link { handle, text, now: false } => self.diagnosis.add(self.on_link(handle), text),
+                linklog::Note::Chip { text, now: true } => say!("bluetooth: chip: {text}"),
+                linklog::Note::Chip { text, now: false } => self.diagnosis.add("chip".into(), text),
+                linklog::Note::Device { address, text } => {
+                    if self.client(&address).is_some() {
+                        say!("bluetooth: {} {text}", self.reader.label(&address));
+                    }
                 }
-                bluez::LinkEvent::Role { address, lead } => {
-                    let ours = self.client(&address).is_some();
-                    (ours.then_some(address), (if lead { "we lead now" } else { "it leads now" }).to_string())
+                linklog::Note::Sent(links) => {
+                    for (handle, packets) in links {
+                        match self.diagnosis.sent.iter_mut().find(|s| s.0 == handle) {
+                            Some(s) => s.1 += packets,
+                            None => self.diagnosis.sent.push((handle, packets)),
+                        }
+                    }
                 }
-            };
-            if let Some(address) = address {
-                say!("bluetooth: {} {what}", self.reader.label(&address));
             }
         }
+    }
+
+    /// Every so often while connected: asks the chip about every link and itself, and logs
+    /// the answers, the packets sent and how busy we were.
+    fn diagnose(&mut self) {
+        let now = Instant::now();
+        if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
+            self.diagnosis.asked = None;
+            for (who, parts) in std::mem::take(&mut self.diagnosis.lines) {
+                say!("bluetooth: {who}: {}", parts.join(", "));
+            }
+        }
+        let Some(links) = &self.links else { return };
+        let up: Vec<(String, u16)> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| Some((c.address.clone(), c.handle?))).collect();
+        // A link that ended is forgotten: a new one may get its number.
+        let handles: Vec<u16> = up.iter().map(|u| u.1).collect();
+        self.diagnosis.known.retain(|h| handles.contains(h));
+        // Every link asks for a turn every 10 ms, at once.
+        for h in &handles {
+            if !self.diagnosis.hasty.contains(h) {
+                links.haste(*h);
+                say!("bluetooth: link {h} asks for 10 ms");
+            }
+        }
+        self.diagnosis.hasty = handles.clone();
+        if up.is_empty() {
+            self.diagnosis.next = None;
+            return;
+        }
+        let next = *self.diagnosis.next.get_or_insert(now + Duration::from_secs(2));
+        if now < next {
+            return;
+        }
+        self.diagnosis.next = Some(now + DIAGNOSIS_EVERY);
+        self.diagnosis.asked = Some(now);
+        for (address, handle) in &up {
+            let first = !self.diagnosis.known.contains(handle);
+            if first {
+                self.diagnosis.known.push(*handle);
+                links.one_slot(*handle);
+            }
+            links.ask_link(*handle, first);
+            let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
+            let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
+            self.diagnosis.add(self.reader.label(address), format!("link {handle}, {sent} packets sent, {data}"));
+        }
+        links.scan_less();
+        links.ask_chip();
+        let d = &mut self.diagnosis;
+        d.sent.clear();
+        let (ticks, seconds) = (cpu_ticks(), d.since.map_or(0.0, |s| now.duration_since(s).as_secs_f64()));
+        let cpu = if seconds > 0.0 { format!("{:.0}%", ticks.saturating_sub(d.ticks) as f64 / 100.0 / seconds * 100.0) } else { "?".into() };
+        let load = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split(' ').next().map(String::from)).unwrap_or_default();
+        let text = format!("this thread woke {} times, firmware cpu {cpu}, load {load}", d.loops);
+        d.add("chip".into(), text);
+        (d.loops, d.ticks, d.since) = (0, ticks, Some(now));
     }
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
@@ -743,9 +870,14 @@ impl Session {
         client.stage = Stage::Up(interrupt);
         let (address, told) = (client.address.clone(), client.told_up);
         client.told_up = true;
-        // Who leads the link: with two devices, keys and braille were slow at times.
+        // Who leads the link and who called: with two devices that once made keys and
+        // braille slow, before every link asked for 10 ms (see diagnose).
+        self.diagnosis.next = Some(Instant::now() + Duration::from_secs(2));
         let role = match bluez::link(self.mgmt.device(), &address) {
-            Ok(l) => format!("{}, {}", if l.lead { "we lead" } else { "it leads" }, if l.ours { "we called" } else { "it called" }),
+            Ok(l) => {
+                self.clients[i].handle = Some(l.handle);
+                format!("{}, {}", if l.lead { "we lead" } else { "it leads" }, if l.ours { "we called" } else { "it called" })
+            }
             Err(e) => format!("role unknown: {e}"),
         };
         say!("bluetooth: {} {} ({role})", self.reader.label(&address), if told { "connected again" } else { "connected" });
@@ -896,6 +1028,13 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_time_from_stat() {
+        let stat = "123 (dumbfw (init)) S 0 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 3 0 5 1000 50";
+        assert_eq!(ticks_of(stat), 300);
+        assert_eq!(ticks_of(""), 0);
+    }
 
     #[test]
     fn control_channel() {

@@ -294,7 +294,7 @@ struct HciAddress {
 }
 
 /// A raw socket on hci `device`, for what the management API doesn't tell.
-fn hci_raw(device: u16) -> io::Result<File> {
+pub fn hci_raw(device: u16) -> io::Result<File> {
     let s = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
     let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device, channel: 0 };
     check(unsafe { libc::bind(s.as_raw_fd(), (&raw const a).cast(), size_of::<HciAddress>() as u32) })?;
@@ -312,63 +312,6 @@ pub fn link(device: u16, address: &str) -> io::Result<Link> {
     check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
     let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
     Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
-}
-
-/// What the chip says about a link changing: sleeping or not, and who leads.
-pub enum LinkEvent {
-    /// Sniff mode, waking every so many ms, or None: active.
-    Mode { handle: u16, sniff_ms: Option<u32> },
-    Role { address: String, lead: bool },
-}
-
-/// HCI events about links, as the chip sends them.
-pub struct LinkEvents(File);
-
-impl AsRawFd for LinkEvents {
-    fn as_raw_fd(&self) -> RawFd {
-        self.0.as_raw_fd()
-    }
-}
-
-impl LinkEvents {
-    pub fn open(device: u16) -> io::Result<LinkEvents> {
-        const SOL_HCI: libc::c_int = 0;
-        const HCI_FILTER: libc::c_int = 2;
-        const EVENT_PACKETS: u32 = 1 << 4;
-        const ROLE_CHANGE: u8 = 0x12;
-        const MODE_CHANGE: u8 = 0x14;
-        let s = hci_raw(device)?;
-        // struct hci_ufilter: packet types, events (a bit each), opcode.
-        let mut filter = [0u8; 16];
-        filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
-        let events = (1u32 << ROLE_CHANGE) | (1u32 << MODE_CHANGE);
-        filter[4..8].copy_from_slice(&events.to_le_bytes());
-        check(unsafe { libc::setsockopt(s.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) })?;
-        let flags = unsafe { libc::fcntl(s.as_raw_fd(), libc::F_GETFL) };
-        check(unsafe { libc::fcntl(s.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
-        Ok(LinkEvents(s))
-    }
-
-    /// The next one, if there is one now.
-    pub fn next(&self) -> Option<LinkEvent> {
-        loop {
-            let mut buf = [0u8; 64];
-            let n = (&self.0).read(&mut buf).ok()?;
-            // Packet type 4 (event), event code, length, then the event's parameters.
-            match &buf[..n] {
-                [4, 0x14, _, 0, low, high, mode, ilow, ihigh, ..] => {
-                    let handle = u16::from_le_bytes([*low, *high]) & 0x0fff;
-                    // In slots of 0.625 ms.
-                    let sniff_ms = (*mode == 2).then(|| u16::from_le_bytes([*ilow, *ihigh]) as u32 * 5 / 8);
-                    return Some(LinkEvent::Mode { handle, sniff_ms });
-                }
-                [4, 0x12, _, 0, a @ ..] if a.len() >= 7 => {
-                    return Some(LinkEvent::Role { address: address_text(&a[..6]), lead: a[6] == 0 });
-                }
-                _ => continue, // failed, or of no interest
-            }
-        }
-    }
 }
 
 /// Only for devices we have a key of, and encrypted.

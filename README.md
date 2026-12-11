@@ -414,10 +414,18 @@ resets the reader to stock.
     cause (refused connections, ended links, ignored reports) are logged once a minute at
     most, with a count. If the management socket keeps failing, the service stops and
     says so.
-  - With two devices connected, keys and braille were slow at times. The reader follows
-    both links' leads (asking to lead didn't help: Windows takes the lead anyway), so the
-    log says per connection who leads and who called, and when a link goes to sleep
-    (sniff) or wakes, to see what makes the difference.
+  - With two devices connected, the PC got braille half as fast once the reader had
+    called the iPhone (a write every 68 ms instead of 30). Asking to lead didn't help.
+    What does: every link asks the chip for a turn every 10 ms (QoS and flow
+    specification, best effort), uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1;
+    a report is under 54 bytes), and page scan runs every 2.56 s instead of 1.28 s.
+  - For finding out such things, the log says per connection who leads and who called,
+    what the chip reports of the link (mode, packets, QoS, quality, channels) every
+    10 s, how much went in and out per service, and every channel request. Saving the
+    log also writes `dumbfw-hci.btsnoop`, every Bluetooth packet of the session for
+    Wireshark: device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
+    PINs, passkeys and names are blanked, and data keeps only its headers, so nothing
+    typed or read is in it.
   - One connection serves every slot the device is in.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
