@@ -194,24 +194,17 @@ impl Session {
         let listen = |psm, secure| Listener::with(psm, secure).map_err(|e| format!("channel {psm}: {e}"));
         let (sdp, control, interrupt) = (listen(PSM_SDP, false)?, listen(PSM_CONTROL, true)?, listen(PSM_INTERRUPT, true)?);
         let wanted = reader.wanted();
-        // No way to compare numbers, so pairing needs none. A peripheral, keyboard, as stock.
-        const NO_INPUT_OUTPUT: u8 = 3;
-        let mut hid = [0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
+        let mut hid = vec![0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
         hid[12..14].copy_from_slice(&sdp::HID_SERVICE.to_le_bytes());
-        let commands: [(&str, u16, &[u8]); 10] = [
-            ("simple pairing", op::SET_SIMPLE_PAIRING, &[1]),
-            ("secure connections", op::SET_SECURE_CONNECTIONS, &[1]),
-            ("not pairing", op::SET_BONDABLE, &[0]),
-            ("io capability", op::SET_IO_CAPABILITY, &[NO_INPUT_OUTPUT]),
-            ("name", op::SET_NAME, &bluez::name_params(&visible_name(product))),
-            ("no services", op::REMOVE_UUID, &[0; 16]), // of the last time
-            ("service", op::ADD_UUID, &hid),
-            ("class", op::SET_CLASS, &[5, 0x40]),
-            ("keys", op::LOAD_LINK_KEYS, &key_params(&wanted.keys)),
-            ("connectable", op::SET_CONNECTABLE, &[1]),
+        let ours = [
+            ("no services", op::REMOVE_UUID, vec![0; 16]), // of the last time
+            ("service", op::ADD_UUID, hid),
+            ("class", op::SET_CLASS, bluez::CLASS_KEYBOARD.to_vec()),
+            ("keys", op::LOAD_LINK_KEYS, key_params(&wanted.keys)),
+            ("connectable", op::SET_CONNECTABLE, vec![1]),
         ];
-        for (what, opcode, params) in commands {
-            if let Err(e) = mgmt.command(opcode, params) {
+        for (what, opcode, params) in bluez::peripheral_setup(&visible_name(product), false).into_iter().chain(ours) {
+            if let Err(e) = mgmt.command(opcode, &params) {
                 // Without the others, something still works.
                 if matches!(opcode, op::LOAD_LINK_KEYS | op::SET_CONNECTABLE | op::SET_BONDABLE) {
                     return Err(format!("{what}: {e}"));

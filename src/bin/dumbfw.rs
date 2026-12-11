@@ -11,11 +11,12 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
+use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::usbc;
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
+use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -26,23 +27,12 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, OnceLock};
 
-const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
-const FFS: &str = "/dev/ffs-hid";
+#[path = "dumbfw/usb.rs"]
+mod usb;
+
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
-/// Not a HumanWare key: Home switches to the status and back, or held, is our exit.
-const HOME_CODE: u8 = 255;
 /// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
 const OK_SCAN: usize = 127;
-/// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
-const VOLUME_DOWN_CODE: u8 = 254;
-/// HumanWare's Space. Both space bars have it.
-const SPACE_CODE: u8 = 10;
-/// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
-const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
-/// Keys that go down within this many seconds before Home belong to its chord.
-const CHORD: f64 = 1.0;
-/// Home with a command key, held this long, pairs instead.
-const PAIRING_HOLD: f64 = 3.0;
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -178,6 +168,21 @@ impl Shared {
         self.send_usb_keys();
         self.send_bluetooth_keys();
         say!("view: {} {}", self.hosts.active().name(), if self.host_view() { "host" } else { "status" });
+    }
+
+    /// A key the host may know went down or up. Two keys share Space, so it counts presses.
+    fn count_key(&mut self, code: u8, down: bool) {
+        let held = &mut self.pressed[code as usize];
+        let changed = if down {
+            *held += 1;
+            *held == 1
+        } else {
+            *held = held.saturating_sub(1);
+            *held == 0
+        };
+        if changed {
+            if self.hosts.active() == Target::Usb { self.send_usb_keys() } else { self.send_bluetooth_keys() }
+        }
     }
 
     /// The PC on USB gets the keys again.
@@ -767,169 +772,28 @@ fn handle_output(from: Target, r: &[u8]) {
     }
 }
 
-fn put(dir: &str, name: &str, value: &str) -> Option<()> {
-    let path = format!("{dir}/{name}");
-    dumbfw::write_file(&path, value).map_err(|e| say!("cannot write {path}: {e}")).ok()
-}
-
-fn setup_gadget(m: &Model) -> Option<File> {
-    for dir in ["", "/strings/0x409", "/configs/c.1", "/configs/c.1/strings/0x409", "/functions/ffs.hid"] {
-        let _ = fs::create_dir(format!("{GADGET}{dir}"));
-    }
-    let strings = format!("{GADGET}/strings/0x409");
-    put(GADGET, "idVendor", "0x1c71")?;
-    put(GADGET, "idProduct", &format!("0x{:04x}", m.pid))?;
-    put(GADGET, "bcdDevice", "0x0100")?;
-    put(GADGET, "bcdUSB", "0x0200")?;
-    put(&strings, "manufacturer", "Humanware")?;
-    put(&strings, "product", m.product)?;
-    put(&strings, "serialnumber", hid::SERIAL)?;
-    put(&format!("{GADGET}/configs/c.1"), "MaxPower", "500")?;
-    put(&format!("{GADGET}/configs/c.1/strings/0x409"), "configuration", "HID")?;
-    let link = format!("{GADGET}/configs/c.1/ffs.hid");
-    if let Err(e) = std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.hid"), &link) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            say!("cannot link function: {e}");
-            return None;
-        }
-    }
-    let _ = fs::create_dir(FFS);
-    if let Err(e) = sys::mount("hid", FFS, "functionfs", 0, "") {
-        if e.raw_os_error() != Some(libc::EBUSY) {
-            say!("cannot mount functionfs: {e}");
-            return None;
-        }
-    }
-    let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).ok()?;
-    let descs = hid::ffs_descriptors(fw().report_desc.len());
-    let strs = hid::ffs_strings();
-    if raw_write(&ep0, &descs).ok() != Some(descs.len()) || raw_write(&ep0, &strs).ok() != Some(strs.len()) {
-        say!("FunctionFS descriptors rejected: {}", std::io::Error::last_os_error());
-        return None;
-    }
-    let udc = fs::read_dir("/sys/class/udc")
-        .ok()
-        .and_then(|mut d| d.find_map(|e| e.ok()))
-        .map(|e| e.file_name().to_string_lossy().into_owned());
-    let Some(udc) = udc else {
-        say("no USB device controller to bind");
-        return None;
-    };
-    put(GADGET, "UDC", &udc)?;
-    say!("gadget 1c71:{:04x} \"{}\" bound to {udc}", m.pid, m.product);
-    Some(ep0)
-}
-
-fn handle_setup(ep0: &File, req: &[u8]) {
-    let (kind, request) = (req[0], req[1]);
-    let value = u16::from_le_bytes([req[2], req[3]]);
-    let len = u16::from_le_bytes([req[6], req[7]]) as usize;
-    let reply = |data: &[u8]| {
-        if let Err(e) = raw_write(ep0, &data[..data.len().min(len)]) {
-            say!("ep0 reply failed: {e}");
-        }
-    };
-    match (kind, request) {
-        (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
-        (0xa1, 0x01) => match value {
-            // GET_REPORT
-            0x0301 => {
-                heard(Target::Usb);
-                return reply(&hid::caps_report(cells()));
-            }
-            0x0104 => {
-                let r = hid::keys_report(&fw().state.lock().unwrap().usb_keys());
-                return reply(&r);
-            }
-            v => say!("GET_REPORT 0x{v:04x} not supported"),
-        },
-        (0x21, 0x09) if len <= 256 => {
-            // SET_REPORT
-            let mut buf = [0u8; 256];
-            if let Ok(n) = raw_read(ep0, &mut buf[..len]) {
-                handle_output(Target::Usb, &buf[..n]);
-            }
-            return;
-        }
-        (0x21, 0x0a | 0x0b) => {
-            // SET_IDLE, SET_PROTOCOL: acknowledge
-            let _ = raw_read(ep0, &mut []);
-            return;
-        }
-        _ => {}
-    }
-    // FunctionFS stalls when the data stage is driven the wrong way.
-    if kind & 0x80 != 0 {
-        let _ = raw_read(ep0, &mut []);
-    } else {
-        let _ = raw_write(ep0, &[]);
-    }
-}
-
-fn open_ep(n: u32) -> Option<File> {
-    OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep{n}")).ok()
-}
-
-fn out_thread() {
-    let ep = open_ep(2);
-    let mut buf = [0u8; 64];
-    loop {
-        match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
-            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, &buf[..n]),
-            _ => msleep(100), // endpoint not enabled: host not configured yet
-        }
-    }
-}
-
-/// Sends the latest key state whenever it changes. Writes block until the host
-/// polls, so they live here and not in the main loop.
-fn in_thread() {
-    let ep = open_ep(1);
-    loop {
-        let r = {
-            let mut st = fw().keys_changed.wait_while(fw().state.lock().unwrap(), |s| !s.keys_dirty).unwrap();
-            st.keys_dirty = false;
-            hid::keys_report(&st.usb_keys())
-        };
-        if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
-            fw().state.lock().unwrap().host_alive = true;
-        } else {
-            msleep(100);
-            fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
-        }
-    }
-}
-
 fn mark_keys_dirty() {
     fw().state.lock().unwrap().send_usb_keys();
 }
 
-struct Keys {
-    map: [u8; 128],
-    scan_down: [bool; 128],
-    down_since: [f64; 128],
-    sent: [bool; 128],  // the host knows it is down
-    muted: [bool; 128], // pressed while the cells were off, or along with such a key
-    reported: [bool; 128],
-    woke_button: Option<u16>, // a button held since the cells were off
-    home_down: bool,
-    home_since: f64,
-    home_alone: bool,    // no other key since its last press: held, it is the exit
-    home_used: bool,     // in a chord since its last press, so it does nothing by itself
-    space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
-    volume_down: bool, // held, and not with Home: it works when released
-    bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
-    slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
-    view_changed: bool, // the main loop updates the cells
-}
+/// The keys' way into the firmware: each call takes the lock once, as before the keys
+/// had their own file, and none is held across another call.
+struct Real;
 
-impl Keys {
-    /// The main loop updates the cells, and no host knows of a key that is down: also when the
-    /// view didn't change after all, as when a chord was refused.
-    fn other_view(&mut self) {
-        (self.sent, self.view_changed) = ([false; 128], true);
+impl Firmware for Real {
+    fn key_down(&mut self) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        if st.pressed != [0; 256] {
+        st.presses = st.presses.wrapping_add(1);
+        (st.sleep.asleep(), st.activity())
+    }
+
+    fn stop_pairing(&mut self) -> bool {
+        fw().state.lock().unwrap().stop_pairing()
+    }
+
+    fn release_host_keys(&mut self, always: bool) {
+        let mut st = fw().state.lock().unwrap();
+        if always || st.pressed != [0; 256] {
             st.pressed = [0; 256];
             st.send_usb_keys();
             st.send_bluetooth_keys();
@@ -938,219 +802,78 @@ impl Keys {
 
     fn show(&mut self, on_status: bool) {
         fw().state.lock().unwrap().show(on_status);
-        self.other_view();
     }
 
-    fn select(&mut self, target: Target) {
-        select(target, 0.0);
-        self.other_view();
+    fn host_view(&mut self) -> bool {
+        fw().state.lock().unwrap().host_view()
     }
 
-    /// Looks for the device once the slot's name has gone, so passing a slot wakes nothing.
-    fn volume(&mut self, up: bool) {
-        let target = {
-            let st = fw().state.lock().unwrap();
-            // Without Bluetooth only USB is there.
-            if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
-        };
-        select(target, NOTICE);
-        self.other_view();
+    fn select(&mut self, target: Target, settle: bool) {
+        select(target, if settle { NOTICE } else { 0.0 });
     }
 
-    /// A PC came or left. It takes over from a slot without a connection.
-    fn set_usb(&mut self, connected: bool, may_take_over: bool) {
-        let (active, take_over) = {
-            let mut st = fw().state.lock().unwrap();
-            st.hosts.set_connected(Target::Usb, connected);
-            st.host_alive &= connected;
-            (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
-        };
-        if take_over {
-            self.select(Target::Usb);
-        } else if active {
-            self.show(false);
-        }
+    fn step(&mut self, up: bool) -> Target {
+        let st = fw().state.lock().unwrap();
+        // Without Bluetooth only USB is there.
+        if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
     }
 
-    /// A key of the chord was released, or it was held long enough to pair.
-    fn slot_chord(&mut self, time: f64) {
-        match self.slot_key.take() {
-            Some((Target::Slot(slot), since)) if time - since >= PAIRING_HOLD => {
-                pair(slot);
-                self.other_view();
-            }
-            Some((target, _)) => self.select(target),
-            None => {}
-        }
+    fn active(&mut self) -> Target {
+        fw().state.lock().unwrap().hosts.active()
     }
 
-    /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
-    /// the active slot. On USB there is nothing to pair.
-    fn bluetooth_chord_done(&mut self, time: f64) {
-        match self.bluetooth_chord.take() {
-            Some(since) if time - since >= PAIRING_HOLD => {
-                let active = fw().state.lock().unwrap().hosts.active();
-                if let Target::Slot(slot) = active {
-                    pair(slot);
-                    self.other_view();
-                }
-            }
-            Some(_) => toggle_bluetooth(),
-            None => {}
-        }
-    }
-
-    /// Events were lost, perhaps releases: from here on all keys count as up.
-    fn release_all(&mut self) {
-        (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
-        (self.space_chord, self.slot_key, self.volume_down, self.bluetooth_chord) = (None, None, false, None);
+    fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        st.pressed = [0; 256];
-        st.send_usb_keys();
-        st.send_bluetooth_keys();
+        st.hosts.set_connected(Target::Usb, connected);
+        st.host_alive &= connected;
+        (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
     }
 
-    /// `time` is when it happened: a busy main loop may see it later.
-    fn handle_scan(&mut self, raw: i32, time: f64) {
-        let scan = (raw & 0x7f) as usize;
-        let down = raw & 0x80 != 0;
-        let code = self.map[scan];
-        let asleep = down && {
-            let mut st = fw().state.lock().unwrap();
-            let asleep = st.sleep.asleep();
-            st.presses = st.presses.wrapping_add(1);
-            self.view_changed |= st.activity();
-            asleep
-        };
-        if self.scan_down[scan] == down {
-            return;
+    fn pair(&mut self, slot: usize) {
+        pair(slot);
+    }
+
+    fn toggle_bluetooth(&mut self) {
+        toggle_bluetooth();
+    }
+
+    fn toggle_airplane(&mut self) {
+        toggle_airplane();
+    }
+
+    fn toggle_perkins(&mut self) {
+        toggle_perkins();
+    }
+
+    fn switch(&mut self, switch: Switch) {
+        match switch {
+            Switch::Connection => fw().state.lock().unwrap().device_notice(),
+            Switch::Bluetooth => toggle_bluetooth(),
+            Switch::Keyboard => toggle_perkins(),
         }
-        self.scan_down[scan] = down;
-        if down {
-            self.down_since[scan] = time;
-            self.home_alone = false;
-        }
-        // With the cells off a key wakes them at most, and while pairing it only stops that: the
-        // whole chord, until all its keys are up.
-        let stopped = down && fw().state.lock().unwrap().stop_pairing();
-        let muted = if down { asleep || stopped || self.woke_button.is_some() || self.muted.contains(&true) } else { self.muted[scan] };
-        self.muted[scan] = down && muted;
-        if code == 0 {
-            if !std::mem::replace(&mut self.reported[scan], true) {
-                say!("unmapped scan code {scan}");
-            }
-            return;
-        }
-        if code == HOME_CODE && down {
-            // Not a key that has been down for long: if it is stuck, there must still be an exit.
-            let chord: Vec<usize> = (0..128).filter(|&s| s != scan && self.scan_down[s] && time - self.down_since[s] < CHORD).collect();
-            (self.home_alone, self.home_used) = (chord.is_empty(), false);
-            // Nobody presses two keys at exactly the same time, so a command key may come first.
-            // The host has seen it then.
-            let mut commands = chord.iter().map(|&s| self.map[s]).filter(|c| COMMAND_KEYS.contains(c));
-            if let (Some(c), None, false) = (commands.next(), commands.next(), muted) {
-                self.slot_key = Target::nth((c - COMMAND_KEYS.start()) as usize).map(|t| (t, time));
-                self.home_used = true;
-            }
-            if !muted && self.volume_down && chord.iter().any(|&s| self.map[s] == VOLUME_DOWN_CODE) {
-                (self.home_used, self.volume_down, self.bluetooth_chord) = (true, false, Some(time));
-            }
-        }
-        // Home with one space bar, pressed shortly, switches the braille keyboard, with both
-        // airplane mode. Home then does nothing else.
-        if code == HOME_CODE || code == SPACE_CODE {
-            let spaces = (0..128).filter(|&s| self.map[s] == SPACE_CODE && self.scan_down[s]).count();
-            // One that was down before Home is the host's.
-            if down && !muted && (spaces == 2 || code == SPACE_CODE) && (code == HOME_CODE || self.home_down) {
-                (self.space_chord, self.home_used) = (Some((spaces == 2, time)), true);
-            } else if !down {
-                match self.space_chord.take() {
-                    Some((both, since)) if time - since < 1.0 => if both { toggle_airplane() } else { toggle_perkins() },
-                    _ => {}
-                }
-            }
-        }
-        // Home with a command key: a slot or USB.
-        if COMMAND_KEYS.contains(&code) && down && self.home_down && !muted {
-            self.home_used = true;
-            let target = Target::nth((code - COMMAND_KEYS.start()) as usize);
-            // Two of them are a mistake.
-            self.slot_key = if self.slot_key.is_none() { target.map(|t| (t, time)) } else { None };
-            return;
-        }
-        if !down && (code == HOME_CODE || COMMAND_KEYS.contains(&code)) {
-            self.slot_chord(time);
-        }
-        if !down && (code == HOME_CODE || code == VOLUME_DOWN_CODE) {
-            self.bluetooth_chord_done(time);
-        }
-        if code == HOME_CODE {
-            // Longer is an exit that was called off.
-            if !down && !muted && !self.home_used && time - self.home_since < 1.0 {
-                let host_view = fw().state.lock().unwrap().host_view();
-                self.show(host_view);
-            }
-            self.home_down = down;
-            self.home_since = time;
-            return;
-        }
-        if code == VOLUME_DOWN_CODE {
-            if down {
-                say!("button {}", sys::key_name(KEY_VOLUMEDOWN));
-                // With Home, in either order, it switches Bluetooth.
-                if !muted && self.home_down {
-                    (self.home_used, self.bluetooth_chord) = (true, Some(time));
-                } else {
-                    self.volume_down = !muted;
-                }
-            } else if std::mem::take(&mut self.volume_down) {
-                self.volume(false);
-            }
-            return;
-        }
-        if code == SPACE_CODE && down && self.home_down {
-            return;
-        }
+    }
+
+    fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
-        if down {
-            if muted {
-                return;
-            }
-            // What is under the message can't be seen, so the key only takes the message away.
-            if ROUTING_KEYS.contains(&code) && st.message.take().is_some() {
-                self.view_changed = true;
-                return;
-            }
-            if !st.host_view() {
-                if let Some(switch) = st.switch_at(code) {
-                    drop(st);
-                    return match switch {
-                        Switch::Connection => fw().state.lock().unwrap().device_notice(),
-                        Switch::Bluetooth => toggle_bluetooth(),
-                        Switch::Keyboard => toggle_perkins(),
-                    };
-                }
-                self.view_changed |= st.status_key(code);
-                return;
-            }
-            if st.settings.blocks(code) {
-                return;
-            }
-            self.sent[scan] = true;
-        } else if !std::mem::take(&mut self.sent[scan]) {
-            return; // the host never saw the press, or already saw it released
+        // What is under the message can't be seen, so the key only takes the message away.
+        if ROUTING_KEYS.contains(&code) && st.message.take().is_some() {
+            return Press::Taken(true);
         }
-        let held = &mut st.pressed[code as usize];
-        let changed = if down {
-            *held += 1;
-            *held == 1
-        } else {
-            *held = held.saturating_sub(1);
-            *held == 0
-        };
-        if changed {
-            if st.hosts.active() == Target::Usb { st.send_usb_keys() } else { st.send_bluetooth_keys() }
+        if !st.host_view() {
+            return match st.switch_at(code) {
+                Some(switch) => Press::Switch(switch),
+                None => Press::Taken(st.status_key(code)),
+            };
         }
+        if st.settings.blocks(code) {
+            return Press::Taken(false);
+        }
+        st.count_key(code, true);
+        Press::ToHost
+    }
+
+    fn release(&mut self, code: u8) {
+        fw().state.lock().unwrap().count_key(code, false);
     }
 }
 
@@ -1302,24 +1025,7 @@ fn main() {
             keymap_path = stick_map;
         }
     }
-    let mut keys = Keys {
-        map: [0; 128],
-        scan_down: [false; 128],
-        down_since: [0.0; 128],
-        sent: [false; 128],
-        muted: [false; 128],
-        reported: [false; 128],
-        woke_button: None,
-        home_down: false,
-        home_since: 0.0,
-        home_alone: false,
-        home_used: false,
-        space_chord: None,
-        volume_down: false,
-        bluetooth_chord: None,
-        slot_key: None,
-        view_changed: false,
-    };
+    let mut keys = Keys::default();
     match fs::read_to_string(&keymap_path) {
         Ok(text) => {
             let (map, n) = hid::parse_keymap(&text);
@@ -1361,12 +1067,12 @@ fn main() {
         sys::sync();
     }
 
-    let Some(ep0) = setup_gadget(model) else {
+    let Some(ep0) = usb::setup_gadget(model) else {
         announce("err usb");
         dumbfw::stop_here();
     };
-    std::thread::spawn(out_thread);
-    std::thread::spawn(in_thread);
+    std::thread::spawn(usb::out_thread);
+    std::thread::spawn(usb::in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
@@ -1442,12 +1148,12 @@ fn main() {
             let n = raw_read(&ep0, &mut buf).unwrap_or(0);
             for ev in buf[..n].chunks_exact(12) {
                 match ev[8] {
-                    4 => handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
+                    4 => usb::handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
                     2 => {
                         // FUNCTIONFS_ENABLE
                         say("usb connected");
                         if !fw().state.lock().unwrap().hosts.connected(Target::Usb) {
-                            keys.set_usb(true, usb_takes_over(now() - ready, cable_at_start));
+                            keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
                         }
                         mark_keys_dirty(); // host sees the current state, even if empty
                         (usb_up, usb_changed) = (true, now());
@@ -1475,7 +1181,7 @@ fn main() {
                     continue;
                 }
                 if ok_is_home && ev.code == KEY_OK {
-                    keys.handle_scan(OK_SCAN as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                    keys.handle_scan(&mut Real, OK_SCAN as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
                     continue;
                 }
                 if ev.value == 1 {
@@ -1490,7 +1196,7 @@ fn main() {
                 }
                 let woke = keys.woke_button == Some(ev.code);
                 if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke {
-                    keys.volume(ev.code == KEY_VOLUMEUP);
+                    keys.volume(&mut Real, ev.code == KEY_VOLUMEUP);
                 }
                 if woke && ev.value == 0 {
                     keys.woke_button = None;
@@ -1514,11 +1220,11 @@ fn main() {
         if p[1].revents & libc::POLLIN != 0 {
             for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
                 match (ev.kind, ev.code) {
-                    (EV_MSC, MSC_SCAN) => keys.handle_scan(ev.value, ev.time),
+                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, ev.value, ev.time),
                     (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
                     (EV_SYN, SYN_DROPPED) => {
                         say("keypad events lost");
-                        keys.release_all();
+                        keys.release_all(&mut Real);
                         confirm_down = false;
                     }
                     _ => {}
@@ -1526,7 +1232,7 @@ fn main() {
             }
         }
         if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
-            keys.slot_chord(now());
+            keys.slot_chord(&mut Real, now());
         }
         {
             let mut st = fw().state.lock().unwrap();
@@ -1550,7 +1256,7 @@ fn main() {
         }
         let connected = fw().state.lock().unwrap().hosts.connected(Target::Usb);
         if connected && !usb_up && now() - usb_changed >= 0.5 {
-            keys.set_usb(false, false);
+            keys.set_usb(&mut Real, false, false);
         }
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
@@ -1600,7 +1306,7 @@ fn main() {
                 // The cable is gone, so no settling time: beep now.
                 if a == 0 && usb_up {
                     (usb_up, usb_changed) = (false, 0.0);
-                    keys.set_usb(false, false);
+                    keys.set_usb(&mut Real, false, false);
                 }
                 last_attach = a;
             }
@@ -1611,7 +1317,7 @@ fn main() {
             };
             if a == 2 && alive {
                 say("usb still connected");
-                keys.set_usb(true, usb_takes_over(now() - ready, cable_at_start));
+                keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
                 mark_keys_dirty();
                 (usb_up, usb_changed) = (true, now());
             }
@@ -1626,7 +1332,7 @@ fn main() {
             keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
             if keypad.is_some() {
                 say("keypad opened");
-                keys.release_all();
+                keys.release_all(&mut Real);
                 confirm_down = false;
             }
         }
