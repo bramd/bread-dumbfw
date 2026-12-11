@@ -1229,6 +1229,9 @@ fn main() {
     let forced_model = arg("--model");
     if is_reader {
         dumbfw::reader_init();
+        // The BI 40X's codec driver needs 0.4 s to start, so it is a module: loading it
+        // here, in the background, means the kernel didn't wait for it before init.
+        std::thread::spawn(sound::load_drivers);
     }
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
@@ -1301,11 +1304,8 @@ fn main() {
         keys.map[OK_SCAN] = HOME_CODE;
     }
     let route = sound::route(model.eeprom);
-    // In the background: USB doesn't wait for it.
+    // In the background: USB doesn't wait for it. No sound at start-up, only for connections.
     let beeper = route.map(sound::start);
-    if let Some(b) = &beeper {
-        let _ = b.send(sound::Cue::Ready);
-    }
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     if have_stick {

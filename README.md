@@ -122,7 +122,7 @@ On the stick:
 The built-in key map is the BI 40X one, recorded on a real reader. For other models,
 put `dumbfw-keymap.txt` from the key tester on the stick too.
 
-1. The cells show `boot` and three rising notes sound, then `log saved` for 3 s: the boot log
+1. The cells show `boot`, then `log saved` for 3 s: the boot log
    and `dmesg` are in `dumbfw-log.txt` on the stick, which can come out. Then the
    status line appears.
 2. Connect the PC. The cells show `braille display` until the screen reader sends
@@ -400,7 +400,12 @@ Chosen:
 - No crypto self-tests: 0.65 s at every boot.
 - The codec, keypad and USB host drivers start alongside the rest.
 - usb-storage looks at a stick at once instead of after 1 s.
-- The start-up sound plays in the background.
+- The codec driver is a module (about 0.3 s, measured without the codec): the RT5640 driver
+  waits 400 ms after switching on the codec's supply, as its datasheet asks, and the
+  kernel waits for built-in drivers before it starts the firmware. dumbfw loads the
+  module in the background at once, and a beep waits up to 3 s for the card. Module
+  support makes the kernel 95 KB bigger, the module adds 29 KB to the RAM disk.
+- No start-up sound: only connecting and disconnecting beep.
 - Pseudo terminals, JFS, GPT partitions and SysV IPC are left out.
 
 Reading from the stick and unpacking, in ms (kernel 6.2 MB, RAM disk 2.5 MB):
@@ -418,12 +423,6 @@ bzip2 weren't measured: the test unpacked them wrongly. LZ4 may beat LZO slightl
 larger size.
 
 Not chosen, for later:
-- **The codec as a module (about 0.4 s):** the RT5640 driver waits 400 ms after
-  switching on the codec's supply, as its datasheet asks. Even when it starts alongside
-  the rest, the kernel waits for it before it starts the firmware. Built as a module and
-  loaded by the firmware in the background, the wait would overlap the firmware's own
-  start. That needs module support in the kernel, the module in the RAM disk, and the
-  sound waiting for the card.
 - **A shorter codec wait (up to 0.4 s):** a kernel patch, but against the datasheet.
 - **No jitter entropy source (0.35 s):** it tests itself at boot. Bluetooth's ECDH needs
   the kernel's DRBG, which always brings it along as a second, independent source of

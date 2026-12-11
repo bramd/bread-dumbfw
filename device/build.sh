@@ -56,7 +56,14 @@ for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISAB
     BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
-$kmake -j"$JOBS" zImage $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+codecs="rl6231 rt5640"
+for codec in $codecs; do
+    grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
+done
+$kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+for codec in $codecs; do
+    ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
+done
 
 uboot=$(fetch_source uboot "$WORK/uboot")
 if [ ! -x "$WORK/fw_printenv" ]; then
@@ -100,7 +107,11 @@ for image in dumbfw keytest bttest; do
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
     bluetooth=$WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin
     case $image in
-    dumbfw) echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec" ;;
+    dumbfw)
+        echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec"
+        printf 'dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\n' >>"$WORK/$image.spec"
+        for codec in $codecs; do echo "file /lib/modules/snd-soc-$codec.ko $WORK/snd-soc-$codec.ko 0644 0 0" >>"$WORK/$image.spec"; done
+        ;;
     bttest) mkdir "$dir/bttest" && cp "$bluetooth" "$dir/bttest/sdio-laird-5.5.59.5.bin" ;;
     esac
     if [ $image != keytest ]; then
