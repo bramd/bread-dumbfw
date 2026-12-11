@@ -1138,6 +1138,7 @@ fn main() {
     let mut role_check = usbc::RoleCheck::default();
     let mut cable_at_start = None;
     let mut next_poll = 0.0;
+    let mut next_gauge_log = 0.0;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
     let (mut power_down, mut power_since) = (false, 0.0);
@@ -1402,6 +1403,17 @@ fn main() {
             const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
             say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
             last_charge_state = cs;
+        }
+        // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
+        // voltage, 0x16 the drain rate if the RT9428 has the MAX17048's CRATE.
+        if gauge.is_some() && now() >= next_gauge_log {
+            next_gauge_log = now() + 60.0;
+            let word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg)).map_or("----".into(), |v| format!("{v:04x}"));
+            let (asleep, bt) = {
+                let st = fw().state.lock().unwrap();
+                (st.sleep.asleep(), st.bluetooth)
+            };
+            say!("gauge 02={} 04={} 16={} asleep={asleep} bt={bt:?} attach={last_attach} power={last_power:?}", word(0x02), word(0x04), word(0x16));
         }
         {
             let mut st = fw().state.lock().unwrap();
