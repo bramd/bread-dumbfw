@@ -414,6 +414,10 @@ resets the reader to stock.
     cause (refused connections, ended links, ignored reports) are logged once a minute at
     most, with a count. If the management socket keeps failing, the service stops and
     says so.
+  - A device that connects is asked to let the reader lead the link. Otherwise the device
+    leads, and with two connected the radio has to follow both in turn: keys and braille
+    were slower after some starts, and fast again after Bluetooth off and on, when the
+    reader called. The log says per connection who leads and who called.
   - One connection serves every slot the device is in.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640

@@ -155,6 +155,10 @@ impl Mgmt {
         Ok(Mgmt { socket, device, events: VecDeque::new() })
     }
 
+    pub fn device(&self) -> u16 {
+        self.device
+    }
+
     /// Waits until the kernel has asked the chip what it is. Before that it refuses commands.
     pub fn open_ready(device: u16, limit: Duration) -> Result<Mgmt, String> {
         let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
@@ -273,6 +277,40 @@ impl L2capAddress {
     }
 }
 
+/// Asks a device that connects to let us lead the link (be its central). A device that
+/// connects becomes the central otherwise, and with two of them our radio has to follow
+/// both in turn: keys and braille went slower. A device may refuse; the link works anyway.
+/// Before `require_key`: this old option also sets the security level, to low.
+fn lead(s: &File) -> io::Result<()> {
+    const SOL_L2CAP: libc::c_int = 6;
+    const L2CAP_LM: libc::c_int = 3;
+    const L2CAP_LM_MASTER: u32 = 1;
+    let mode = L2CAP_LM_MASTER;
+    check(unsafe { libc::setsockopt(s.as_raw_fd(), SOL_L2CAP, L2CAP_LM, (&raw const mode).cast(), 4) }).map(|_| ())
+}
+
+/// Whether we lead the link to `address`, and whether we made it, from the kernel.
+pub fn link_role(device: u16, address: &str) -> io::Result<(bool, bool)> {
+    #[repr(C)]
+    struct Address {
+        family: u16,
+        device: u16,
+        channel: u16,
+    }
+    let s = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
+    let a = Address { family: libc::AF_BLUETOOTH as u16, device, channel: 0 };
+    check(unsafe { libc::bind(s.as_raw_fd(), (&raw const a).cast(), size_of::<Address>() as u32) })?;
+    // hci_conn_info_req: the address and link type (ACL), then at 8 hci_conn_info: handle,
+    // address, type, out (we made it), state, link_mode (bit 0: we lead).
+    let mut req = [0u8; 8 + 16];
+    req[..6].copy_from_slice(&address_bytes(address));
+    req[6] = 1;
+    const HCIGETCONNINFO: u32 = 0x8004_48d5;
+    check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
+    let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
+    Ok((link_mode & 1 != 0, req[17] != 0))
+}
+
 /// Only for devices we have a key of, and encrypted.
 fn require_key(s: &File) -> io::Result<()> {
     const SOL_BLUETOOTH: libc::c_int = 274;
@@ -331,6 +369,7 @@ impl Listener {
         // Non-blocking: a channel can go between poll and accept, and accept must not wait then.
         let s = socket(libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK, BTPROTO_L2CAP)?;
         if secure {
+            lead(&s)?;
             require_key(&s)?;
         }
         let a = L2capAddress::new([0; 6], psm);

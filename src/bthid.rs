@@ -714,7 +714,12 @@ impl Session {
         client.stage = Stage::Up(interrupt);
         let (address, told) = (client.address.clone(), client.told_up);
         client.told_up = true;
-        say!("bluetooth: {} {}", self.reader.label(&address), if told { "connected again" } else { "connected" });
+        // Who leads the link, for slow keys or braille: we should, see bluez::lead.
+        let role = match bluez::link_role(self.mgmt.device(), &address) {
+            Ok((lead, ours)) => format!("{}, {}", if lead { "we lead" } else { "it leads" }, if ours { "we called" } else { "it called" }),
+            Err(e) => format!("role unknown: {e}"),
+        };
+        say!("bluetooth: {} {} ({role})", self.reader.label(&address), if told { "connected again" } else { "connected" });
         // It has the key now, so its name can be trusted.
         if let Some((_, name)) = self.names.iter().find(|n| n.0 == address) {
             self.reader.named(&address, name);
