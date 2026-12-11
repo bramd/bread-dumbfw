@@ -48,8 +48,25 @@ pub fn route(model: &str) -> Option<Route> {
 /// Starts the player thread; cues play one after another, never blocking the caller.
 pub fn start(route: Route) -> Sender<Cue> {
     let (tx, rx) = channel::<Cue>();
-    std::thread::spawn(move || rx.into_iter().for_each(|cue| play_now(route, cue)));
+    std::thread::spawn(move || {
+        warm_up(route);
+        rx.into_iter().for_each(|cue| play_now(route, cue))
+    });
     tx
+}
+
+/// The first playback starts the codec's clocks, which took so long that the first tone of
+/// the first cue went missing on a BI 40X, even after 500 ms of lead silence. So a speaker
+/// plays silence once at start, and every cue can begin as quickly.
+fn warm_up(route: Route) {
+    if route == Route::Piezo {
+        return;
+    }
+    let begin = std::time::Instant::now();
+    match speaker_ready(route).and_then(|()| play(&vec![0; 2 * RATE as usize / 10])) {
+        Ok(()) => crate::say!("sound: speaker ready in {} ms", begin.elapsed().as_millis()),
+        Err(e) => crate::say!("sound: speaker not warmed up: {e}"),
+    }
 }
 
 /// Plays a cue on this thread and logs the outcome.
@@ -161,9 +178,9 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
     }
 }
 
-fn speaker(route: Route, cue: Cue) -> io::Result<()> {
-    // Set once and left on: switching the speaker off and on around each beep cut or
-    // lost beeps on a BI 40X, and the kernel powers the amp down between streams anyway.
+/// The mixer, set once and left on: switching the speaker off and on around each beep cut
+/// or lost beeps on a BI 40X, and the kernel powers the amp down between streams anyway.
+fn speaker_ready(route: Route) -> io::Result<()> {
     static MIXER_SET: AtomicBool = AtomicBool::new(false);
     if !MIXER_SET.load(Ordering::Relaxed) {
         wait_for_card();
@@ -178,12 +195,14 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
             None => MIXER_SET.store(true, Ordering::Relaxed),
         }
     }
+    Ok(())
+}
+
+fn speaker(route: Route, cue: Cue) -> io::Result<()> {
+    speaker_ready(route)?;
     // Lead silence covers the amp powering up (BI 40X): without it the tone starts
-    // mid-wave and clicks. The first playback also starts the codec clocks, so it waits longer:
-    // after 200 ms a first beep wasn't heard on a BI 40X.
-    static PLAYED: AtomicBool = AtomicBool::new(false);
-    let lead_ms = if PLAYED.swap(true, Ordering::Relaxed) { 100 } else { 500 };
-    play(&tone_pcm(cue, lead_ms))
+    // mid-wave and clicks.
+    play(&tone_pcm(cue, 100))
 }
 
 const RATE: u32 = 48000;
