@@ -10,6 +10,7 @@ The firmware logs the RT9428 fuel gauge once a minute: the raw 0x02 (cell voltag
 0x04 (charge) words, then the reader's state as key=value. Each run of samples in one
 state gets a straight-line fit; the table adds up the runs per state. Samples with
 external power (power=Some(true)) are listed too, but don't measure drain.
+The unattended test (`dumbfw-power-test` on the stick) labels its warm-up test=warmup.
 
 The gauge is voltage-based: it gives relative drain rates, not milliamps. Compare
 states and builds over the same stretch of battery, in A-B-A order."""
