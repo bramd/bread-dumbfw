@@ -14,6 +14,7 @@ use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::usbc;
+use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD};
@@ -903,6 +904,17 @@ fn battery(gauge: Option<&File>) -> Option<u8> {
     gauge.and_then(|f| sys::i2c_read_byte(f, 4)).map(|raw| (raw as u32 * 117 / 100).min(100) as u8)
 }
 
+struct I2cChip<'a>(&'a File);
+
+impl charger::Chip for I2cChip<'_> {
+    fn read(&mut self, reg: u8) -> Option<u8> {
+        sys::i2c_read_byte(self.0, reg)
+    }
+    fn write(&mut self, reg: u8, value: u8) -> bool {
+        sys::i2c_write_byte(self.0, reg, value).is_ok()
+    }
+}
+
 /// BQ25895 REG0B. CHRG_STAT: 0 not charging, 1 pre-charge, 2 fast charging, 3 done.
 /// PG_STAT: whether there is external power.
 fn charge_state(charger: Option<&File>) -> Option<(u8, bool)> {
@@ -1084,6 +1096,14 @@ fn main() {
         say("cannot drive PA2: the battery won't charge");
     }
     let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
+    let mut charge_control = Charger::default();
+    // Which USB-C controller: only a TUSB320's current mode is used for charging.
+    let usbc_known = is_reader && model.eeprom == "_HWBI40" && {
+        let name = tusb.as_ref().map_or("absent".into(), |t| charger::usbc_name(&(0..8).map(|r| sys::i2c_read_byte(t, r)).collect::<Vec<_>>()));
+        let known = charger::usbc_known(&name);
+        say!("USB-C controller: {name}{}", if known { "" } else { ", not the TUSB320 we know: its current offer is not used" });
+        known
+    };
     fw().state.lock().unwrap().message = None;
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
@@ -1361,6 +1381,12 @@ fn main() {
                     charge_on = want;
                     say!("charging {} at {b}%", if want { "enabled" } else { "disabled" });
                 }
+            }
+        }
+        if let Some(chip) = charger.as_ref().filter(|_| model.eeprom == "_HWBI40") {
+            let offer = if last_attach == 2 && usbc_known { tusb.as_ref().and_then(|t| sys::i2c_read_byte(t, 8)) } else { None };
+            for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer)) {
+                say(&line);
             }
         }
         let charger_now = charge_state(charger.as_ref());

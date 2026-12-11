@@ -383,8 +383,13 @@ resets the reader to stock.
   which writes `0xA5000001` to the shutdown controller (`shutdowncmd`), or boots stock
   in charge mode when USB power is present. We write that register directly. The
   bootloader locks the SoC watchdog off (WDT_MR is write-once), so softdog is ours.
-  The BQ25895 charger keeps the settings stock's driver gave it (4.096 V, 1984 mA,
-  its own I2C watchdog off), so no driver is needed. On the BI 40X, stock's
+  The BQ25895 charger is kept as stock's kernel driver keeps it (`src/charger.rs`):
+  its I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them; and the
+  input limit set to what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it,
+  after which the chip's Input Current Optimizer finds the most it gives without sagging.
+  A source offering the default leaves the chip's own D+/D- choice, 500 mA at a PC.
+  The ILIM pin still caps the input. The log gets the source, the limits, VBUS and the
+  current into the battery on every change and each minute with power. On the BI 40X, stock's
   `/etc/PowerManager.xml` enables charging by driving PA2 low and stops at 100%; unset,
   the pin's pull-up keeps the charger off. We do the same, charging again below 95%
   (stock's restart point is unknown). The RT9428 fuel gauge is read over `/dev/i2c-0`
