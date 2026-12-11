@@ -11,7 +11,7 @@
 //! normal program (the QEMU test), it only bridges the gadget.
 
 use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
-use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
+use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::usbc;
 use dumbfw::bthid::{self, Service, Wanted};
@@ -26,8 +26,9 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, OnceLock};
 
-const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
-const FFS: &str = "/dev/ffs-hid";
+#[path = "dumbfw/usb.rs"]
+mod usb;
+
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// Not a HumanWare key: Home switches to the status and back, or held, is our exit.
 const HOME_CODE: u8 = 255;
@@ -767,139 +768,6 @@ fn handle_output(from: Target, r: &[u8]) {
     }
 }
 
-fn put(dir: &str, name: &str, value: &str) -> Option<()> {
-    let path = format!("{dir}/{name}");
-    dumbfw::write_file(&path, value).map_err(|e| say!("cannot write {path}: {e}")).ok()
-}
-
-fn setup_gadget(m: &Model) -> Option<File> {
-    for dir in ["", "/strings/0x409", "/configs/c.1", "/configs/c.1/strings/0x409", "/functions/ffs.hid"] {
-        let _ = fs::create_dir(format!("{GADGET}{dir}"));
-    }
-    let strings = format!("{GADGET}/strings/0x409");
-    put(GADGET, "idVendor", "0x1c71")?;
-    put(GADGET, "idProduct", &format!("0x{:04x}", m.pid))?;
-    put(GADGET, "bcdDevice", "0x0100")?;
-    put(GADGET, "bcdUSB", "0x0200")?;
-    put(&strings, "manufacturer", "Humanware")?;
-    put(&strings, "product", m.product)?;
-    put(&strings, "serialnumber", hid::SERIAL)?;
-    put(&format!("{GADGET}/configs/c.1"), "MaxPower", "500")?;
-    put(&format!("{GADGET}/configs/c.1/strings/0x409"), "configuration", "HID")?;
-    let link = format!("{GADGET}/configs/c.1/ffs.hid");
-    if let Err(e) = std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.hid"), &link) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            say!("cannot link function: {e}");
-            return None;
-        }
-    }
-    let _ = fs::create_dir(FFS);
-    if let Err(e) = sys::mount("hid", FFS, "functionfs", 0, "") {
-        if e.raw_os_error() != Some(libc::EBUSY) {
-            say!("cannot mount functionfs: {e}");
-            return None;
-        }
-    }
-    let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).ok()?;
-    let descs = hid::ffs_descriptors(fw().report_desc.len());
-    let strs = hid::ffs_strings();
-    if raw_write(&ep0, &descs).ok() != Some(descs.len()) || raw_write(&ep0, &strs).ok() != Some(strs.len()) {
-        say!("FunctionFS descriptors rejected: {}", std::io::Error::last_os_error());
-        return None;
-    }
-    let udc = fs::read_dir("/sys/class/udc")
-        .ok()
-        .and_then(|mut d| d.find_map(|e| e.ok()))
-        .map(|e| e.file_name().to_string_lossy().into_owned());
-    let Some(udc) = udc else {
-        say("no USB device controller to bind");
-        return None;
-    };
-    put(GADGET, "UDC", &udc)?;
-    say!("gadget 1c71:{:04x} \"{}\" bound to {udc}", m.pid, m.product);
-    Some(ep0)
-}
-
-fn handle_setup(ep0: &File, req: &[u8]) {
-    let (kind, request) = (req[0], req[1]);
-    let value = u16::from_le_bytes([req[2], req[3]]);
-    let len = u16::from_le_bytes([req[6], req[7]]) as usize;
-    let reply = |data: &[u8]| {
-        if let Err(e) = raw_write(ep0, &data[..data.len().min(len)]) {
-            say!("ep0 reply failed: {e}");
-        }
-    };
-    match (kind, request) {
-        (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
-        (0xa1, 0x01) => match value {
-            // GET_REPORT
-            0x0301 => {
-                heard(Target::Usb);
-                return reply(&hid::caps_report(cells()));
-            }
-            0x0104 => {
-                let r = hid::keys_report(&fw().state.lock().unwrap().usb_keys());
-                return reply(&r);
-            }
-            v => say!("GET_REPORT 0x{v:04x} not supported"),
-        },
-        (0x21, 0x09) if len <= 256 => {
-            // SET_REPORT
-            let mut buf = [0u8; 256];
-            if let Ok(n) = raw_read(ep0, &mut buf[..len]) {
-                handle_output(Target::Usb, &buf[..n]);
-            }
-            return;
-        }
-        (0x21, 0x0a | 0x0b) => {
-            // SET_IDLE, SET_PROTOCOL: acknowledge
-            let _ = raw_read(ep0, &mut []);
-            return;
-        }
-        _ => {}
-    }
-    // FunctionFS stalls when the data stage is driven the wrong way.
-    if kind & 0x80 != 0 {
-        let _ = raw_read(ep0, &mut []);
-    } else {
-        let _ = raw_write(ep0, &[]);
-    }
-}
-
-fn open_ep(n: u32) -> Option<File> {
-    OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep{n}")).ok()
-}
-
-fn out_thread() {
-    let ep = open_ep(2);
-    let mut buf = [0u8; 64];
-    loop {
-        match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
-            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, &buf[..n]),
-            _ => msleep(100), // endpoint not enabled: host not configured yet
-        }
-    }
-}
-
-/// Sends the latest key state whenever it changes. Writes block until the host
-/// polls, so they live here and not in the main loop.
-fn in_thread() {
-    let ep = open_ep(1);
-    loop {
-        let r = {
-            let mut st = fw().keys_changed.wait_while(fw().state.lock().unwrap(), |s| !s.keys_dirty).unwrap();
-            st.keys_dirty = false;
-            hid::keys_report(&st.usb_keys())
-        };
-        if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
-            fw().state.lock().unwrap().host_alive = true;
-        } else {
-            msleep(100);
-            fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
-        }
-    }
-}
-
 fn mark_keys_dirty() {
     fw().state.lock().unwrap().send_usb_keys();
 }
@@ -1361,12 +1229,12 @@ fn main() {
         sys::sync();
     }
 
-    let Some(ep0) = setup_gadget(model) else {
+    let Some(ep0) = usb::setup_gadget(model) else {
         announce("err usb");
         dumbfw::stop_here();
     };
-    std::thread::spawn(out_thread);
-    std::thread::spawn(in_thread);
+    std::thread::spawn(usb::out_thread);
+    std::thread::spawn(usb::in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
@@ -1442,7 +1310,7 @@ fn main() {
             let n = raw_read(&ep0, &mut buf).unwrap_or(0);
             for ev in buf[..n].chunks_exact(12) {
                 match ev[8] {
-                    4 => handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
+                    4 => usb::handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
                     2 => {
                         // FUNCTIONFS_ENABLE
                         say("usb connected");
