@@ -79,6 +79,42 @@ macro_rules! say {
     ($($arg:tt)*) => { $crate::say(&format!($($arg)*)) };
 }
 
+/// Lines that anyone in range can cause over and over: each once a minute at most, then how
+/// often it came meanwhile. Few kinds at a time: past that many, new ones are left out.
+static SELDOM: Mutex<Vec<(String, f64, u32)>> = Mutex::new(Vec::new());
+const SELDOM_KINDS: usize = 32;
+const SELDOM_EVERY: f64 = 60.0;
+
+pub fn say_seldom(line: &str) {
+    let t = now();
+    let mut out = Vec::new();
+    {
+        let mut seen = SELDOM.lock().unwrap_or_else(|e| e.into_inner());
+        // A kind is kept for a minute after it was said; then how often it came meanwhile.
+        seen.retain(|(l, said, more)| {
+            let keep = t - said < SELDOM_EVERY;
+            if !keep && *more > 0 {
+                out.push(format!("{l} ({more} times more in a minute)"));
+            }
+            keep
+        });
+        match seen.iter().position(|(l, ..)| l == line) {
+            Some(i) => seen[i].2 += 1,
+            None if seen.len() >= SELDOM_KINDS => {}
+            None => {
+                seen.push((line.into(), t, 0));
+                out.push(line.into());
+            }
+        }
+    }
+    out.iter().for_each(|l| say(l));
+}
+
+#[macro_export]
+macro_rules! say_seldom {
+    ($($arg:tt)*) => { $crate::say_seldom(&format!($($arg)*)) };
+}
+
 pub fn log_text() -> String {
     LOG.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
 }

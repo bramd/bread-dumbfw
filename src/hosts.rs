@@ -10,8 +10,9 @@ use crate::{partition, text_cells};
 pub const SLOTS: usize = 5;
 /// On the cells while connected, until the screen reader sends braille.
 pub const FALLBACK: &str = "braille display";
-/// Bluetooth devices connected at a time.
-pub const CONNECTIONS: usize = 1;
+/// Bluetooth devices connected at a time: the active one, and one more that stays connected
+/// in the background, its braille kept, so that going back to it is instant.
+pub const CONNECTIONS: usize = 2;
 /// A screen reader gets this long to send braille. Until then its connection counts as in use.
 const SETTLING: f64 = 30.0;
 /// Pairing stops by itself after this.
@@ -83,11 +84,30 @@ struct Device {
 }
 
 impl Device {
-    /// On one line of the file, whatever the device calls itself.
     fn new(address: &str, name: &str) -> Device {
-        let name: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
-        Device { address: address.into(), name: name.trim().into() }
+        Device { address: address.into(), name: shown_name(name) }
     }
+}
+
+/// A name the device chose, made safe to show and to keep on one line of the file, after
+/// what RFC 8266 (PRECIS, nicknames) leaves out: no control or format characters (direction
+/// changes, zero width), line and paragraph separators, private use or noncharacters; any
+/// space is one plain space. Braille patterns stay. Not done: Unicode normalization, and
+/// refusing unassigned characters, which would need Unicode's tables in the firmware.
+fn shown_name(name: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}' // format and separators
+                | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}' // private use
+                | '\u{fdd0}'..='\u{fdef}') // noncharacters, with those ending in fffe and ffff:
+            || (c as u32) & 0xfffe == 0xfffe
+    };
+    let words: Vec<String> = name.split(char::is_whitespace).map(|w| w.chars().filter(|&c| !hidden(c)).collect()).collect();
+    let joined = words.iter().filter(|w| !w.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ");
+    joined.chars().take(80).collect::<String>().trim_end().into()
 }
 
 /// What both sides know after pairing, as the kernel gives it.
@@ -213,6 +233,20 @@ impl Hosts {
             .collect();
         others.dedup();
         self.active_address() == Some(address) || others.len() < CONNECTIONS
+    }
+
+    /// How much a connected device should stay when a third one comes: 2 for the active slot's,
+    /// 1 for one a screen reader uses or that just connected, 0 for one that sits idle.
+    pub fn keep(&self, address: &str, now: f64) -> u8 {
+        let active = match self.active {
+            Target::Slot(s) => self.devices[s].as_ref().is_some_and(|d| d.address == address),
+            Target::Usb => false,
+        };
+        let in_use = (0..SLOTS).any(|s| {
+            let h = &self.hosts[s];
+            self.devices[s].as_ref().is_some_and(|d| d.address == address) && h.connected && (h.wrote || now - h.since < SETTLING)
+        });
+        if active { 2 } else { u8::from(in_use) }
     }
 
     /// The slot to go to for a device that connected by itself. None if it is the active one,
@@ -493,6 +527,15 @@ fn is_address(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_as_shown() {
+        assert_eq!(shown_name("Davy\u{2019}s iPhone"), "Davy\u{2019}s iPhone");
+        assert_eq!(shown_name(" a\u{3000}\tb\n\u{a0}c "), "a b c");
+        assert_eq!(shown_name("pa\u{200b}ired:\u{202e} x\u{e000}\u{feff}\u{1b}"), "paired: x");
+        assert_eq!(shown_name("\u{2801}\u{fffe}\u{10ffff}"), "\u{2801}");
+        assert_eq!(shown_name(&"abc ".repeat(30)).len(), 80 - 1); // no space at the end
+    }
     use Target::{Slot, Usb};
 
     const A: &str = "00:00:5E:00:53:01";
@@ -586,7 +629,7 @@ mod tests {
         assert_eq!(h.device_name(), Some("empty"));
         h.start_pairing(3, 200.0);
         assert!(h.paired(A, " Zoë's\nphone ", KEY));
-        assert_eq!(h.device_name(), Some("Zoë'sphone"));
+        assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
     }
 
@@ -620,7 +663,8 @@ mod tests {
     #[test]
     fn devices_that_connect_by_themselves() {
         let mut h = Hosts::default();
-        for (slot, address) in [(0, A), (1, B), (2, A)] {
+        const C: &str = "00:00:5E:00:53:0C";
+        for (slot, address) in [(0, A), (1, B), (2, A), (3, C)] {
             h.start_pairing(slot, 0.0);
             h.paired(address, "PC", KEY);
         }
@@ -630,11 +674,19 @@ mod tests {
         h.set_device_connected(A, true, 100.0);
         assert!(h.connected(Slot(0)) && h.connected(Slot(2)));
         assert!(h.may_connect(A, 110.0)); // again: the old connection may be dead
-        // Its screen reader gets some time to start, and then keeps the connection.
-        assert!(!h.may_connect(B, 110.0) && h.may_connect(B, 131.0));
+        // Room for a second, in the background.
+        assert!(h.may_connect(B, 110.0));
+        h.set_device_connected(B, true, 110.0);
+        // A third: their screen readers get some time to start, and then keep the connections.
+        assert!(!h.may_connect(C, 120.0) && h.may_connect(C, 141.0));
         h.write(Slot(0), 0, &[1]);
-        assert!(!h.may_connect(B, 131.0));
+        assert!(h.may_connect(C, 141.0));
+        // If one has to go for C: B, idle, before A, in use.
+        assert_eq!((h.keep(A, 141.0), h.keep(B, 141.0), h.keep(C, 141.0)), (1, 0, 0));
+        h.write(Slot(1), 0, &[1]);
+        assert!(!h.may_connect(C, 141.0));
         h.select(Slot(1)); // now we want it
+        assert_eq!((h.keep(A, 141.0), h.keep(B, 141.0)), (1, 2));
         assert!(h.may_connect(B, 131.0));
         assert_eq!(h.taken_over_by(B, 131.0), None);
         h.select(Slot(2));

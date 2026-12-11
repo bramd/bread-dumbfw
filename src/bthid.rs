@@ -6,10 +6,11 @@
 //! (`Reader::wanted`) and brings the kernel there.
 
 use crate::bluez::{self, ev, op, Listener, Mgmt, PSM_SDP};
-use crate::hid::{PSM_CONTROL, PSM_INTERRUPT};
+use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
 use crate::hosts::{LinkKey, CONNECTIONS};
 use crate::sdp::{self, Services};
-use crate::{say, sys};
+use crate::{say, say_seldom, sys};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,14 @@ const ASKERS: usize = 4;
 const ASKER_IDLE: Duration = Duration::from_secs(5);
 /// After a failed accept, as when out of file descriptors, the listeners rest this long.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
+const SENT_AWAY: Duration = Duration::from_secs(60);
+const REFUSED_KEY: Duration = Duration::from_secs(10);
+const MGMT_ERRORS: u32 = 5;
+/// Shunned devices kept in mind; the one we want waits at least this long.
+const SHUNNED: usize = 16;
+const SHUNNED_TARGET: Duration = Duration::from_secs(1);
+/// An SDP channel that may make room for a newer one.
+const ASKER_QUIET: Duration = Duration::from_secs(1);
 
 pub struct Wanted {
     pub pairing: bool,
@@ -48,9 +57,13 @@ pub trait Reader: Sync {
     fn reports(&self) -> Vec<(String, Vec<u8>)>;
     /// What a device asks for. Kinds: 1 input, 3 feature.
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>>;
-    fn output(&self, address: &str, report: &[u8]);
+    /// A report from a device: an output report, or with `feature` a feature report.
+    fn output(&self, address: &str, feature: bool, report: &[u8]);
     /// Whether a device that connects by itself is welcome.
     fn welcome(&self, address: &str) -> bool;
+    /// How much a connected device should stay, when one has to go: 2 for the active slot's,
+    /// 1 for one in use, 0 for one that sits idle.
+    fn keep(&self, address: &str) -> u8;
     fn connected(&self, address: &str, connected: bool);
     /// Returns whether it was still wanted.
     fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool;
@@ -88,8 +101,11 @@ impl Service {
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || match Session::new(number, product, reader) {
             Ok(mut session) => {
-                session.run(&stopped);
+                let broken = !session.run(&stopped);
                 session.close();
+                if broken {
+                    reader.failed();
+                }
             }
             Err(e) => {
                 say!("bluetooth: no hid: {e}");
@@ -120,6 +136,97 @@ struct Client {
     control: File,
     stage: Stage,
     since: Instant,
+    /// Answers on the control channel, and input reports on the interrupt channel.
+    to_control: Outbox,
+    to_interrupt: Outbox,
+    /// The firmware was told it is connected. A newer connection of the same device takes
+    /// this over, so that a device that connects again doesn't go and come back.
+    told_up: bool,
+}
+
+impl Client {
+    fn new(address: String, control: File, stage: Stage) -> Client {
+        Client { address, control, stage, since: Instant::now(), to_control: Outbox::default(), to_interrupt: Outbox::default(), told_up: false }
+    }
+}
+
+/// An SDP channel: who, when it last asked something, and its answers still to go.
+struct Asker {
+    channel: File,
+    address: String,
+    last: Instant,
+    out: Outbox,
+}
+
+impl Asker {
+    /// Answers what it asks. False when it has to go: closed, broken or long idle.
+    fn serve(&mut self, services: &Services) -> bool {
+        match bluez::receive(&self.channel, Duration::ZERO) {
+            // Answers that had to wait go now, else poll would keep waking for them.
+            Ok(None) => self.out.flush(&self.channel).is_ok() && (self.idle() < ASKER_IDLE || self.out.waiting()),
+            Ok(Some(request)) if !request.is_empty() => {
+                self.last = Instant::now();
+                let Some(answer) = services.answer(&request, bluez::send_limit(&self.channel)) else { return false };
+                self.out.send(&self.channel, answer).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    fn idle(&self) -> Duration {
+        self.last.elapsed()
+    }
+}
+
+/// What still has to go on one channel. The one thread never waits for a device: a channel
+/// whose queue is full keeps its packets here, in order, and the others go on.
+#[derive(Default)]
+struct Outbox {
+    packets: VecDeque<Vec<u8>>,
+    /// Since when nothing could go.
+    stuck: Option<Instant>,
+}
+
+/// How long a channel may take nothing before the device is dropped: time enough to renew
+/// encryption. And how much may wait for it.
+const STUCK: Duration = Duration::from_secs(1);
+const WAITING: usize = 64;
+
+impl Outbox {
+    fn push(&mut self, packet: Vec<u8>) {
+        self.packets.push_back(packet);
+    }
+
+    /// After what waits, as far as it goes now.
+    fn send(&mut self, f: &File, packet: Vec<u8>) -> Result<(), String> {
+        self.push(packet);
+        self.flush(f)
+    }
+
+    fn waiting(&self) -> bool {
+        !self.packets.is_empty()
+    }
+
+    /// Sends what the kernel takes now. Err when the channel is broken or stuck.
+    fn flush(&mut self, f: &File) -> Result<(), String> {
+        while let Some(p) = self.packets.front() {
+            match bluez::try_send(f, p) {
+                Ok(true) => {
+                    self.packets.pop_front();
+                    self.stuck = None;
+                }
+                Ok(false) => {
+                    let since = *self.stuck.get_or_insert_with(Instant::now);
+                    if since.elapsed() > STUCK || self.packets.len() > WAITING {
+                        return Err(format!("nothing could go for {} ms", since.elapsed().as_millis()));
+                    }
+                    return Ok(());
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(())
+    }
 }
 
 enum Fate {
@@ -135,8 +242,13 @@ struct Session {
     sdp: Listener,
     control: Listener,
     interrupt: Listener,
-    /// SDP channels and when each last asked something.
-    askers: Vec<(File, Instant)>,
+    askers: Vec<Asker>,
+    /// Devices whose channels we refuse for a while: one we just sent away, which would come
+    /// back at once, and one whose key we refused, while it may still have a link. With
+    /// when that started and until when.
+    shunned: Vec<(String, Instant, Instant)>,
+    /// Errors in a row on the management socket.
+    mgmt_errors: u32,
     clients: Vec<Client>,
     /// From the link's remote name request, before any pairing: only applied to slots once
     /// the device has shown it has the key.
@@ -159,7 +271,14 @@ fn peer(address: &str) -> Vec<u8> {
     p
 }
 
+/// Key kinds the kernel takes: one more and it refuses all of them. Debug keys never.
+const DEBUG_KEY: u8 = 3;
+fn usable(key: &LinkKey) -> bool {
+    key.kind <= 8 && key.kind != DEBUG_KEY
+}
+
 fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
+    let keys: Vec<_> = keys.iter().filter(|k| usable(&k.1)).collect();
     let mut v = vec![0]; // no debug keys
     v.extend((keys.len() as u16).to_le_bytes());
     for (address, key) in keys {
@@ -194,6 +313,10 @@ impl Session {
         let listen = |psm, secure| Listener::with(psm, secure).map_err(|e| format!("channel {psm}: {e}"));
         let (sdp, control, interrupt) = (listen(PSM_SDP, false)?, listen(PSM_CONTROL, true)?, listen(PSM_INTERRUPT, true)?);
         let wanted = reader.wanted();
+        let unusable = wanted.keys.iter().filter(|k| !usable(&k.1)).count();
+        if unusable > 0 {
+            say!("bluetooth: {unusable} keys of a kind we don't use left out");
+        }
         // No way to compare numbers, so pairing needs none. A peripheral, keyboard, as stock.
         const NO_INPUT_OUTPUT: u8 = 3;
         let mut hid = [0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
@@ -228,6 +351,8 @@ impl Session {
             control,
             interrupt,
             askers: Vec::new(),
+            shunned: Vec::new(),
+            mgmt_errors: 0,
             clients: Vec::new(),
             names: Vec::new(),
             accept_pause: Instant::now(),
@@ -240,24 +365,23 @@ impl Session {
         })
     }
 
-    fn run(&mut self, stop: &AtomicBool) {
+    /// Until told to stop. False when it can't go on.
+    fn run(&mut self, stop: &AtomicBool) -> bool {
         while !stop.load(Ordering::Relaxed) {
             self.follow();
             self.wait();
             self.send();
+            self.flush();
             while let Some((code, data)) = self.next_event() {
                 self.event(code, &data);
             }
+            if self.mgmt_errors >= MGMT_ERRORS {
+                say("bluetooth: the management socket keeps failing: hid stopped");
+                return false;
+            }
             self.accept();
             let services = &self.services;
-            self.askers.retain_mut(|(a, last)| match bluez::receive(a, Duration::ZERO) {
-                Ok(None) => last.elapsed() < ASKER_IDLE,
-                Ok(Some(request)) if !request.is_empty() => {
-                    *last = Instant::now();
-                    services.answer(&request, bluez::send_limit(a)).is_some_and(|answer| bluez::send(a, &answer).is_ok())
-                }
-                _ => false,
-            });
+            self.askers.retain_mut(|a| a.serve(services));
             let mut i = 0;
             while i < self.clients.len() {
                 match self.serve(i) {
@@ -273,6 +397,7 @@ impl Session {
                 }
             }
         }
+        true
     }
 
     /// The radio goes off.
@@ -289,6 +414,45 @@ impl Session {
         if let Err(e) = self.mgmt.command(opcode, params) {
             say!("bluetooth: {what}: {e}");
         }
+    }
+
+    /// Without waiting for the device.
+    fn disconnect(&mut self, address: &str) {
+        if let Err(e) = self.mgmt.disconnect(&peer(address)) {
+            say!("bluetooth: disconnect: {e}");
+        }
+    }
+
+    fn shun(&mut self, address: &str, how_long: Duration) {
+        let now = Instant::now();
+        self.shunned.retain(|s| s.0 != address && now < s.2);
+        if self.shunned.len() >= SHUNNED {
+            self.shunned.remove(0);
+        }
+        self.shunned.push((address.into(), now, now + how_long));
+    }
+
+    /// Whether a device that connects by itself gets its channels: one we know, not sent
+    /// away just now, and welcome to the firmware. The one we want may come back sooner.
+    fn admits(&self, address: &str) -> bool {
+        let wanted = self.reader.wanted();
+        let shunned = self.shunned.iter().any(|(a, since, until)| {
+            let wait = if wanted.connect.as_deref() == Some(address) { (*since + SHUNNED_TARGET).min(*until) } else { *until };
+            a == address && Instant::now() < wait
+        });
+        wanted.keys.iter().any(|k| k.0 == address) && !shunned && self.reader.welcome(address)
+    }
+
+    /// A key the kernel made that we don't want: the device goes, the kernel gets our keys
+    /// back (loading replaces all of them), and for a while its channels are refused.
+    fn refuse_key(&mut self, address: &str) {
+        if let Some(i) = self.client(address) {
+            self.remove(i);
+        }
+        self.shun(address, REFUSED_KEY);
+        self.disconnect(address);
+        let keys = key_params(&self.keys);
+        self.command("keys", op::LOAD_LINK_KEYS, &keys);
     }
 
     fn follow(&mut self) {
@@ -319,7 +483,7 @@ impl Session {
         }
         (self.tries, self.next_try) = (self.tries + 1, now + RETRY);
         match bluez::connect(&address, PSM_CONTROL) {
-            Ok(control) => self.clients.push(Client { address, control, stage: Stage::OpeningControl, since: now }),
+            Ok(control) => self.clients.push(Client::new(address, control, Stage::OpeningControl)),
             Err(e) => self.not_reached(&address, &e.to_string()),
         }
     }
@@ -335,9 +499,9 @@ impl Session {
         if let Some(i) = self.client(address) {
             self.remove(i);
         }
-        let mut params = peer(address);
-        params.push(1); // and disconnect
-        self.command("unpair", op::UNPAIR, &params);
+        if let Err(e) = self.mgmt.unpair(&peer(address)) {
+            say!("bluetooth: unpair: {e}");
+        }
     }
 
     fn client(&self, address: &str) -> Option<usize> {
@@ -346,8 +510,8 @@ impl Session {
 
     /// Closes its channels. Returns the address.
     fn remove(&mut self, i: usize) -> String {
-        let Client { address, stage, .. } = self.clients.remove(i);
-        if let Stage::Up(_) = stage {
+        let Client { address, told_up, .. } = self.clients.remove(i);
+        if told_up {
             say!("bluetooth: {} disconnected", self.reader.label(&address));
             self.reader.connected(&address, false);
             // Now we wait for a key, as a Bluetooth keyboard does: calling back at once could
@@ -373,12 +537,14 @@ impl Session {
                 add(fd, libc::POLLIN);
             }
         }
-        self.askers.iter().for_each(|a| add(a.0.as_raw_fd(), libc::POLLIN));
+        // Also POLLOUT where something waits to go.
+        let out = |o: &Outbox| if o.waiting() { libc::POLLOUT } else { 0 };
+        self.askers.iter().for_each(|a| add(a.channel.as_raw_fd(), libc::POLLIN | out(&a.out)));
         for c in &self.clients {
-            add(c.control.as_raw_fd(), if let Stage::OpeningControl = c.stage { libc::POLLOUT } else { libc::POLLIN });
+            add(c.control.as_raw_fd(), if let Stage::OpeningControl = c.stage { libc::POLLOUT } else { libc::POLLIN | out(&c.to_control) });
             match &c.stage {
                 Stage::OpeningInterrupt(f) => add(f.as_raw_fd(), libc::POLLOUT),
-                Stage::Up(f) => add(f.as_raw_fd(), libc::POLLIN),
+                Stage::Up(f) => add(f.as_raw_fd(), libc::POLLIN | out(&c.to_interrupt)),
                 _ => {}
             }
         }
@@ -392,22 +558,57 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            let Stage::Up(interrupt) = &self.clients[i].stage else { continue };
-            if let Err(e) = bluez::send(interrupt, &[&[0xa1], &report[..]].concat()) {
-                say!("bluetooth: sending to {}: {e}", self.reader.label(&address));
-                self.remove(i);
+            if let Stage::Up(_) = self.clients[i].stage {
+                self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
+            }
+        }
+    }
+
+    /// What waits on each channel, as far as it goes now. A device that takes nothing for too
+    /// long is dropped; the others don't wait for it.
+    fn flush(&mut self) {
+        let mut i = 0;
+        while i < self.clients.len() {
+            let c = &mut self.clients[i];
+            let mut result = c.to_control.flush(&c.control);
+            if let (Ok(()), Stage::Up(f)) = (&result, &c.stage) {
+                result = c.to_interrupt.flush(f);
+            }
+            match result {
+                Ok(()) => i += 1,
+                Err(e) => {
+                    say_seldom!("bluetooth: sending to {}: {e}", self.reader.label(&c.address));
+                    self.remove(i);
+                }
             }
         }
     }
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
-        self.mgmt.event(Duration::ZERO).unwrap_or_else(|e| {
-            say!("bluetooth: {e}");
-            None
-        })
+        match self.mgmt.event(Duration::ZERO) {
+            Ok(event) => {
+                self.mgmt_errors = 0;
+                event
+            }
+            Err(e) => {
+                self.mgmt_errors += 1;
+                say_seldom!("bluetooth: {e}");
+                None
+            }
+        }
     }
 
     fn event(&mut self, code: u16, data: &[u8]) {
+        // The answer to a disconnect or unpair we didn't wait for. Not connected (2) is fine.
+        if matches!(code, ev::COMMAND_COMPLETE | ev::COMMAND_STATUS) {
+            if let [low, high, status, ..] = *data {
+                let opcode = u16::from_le_bytes([low, high]);
+                if matches!(opcode, op::DISCONNECT | op::UNPAIR) && !matches!(status, 0 | 2) {
+                    say_seldom!("bluetooth: {} failed, management status {status:02x}", if opcode == op::DISCONNECT { "disconnect" } else { "unpair" });
+                }
+            }
+            return;
+        }
         // In NEW_LINK_KEY one byte goes before the address.
         let at = (code == ev::NEW_LINK_KEY) as usize;
         let Some(peer) = data.get(at..at + 7) else { return };
@@ -423,28 +624,28 @@ impl Session {
             ev::NEW_LINK_KEY => {
                 let Some(key) = data.get(8..26) else { return };
                 let key = LinkKey { kind: key[0], value: key[1..17].try_into().unwrap(), pin_len: key[17] };
-                if !self.pairing {
+                if !self.pairing || !usable(&key) {
                     // Anyone can ask for a channel, and the kernel then makes a key by itself.
-                    say!("bluetooth: {} made a key while not pairing: refused", self.reader.label(&address));
-                    self.command("disconnect", op::DISCONNECT, peer);
-                    let keys = key_params(&self.keys);
-                    return self.command("keys", op::LOAD_LINK_KEYS, &keys);
+                    say_seldom!("bluetooth: {} made a key while not pairing, or a debug key: refused", self.reader.label(&address));
+                    return self.refuse_key(&address);
                 }
                 let name = self.names.iter().find(|n| n.0 == address).map_or("", |n| &n.1).to_string();
                 if data[0] == 1 && self.reader.paired(&address, &name, key) {
                     say!("bluetooth: {} paired, key {}", self.reader.label(&address), bluez::key_kind(key.kind));
+                    self.shunned.retain(|s| s.0 != address);
                     (self.target, self.tries, self.next_try) = (Some(address), 0, Instant::now() + AFTER_PAIRING);
                 } else {
-                    say("bluetooth: a pairing that does not last: refused");
-                    self.unpair(&address);
+                    // Not unpairing: the address may be one we know, from someone else.
+                    say_seldom!("bluetooth: a pairing that does not last: refused");
+                    self.refuse_key(&address);
                 }
             }
             ev::CONFIRM_REQUEST => self.command("confirm", if self.pairing { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer),
             ev::PIN_REQUEST => self.command("pin", op::PIN_REFUSE, peer),
-            ev::PAIRING_FAILED => say!("bluetooth: pairing with {} failed, status {detail:02x}", self.reader.label(&address)),
+            ev::PAIRING_FAILED => say_seldom!("bluetooth: pairing with {} failed, status {detail:02x}", self.reader.label(&address)),
             ev::DISCONNECTED => {
                 self.names.retain(|n| n.0 != address);
-                say!("bluetooth: link to {} ended, reason {detail} (1 timeout, 2 us, 3 them, 4 pairing)", self.reader.label(&address))
+                say_seldom!("bluetooth: link to {} ended, reason {detail} (1 timeout, 2 us, 3 them, 4 pairing)", self.reader.label(&address))
             }
             _ => {}
         }
@@ -457,7 +658,7 @@ impl Session {
         let mut failed = false;
         let mut next = |l: &Listener| {
             l.accept(Duration::ZERO).unwrap_or_else(|e| {
-                say!("bluetooth: accept: {e}");
+                say_seldom!("bluetooth: accept: {e}");
                 failed = true;
                 None
             })
@@ -468,34 +669,42 @@ impl Session {
         if failed {
             self.accept_pause = Instant::now() + ACCEPT_PAUSE;
         }
-        if let Some((asker, _)) = asker {
+        // One SDP channel per device, its newest. A full list makes room only by one that
+        // has been quiet for a while, so that nobody can cut off another's search.
+        if let Some((channel, address)) = asker {
+            self.askers.retain(|a| a.address != address);
             if self.askers.len() >= ASKERS {
-                self.askers.remove(0);
+                if let Some(i) = self.askers.iter().position(|a| a.idle() > ASKER_QUIET) {
+                    self.askers.remove(i);
+                }
             }
-            self.askers.push((asker, Instant::now()));
+            if self.askers.len() < ASKERS {
+                self.askers.push(Asker { channel, address, last: Instant::now(), out: Outbox::default() });
+            }
         }
         if let Some((control, address)) = control {
             // Asked again, as it may have paired just now.
-            let known = self.reader.wanted().keys.iter().any(|k| k.0 == address);
-            if known && self.reader.welcome(&address) {
-                // It knows best whether an older connection still works.
-                if let Some(i) = self.client(&address) {
-                    self.remove(i);
+            if self.admits(&address) {
+                // It knows best whether an older connection still works. That one goes
+                // without a word: the firmware keeps what it was told.
+                let mut new = Client::new(address, control, Stage::Waiting);
+                if let Some(i) = self.client(&new.address) {
+                    new.told_up = self.clients.remove(i).told_up;
                 }
-                self.clients.push(Client { address, control, stage: Stage::Waiting, since: Instant::now() });
+                self.clients.push(new);
             } else {
-                say!("bluetooth: {} wants to connect: refused", self.reader.label(&address));
+                say_seldom!("bluetooth: {} wants to connect: refused", self.reader.label(&address));
             }
         }
         if let Some((interrupt, address)) = interrupt {
             match self.client(&address) {
                 // Asked again: the device in use may have connected since the first channel.
                 Some(i) if matches!(self.clients[i].stage, Stage::Waiting) && !self.reader.welcome(&address) => {
-                    say!("bluetooth: {} wants to connect: refused, another device is in use", self.reader.label(&address));
+                    say_seldom!("bluetooth: {} wants to connect: refused, another device is in use", self.reader.label(&address));
                     self.remove(i);
                 }
                 Some(i) if matches!(self.clients[i].stage, Stage::Waiting) => self.up(i, interrupt),
-                _ => say("bluetooth: a second channel without the first: refused"),
+                _ => say_seldom!("bluetooth: a second channel without the first: refused"),
             }
         }
     }
@@ -503,21 +712,32 @@ impl Session {
     fn up(&mut self, i: usize, interrupt: File) {
         let client = &mut self.clients[i];
         client.stage = Stage::Up(interrupt);
-        say!("bluetooth: {} connected", self.reader.label(&client.address));
-        let address = client.address.clone();
+        let (address, told) = (client.address.clone(), client.told_up);
+        client.told_up = true;
+        say!("bluetooth: {} {}", self.reader.label(&address), if told { "connected again" } else { "connected" });
         // It has the key now, so its name can be trusted.
         if let Some((_, name)) = self.names.iter().find(|n| n.0 == address) {
             self.reader.named(&address, name);
         }
-        self.reader.connected(&address, true);
-        // The oldest has to go, now that the new one is there.
-        let is_up = |c: &Client| matches!(c.stage, Stage::Up(_));
-        while self.clients.iter().filter(|c| is_up(c)).count() > CONNECTIONS {
-            let Some(old) = self.clients.iter().position(|c| is_up(c) && c.address != address) else { break };
-            let gone = self.remove(old);
-            // Also if it keeps another channel open.
-            self.command("disconnect", op::DISCONNECT, &peer(&gone));
+        if !told {
+            self.reader.connected(&address, true);
         }
+        while self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).count() > CONNECTIONS {
+            let Some(old) = self.victim(&address) else { break };
+            let gone = self.remove(old);
+            // Also if it keeps another channel open. A device that calls back by itself
+            // would push the next one away: it has to wait a minute.
+            self.disconnect(&gone);
+            self.shun(&gone, SENT_AWAY);
+        }
+    }
+
+    /// The one to go when there are too many: one that sits idle before one in use, the
+    /// oldest of those; never the newcomer, nor the active slot's (which `keep` says).
+    fn victim(&self, newcomer: &str) -> Option<usize> {
+        let up = self.clients.iter().enumerate().filter(|(_, c)| matches!(c.stage, Stage::Up(_)) && c.address != newcomer);
+        let (keep, i) = up.map(|(i, c)| (self.reader.keep(&c.address), i)).min()?;
+        (keep < 2).then_some(i)
     }
 
     fn serve(&mut self, i: usize) -> Fate {
@@ -556,25 +776,29 @@ impl Session {
         }
         let client = &self.clients[i];
         let (reader, address) = (self.reader, &client.address);
-        match bluez::receive(&client.control, Duration::ZERO) {
-            Ok(None) => {}
-            Ok(Some(m)) if !m.is_empty() => match control(&m, |kind, id| reader.report(address, kind, id), |r| reader.output(address, r)) {
-                Answer::Nothing => {}
-                Answer::Send(a) if bluez::send(&client.control, &a).is_ok() => {}
-                Answer::Send(_) => return Fate::Leaves,
-                Answer::Unplug => return Fate::Unplugged,
-            },
+        let answer = match bluez::receive(&client.control, Duration::ZERO) {
+            Ok(None) => Answer::Nothing,
+            Ok(Some(m)) if !m.is_empty() => control(&m, |kind, id| reader.report(address, kind, id), |feature, r| reader.output(address, feature, r)),
             _ => return Fate::Leaves,
+        };
+        if answer == Answer::Unplug {
+            return Fate::Unplugged;
         }
         if let Stage::Up(interrupt) = &client.stage {
             match bluez::receive(interrupt, Duration::ZERO) {
                 Ok(None) => {}
                 Ok(Some(m)) if !m.is_empty() => {
                     if let [0xa2, report @ ..] = &m[..] {
-                        reader.output(address, report);
+                        reader.output(address, false, report);
                     }
                 }
                 _ => return Fate::Leaves,
+            }
+        }
+        if let Answer::Send(a) = answer {
+            let c = &mut self.clients[i];
+            if c.to_control.send(&c.control, a).is_err() {
+                return Fate::Leaves;
             }
         }
         Fate::Stays
@@ -589,7 +813,9 @@ enum Answer {
 }
 
 /// One message on the control channel: what to do in the high half of the first byte.
-fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, output: impl FnOnce(&[u8])) -> Answer {
+fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, output: impl FnOnce(bool, &[u8])) -> Answer {
+    const OUTPUT: u8 = 2;
+    const FEATURE: u8 = 3;
     const OK: u8 = 0;
     const NO_SUCH_REPORT: u8 = 2;
     const UNSUPPORTED: u8 = 3;
@@ -612,15 +838,21 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
                 None => NO_SUCH_REPORT,
             },
         },
-        0x5 => {
-            output(rest);
-            OK
-        }
+        // SET_REPORT: an output or feature report of ours, else an error, not success.
+        0x5 => match rest {
+            _ if !matches!(what & 3, OUTPUT | FEATURE) => BAD_PARAMETER,
+            [] => BAD_PARAMETER,
+            [id, ..] if Protocol::of(*id).is_none() => NO_SUCH_REPORT,
+            _ => {
+                output(what & 3 == FEATURE, rest);
+                OK
+            }
+        },
         0x6 => return data(0, &[1]), // the report protocol
         0x7 | 0x9 => OK,
         0x8 => return data(0, &[0]), // reports only when something changes
         0xa => {
-            output(rest); // as stock
+            output(what & 3 == FEATURE, rest); // as stock
             return Answer::Nothing;
         }
         _ => UNSUPPORTED,
@@ -634,7 +866,7 @@ mod tests {
     #[test]
     fn control_channel() {
         let mut written = Vec::new();
-        let mut ask = |m: &[u8]| control(m, |kind, id| (kind == 3 && id == 1).then(|| vec![1, 2, 3]), |r| written.push(r.to_vec()));
+        let mut ask = |m: &[u8]| control(m, |kind, id| (kind == 3 && id == 1).then(|| vec![1, 2, 3]), |feature, r| written.push((feature, r.to_vec())));
         let send = |b: &[u8]| Answer::Send(b.to_vec());
         assert_eq!(ask(&[0x43, 1]), send(&[0xa3, 1, 2, 3]));
         assert_eq!(ask(&[0x4b, 1, 2, 0]), send(&[0xa3, 1, 2]));
@@ -646,7 +878,38 @@ mod tests {
         assert_eq!(ask(&[0x60]), send(&[0xa0, 1]));
         assert_eq!(ask(&[0xf0]), send(&[3]));
         assert_eq!((ask(&[0x13]), ask(&[0x15]), ask(&[0x00])), (Answer::Nothing, Answer::Unplug, Answer::Nothing));
-        assert_eq!(written, [[5, 1, 0, 1, 0xff]]);
+        assert_eq!(ask(&[0x53, 0x20, 9]), send(&[0]));
+        assert_eq!(ask(&[0x51, 5, 1]), send(&[4])); // an input report
+        assert_eq!(ask(&[0x52]), send(&[4]));
+        assert_eq!(ask(&[0x52, 0x30, 1]), send(&[2]));
+        assert_eq!(written, [(false, vec![5, 1, 0, 1, 0xff]), (true, vec![0x20, 9])]);
+    }
+
+    #[test]
+    fn outbox_waits_without_blocking() {
+        use std::os::unix::net::UnixDatagram;
+        let (ours, theirs) = UnixDatagram::pair().unwrap();
+        let f = File::from(std::os::fd::OwnedFd::from(ours));
+        let mut full = 0;
+        while bluez::try_send(&f, &[0; 64]).unwrap() {
+            full += 1;
+        }
+        let mut out = Outbox::default();
+        (1..=3).for_each(|n| out.push(vec![n; 64]));
+        assert!(out.flush(&f).is_ok() && out.packets.len() == 3 && out.stuck.is_some());
+        // Room again: they go, in order.
+        (0..full).for_each(|_| drop(theirs.recv(&mut [0; 64])));
+        assert!(out.flush(&f).is_ok() && !out.waiting() && out.stuck.is_none());
+        let mut got = [0; 64];
+        for n in 1..=3 {
+            theirs.recv(&mut got).unwrap();
+            assert_eq!(got[0], n);
+        }
+        // Nothing goes for too long: the device is dropped.
+        while bluez::try_send(&f, &[0; 64]).unwrap() {}
+        out.push(vec![4; 64]);
+        out.stuck = Some(Instant::now() - STUCK - Duration::from_millis(1));
+        assert!(out.flush(&f).is_err());
     }
 
     #[test]
@@ -669,5 +932,9 @@ mod tests {
         let key = LinkKey { kind: 7, value: [9; 16], pin_len: 0 };
         let v = key_params(&[("00:00:5E:00:53:01".into(), key)]);
         assert_eq!((v.len(), &v[..11]), (3 + 25, &[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..]));
+        // One the kernel would refuse, with all others, and a debug key: left out.
+        let bad = |kind| ("00:00:5E:00:53:02".to_string(), LinkKey { kind, ..key });
+        let v = key_params(&[bad(9), ("00:00:5E:00:53:01".into(), key), bad(DEBUG_KEY)]);
+        assert_eq!((v.len(), v[1]), (3 + 25, 1));
     }
 }

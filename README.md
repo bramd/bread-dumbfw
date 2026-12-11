@@ -2,7 +2,9 @@
 
 A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into
 a USB HID braille display, and on the BI 40X a Bluetooth one too. It speaks HumanWare's own HID protocol, the one BRLTTY's
-`hw` driver and NVDA's Brailliant driver use for the BI 40X and its siblings.
+`hw` driver and NVDA's Brailliant driver use for the BI 40X and its siblings, and the
+standard HID braille display protocol (usage page 0x41) that VoiceOver and NVDA's
+"Standard HID Braille Display" driver use.
 Nothing is written to the reader except clearing `bootinprod`, as leaven does, the
 settings you switch on the status line, and the devices you pair.
 
@@ -15,7 +17,7 @@ What is here:
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
-| `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone. **Not yet on a reader** |
+| `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
@@ -63,7 +65,10 @@ Nothing in it needs privileges or KVM.
   - The firmware runs as PID 1, as on the reader.
   - It takes its key map from a virtual stick, not the built-in BI 40X map.
   - It saves its log to the stick before binding USB.
-  - It passes the BRLTTY test, then reboots when Home is held for 2 s.
+  - It passes the BRLTTY test. Then, with BRLTTY gone, a host on usbfs speaks the standard
+    protocol as VoiceOver would: it sends the identifier, writes cells, reads both reports
+    back, and gets dots, routing, thumb and command keys as standard input reports; with
+    perkins off no dots. Then the firmware reboots when Home is held for 2 s.
   - The keyboard, Bluetooth and airplane mode are switched with keys. The simulated chip
     really starts and stops, its firmware is loaded once, and again after it crashes, and
     stock's file changes in those settings only.
@@ -72,8 +77,9 @@ Nothing in it needs privileges or KVM.
     braille and gets keys. It stays connected while USB is in use. After it left, a key
     connects to it again with the saved link key. It connects by itself and takes over from
     an empty slot, but not from USB. It can end the pairing and pair again.
-    A second one pairs with another slot: the first may not break in, and
-    going from one to the other works, also quickly. Windows may behave differently.
+    A second one pairs with another slot and speaks the standard protocol, as an iPhone:
+    its identifier, cells and keys go that way. The first may not break in, and going from
+    one to the other works, also quickly. Windows may behave differently.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - Five times the VM is killed while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
@@ -165,10 +171,12 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    When the reader starts with Bluetooth on, there is no message: its symbol is ⠤ until the
    chip is ready.
 4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
-   Bluetooth it works like stock's display for NVDA's Brailliant driver. Not for an iPhone
-   or iPad: they need the standard HID braille reports, which we don't have yet. Stock 2.6
-   offers both at once and follows the one the host uses; so far the log only says when a
-   host speaks HumanWare's (`the host speaks HumanWare's protocol`).
+   Bluetooth it works like stock's display. Both protocols are offered at once, as stock
+   2.6 does, and the keys go out in the one the host last sent a report in: the log says
+   which (`bt1: the host speaks the standard braille protocol`). A VoiceOver host also
+   says which it is (`VoiceOver on iOS`); that is only logged. Windows with NVDA keeps
+   using HumanWare's protocol, as NVDA prefers it, unless you choose NVDA's standard
+   driver.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
      `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the
      braille of that device, or the status line if it isn't connected. Bluetooth stays as it
@@ -196,8 +204,14 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      again: doing that at once could wake a PC that just went to sleep.
    - The reader beeps as with USB when the device in use connects or disconnects.
      Disconnected, the status line returns.
-   - One Bluetooth device is connected at a time, besides USB. It stays connected when you
-     go to USB or another slot, until the device in that slot is connected.
+   - Two Bluetooth devices can be connected at a time, besides USB: the one in use, and one
+     in the background whose braille is kept, so that going back to it is instant. A third
+     makes one go: one that sits idle before one a screen reader uses, then the one
+     connected longest; never the one you chose or the active slot's. A device in the
+     background gets no keys. No device can hold up another: what has to go waits in a
+     queue per channel and goes when the device takes it; one that takes nothing for a
+     second (time to renew encryption) is dropped. With only one, a phone kept trying every 15 to 45 s while
+     another device was in use. Tried on a BI 40X with a PC and an iPhone.
    - A device from another slot can connect by itself and then takes over, but not from
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
@@ -280,6 +294,21 @@ resets the reader to stock.
   - output report 5: `[5, 1, 0, count, cells…]`, sized 4 + cells, because both drivers take the cell count from it
   - feature report 6: keep-awake, also taken as an output report, as BRLTTY sends it
   - input report 7: powering off
+- **The standard protocol** (usage page 0x41, `hid::standard_descriptor`), a second
+  top-level collection in the same report descriptor, as stock's, with report ID 0x20:
+  - input: dots 1-8; Space; Pan Left and Right (thumb left and right); D-pad Left and
+    Right (thumb previous and next); a Router Key per cell; and the command keys as the
+    buttons of stock's two Screen Reader Controls collections. Both space bars are Space.
+  - Those buttons' numbers are VoiceOver's commands; other screen readers see plain
+    buttons. Which command key stock puts on which isn't known, so: C1 and C3 move up and
+    down (0x41, 0x42), C2 and C5 the rotor up and down (0x23, 0x24), C4 and C6 stop and
+    start interacting (0x35, 0x34). The d-pad and pan keys in those collections stay
+    unused, as the thumb keys are in the braille buttons already.
+  - The same report twice in a row isn't sent, as from a second space bar while the first
+    is down: a host might take it for a new press.
+  - output: a byte per cell, the 8-dot cell usage 0x04 as stock and Apple use it.
+  - feature: the screen reader's identifier, 16 bytes, which VoiceOver sends. Logged only.
+  - The descriptor is stock's 40-cell one byte for byte (`cargo test`).
   - Endpoints IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry.
   - The VM patches `dummy_hcd` so it can hand out those numbers. The reader's
     `atmel_usba` gives them too: NVDA works on a BI 40X.
@@ -298,7 +327,8 @@ resets the reader to stock.
   - `quiet lpj=1757184`
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
-- **Second space bar and Home:** HumanWare's protocol has neither. Both space bars send
+- **Second space bar and Home:** HumanWare's protocol has neither, and our standard reports
+  send only Space. Both space bars send
   Space (held while either is down). Home stays on the reader, for the status line and
   as the exit key: code 255 in the key map, never sent to the host.
 - **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
@@ -367,11 +397,23 @@ resets the reader to stock.
   at every restart, a kernel panic's or the watchdog's included.
 - **HID over Bluetooth:** classic Bluetooth only, as stock.
   - `src/sdp.rs` answers service discovery with what stock's record has. The report
-    descriptor is the USB one. Stock adds a keyboard and a standard braille display
-    (usage page 0x41); those are left out until we support their reports.
+    descriptor is the USB one, both protocols. Stock adds a keyboard; that is left out until
+    we send its reports.
   - `src/bthid.rs` runs while the radio is on. The reader is visible and accepts pairing
     only in pairing mode, without a code, as it has no keys for digits. Anyone nearby could
     pair in that time. Otherwise only devices in a slot get a connection, and encrypted.
+  - A key the kernel makes outside pairing mode, a debug key, or a pairing that doesn't
+    last is refused: the device is disconnected, the kernel gets our keys back (so someone
+    using a known device's address can't remove its key) and the address gets no channel
+    for 10 s. A key of a kind the kernel doesn't take is left out, not all of them.
+  - One SDP channel per device; when four are open, a newcomer only takes the place of one
+    that has been quiet for a second, so nobody can cut off another's search. A device sent away for a third one is refused for a minute, so two
+    that call back by themselves don't push each other away in turn. A device that
+    connects again while its old connection is still up takes over without a sound.
+  - Disconnecting and unpairing don't wait for the device. Lines that anyone in range can
+    cause (refused connections, ended links, ignored reports) are logged once a minute at
+    most, with a count. If the management socket keeps failing, the service stops and
+    says so.
   - One connection serves every slot the device is in.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640

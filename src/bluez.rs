@@ -111,20 +111,14 @@ pub fn receive(f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-/// One packet. Waits at most a second for a full queue, or for encryption to be renewed.
-pub fn send(f: &File, data: &[u8]) -> io::Result<()> {
-    let begin = Instant::now();
-    loop {
-        let n = unsafe { libc::send(f.as_raw_fd(), data.as_ptr().cast(), data.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-        if n >= 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::WouldBlock || begin.elapsed() > Duration::from_secs(1) {
-            return Err(e);
-        }
-        std::thread::sleep(Duration::from_millis(5));
+/// One packet, without waiting: false if the queue is full, or encryption is being renewed.
+pub fn try_send(f: &File, data: &[u8]) -> io::Result<bool> {
+    let n = unsafe { libc::send(f.as_raw_fd(), data.as_ptr().cast(), data.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+    if n >= 0 {
+        return Ok(true);
     }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::WouldBlock { Ok(false) } else { Err(e) }
 }
 
 // ---- Management ----
@@ -174,9 +168,10 @@ impl Mgmt {
         Ok(mgmt)
     }
 
+    /// Only what is about our controller, or about all of them.
     fn read(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
         let packet = receive(&self.socket, timeout).map_err(|e| format!("management socket: {e}"))?;
-        Ok(packet.filter(|p| p.len() >= 6).map(|p| (half(&p, 0), p[6..].to_vec())))
+        Ok(packet.filter(|p| p.len() >= 6 && (half(p, 2) == self.device || half(p, 2) == 0xffff)).map(|p| (half(&p, 0), p[6..].to_vec())))
     }
 
     /// Events that came while a command waited: the socket is not readable for those.
@@ -192,13 +187,28 @@ impl Mgmt {
         }
     }
 
-    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
+    /// Disconnecting and unpairing wait for the device: these don't wait for the answer,
+    /// which then comes as an event. Only through these two, so that `command` never takes
+    /// one of their answers for its own.
+    pub fn disconnect(&mut self, peer: &[u8]) -> Result<(), String> {
+        self.post(op::DISCONNECT, peer)
+    }
+
+    pub fn unpair(&mut self, peer: &[u8]) -> Result<(), String> {
+        self.post(op::UNPAIR, &[peer, &[1]].concat()) // and disconnect
+    }
+
+    fn post(&mut self, opcode: u16, params: &[u8]) -> Result<(), String> {
         let mut packet = Vec::new();
         for v in [opcode, self.device, params.len() as u16] {
             packet.extend(v.to_le_bytes());
         }
         packet.extend_from_slice(params);
-        (&self.socket).write_all(&packet).map_err(|e| format!("management socket: {e}"))?;
+        (&self.socket).write_all(&packet).map_err(|e| format!("management socket: {e}"))
+    }
+
+    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
+        self.post(opcode, params)?;
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             let left = end.saturating_duration_since(Instant::now());

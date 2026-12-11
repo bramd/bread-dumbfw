@@ -10,7 +10,7 @@
 //! As PID 1 on the reader it also does the init duties (see reader_init). Run as a
 //! normal program (the QEMU test), it only bridges the gadget.
 
-use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
+use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, raw_write, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::usbc;
@@ -19,7 +19,7 @@ use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
-use dumbfw::{cells, clock, emmc, msleep, now, partition, say, sound, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -75,6 +75,7 @@ struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,   // there is a report to send over USB
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
+    last_key_report: Option<(String, Vec<u8>)>, // the last of those
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cue: Option<sound::Cue>, // for the main loop to play
@@ -105,6 +106,7 @@ impl Shared {
             pressed: [0; 256],
             keys_dirty: false,
             key_reports: Vec::new(),
+            last_key_report: None,
             holding: None,
             presses: 0,
             cue: None,
@@ -195,9 +197,28 @@ impl Shared {
             self.holding.clone()
         };
         if let Some(address) = to {
-            self.key_reports.push((address, hid::keys_report(&self.pressed).to_vec()));
+            let report = hid::keys_in(self.protocol_of(&address), &self.pressed, cells());
+            // A key that isn't in the report changes nothing for the host: the same report
+            // again isn't sent, as a host might take it for a new press.
+            let entry = (address, report);
+            if self.last_key_report.as_ref() == Some(&entry) {
+                return;
+            }
+            self.last_key_report = Some(entry.clone());
+            self.key_reports.push(entry);
             bthid::wake();
         }
+    }
+
+    /// The protocol a device's keys go out in: the one it used last, in any of its slots;
+    /// HumanWare's until it used one.
+    fn protocol_of(&self, address: &str) -> Protocol {
+        self.hosts.slots_of(address).into_iter().find_map(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
+    }
+
+    /// The keys report for the PC on USB, as it may know them, in its protocol.
+    fn usb_keys_report(&self) -> Vec<u8> {
+        hid::keys_in(self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare), &self.usb_keys(), cells())
     }
 
     /// The keys as the PC on USB may know them.
@@ -494,30 +515,32 @@ impl bthid::Reader for Bluetooth {
 
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
         match (kind, id) {
-            (3, hid::REP_CAPS) => {
-                let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-                slots.into_iter().for_each(heard);
-                Some(hid::caps_report(cells()).to_vec())
-            }
-            (1, hid::REP_KEYS) => {
+            (3, hid::REP_CAPS) => Some(hid::caps_report(cells()).to_vec()),
+            (1, hid::REP_KEYS | REP_STANDARD) => {
                 let st = fw().state.lock().unwrap();
                 let active = st.hosts.active_address() == Some(address);
-                Some(hid::keys_report(if active { &st.pressed } else { &[0; 256] }).to_vec())
+                let protocol = Protocol::of(id).unwrap();
+                Some(hid::keys_in(protocol, if active { &st.pressed } else { &[0; 256] }, cells()))
             }
+            (3, REP_STANDARD) => Some(standard_feature()),
             _ => {
-                say!("bluetooth: report {id} of kind {kind} not supported");
+                say_seldom!("bluetooth: report {id} of kind {kind} not supported");
                 None
             }
         }
     }
 
-    fn output(&self, address: &str, report: &[u8]) {
+    fn output(&self, address: &str, feature: bool, report: &[u8]) {
         let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-        slots.into_iter().for_each(|slot| handle_output(slot, report));
+        slots.into_iter().for_each(|slot| handle_output(slot, feature, report));
     }
 
     fn welcome(&self, address: &str) -> bool {
         fw().state.lock().unwrap().hosts.may_connect(address, now())
+    }
+
+    fn keep(&self, address: &str) -> u8 {
+        fw().state.lock().unwrap().hosts.keep(address, now())
     }
 
     fn connected(&self, address: &str, connected: bool) {
@@ -525,6 +548,10 @@ impl bthid::Reader for Bluetooth {
         st.hosts.set_device_connected(address, connected, now());
         if st.holding.as_deref() == Some(address) {
             st.holding = None;
+        }
+        // A new link starts with nothing down: the next report goes, whatever the last was.
+        if st.last_key_report.as_ref().is_some_and(|(a, _)| a == address) {
+            st.last_key_report = None;
         }
         let taken_over = st.hosts.taken_over_by(address, now()).filter(|_| connected);
         if let Some(slot) = taken_over {
@@ -732,36 +759,57 @@ fn feed_watchdog() {
     }
 }
 
-/// The host speaks HumanWare's protocol: it read the capabilities or sent a report.
-// shortcut: once the standard braille display is offered too, its reports say Standard.
-fn heard(from: Target) {
-    if fw().state.lock().unwrap().hosts.heard(from, hid::Protocol::HumanWare) {
-        say!("{}: the host speaks HumanWare's protocol", from.name());
+/// The host sent a report in a protocol. Its keys go out in that one from now on. Reading a
+/// report doesn't count: a host may read all of them, whatever it speaks.
+fn heard(from: Target, protocol: Protocol) {
+    let changed = fw().state.lock().unwrap().hosts.heard(from, protocol);
+    if changed {
+        say!("{}: the host speaks {}", from.name(), protocol.name());
+        // Keys that are down go again, in this protocol.
+        let mut st = fw().state.lock().unwrap();
+        if from == Target::Usb {
+            st.send_usb_keys();
+        } else {
+            st.send_bluetooth_keys();
+        }
     }
 }
 
-fn handle_output(from: Target, r: &[u8]) {
-    heard(from);
+/// The standard protocol's feature report as a host may read it back: nothing known.
+fn standard_feature() -> Vec<u8> {
+    [&[REP_STANDARD][..], &[0; hid::IDENTIFIER_SIZE]].concat()
+}
+
+fn handle_output(from: Target, feature: bool, r: &[u8]) {
+    if let Some(protocol) = r.first().copied().and_then(Protocol::of) {
+        heard(from, protocol);
+    }
     let n = cells();
-    match r {
-        [REP_CELLS, _, offset, count, data @ ..] => {
+    let cells = match (feature, r) {
+        (false, [REP_CELLS, _, offset, count, data @ ..]) => {
             let offset = *offset as usize;
             if offset >= n {
                 return;
             }
             let count = (*count as usize).min(n - offset).min(data.len());
-            let mut st = fw().state.lock().unwrap();
-            st.host_alive |= from == Target::Usb;
-            let new = st.hosts.write(from, offset, &data[..count]);
-            if st.host_view() && st.hosts.active() == from {
-                if new {
-                    st.activity();
-                }
-                st.refresh();
-            }
+            (offset, &data[..count])
         }
-        [REP_KEEP_AWAKE, ..] | [] => {}
-        [id, ..] => say!("ignored output report {id} ({} bytes)", r.len()),
+        (false, [REP_STANDARD, data @ ..]) => (0, &data[..data.len().min(n)]),
+        (true, [REP_STANDARD, identifier @ ..]) => {
+            // Only for the log: what the host does doesn't depend on which screen reader it is.
+            return say!("{}: {}", from.name(), hid::screen_reader(identifier));
+        }
+        (_, [REP_KEEP_AWAKE, ..] | []) => return,
+        (_, [id, ..]) => return say_seldom!("ignored {} report {id} ({} bytes)", if feature { "feature" } else { "output" }, r.len()),
+    };
+    let mut st = fw().state.lock().unwrap();
+    st.host_alive |= from == Target::Usb;
+    let new = st.hosts.write(from, cells.0, cells.1);
+    if st.host_view() && st.hosts.active() == from {
+        if new {
+            st.activity();
+        }
+        st.refresh();
     }
 }
 
@@ -831,21 +879,20 @@ fn handle_setup(ep0: &File, req: &[u8]) {
         (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
         (0xa1, 0x01) => match value {
             // GET_REPORT
-            0x0301 => {
-                heard(Target::Usb);
-                return reply(&hid::caps_report(cells()));
-            }
-            0x0104 => {
-                let r = hid::keys_report(&fw().state.lock().unwrap().usb_keys());
+            0x0301 => return reply(&hid::caps_report(cells())),
+            0x0104 | 0x0120 => {
+                let protocol = Protocol::of(value as u8).unwrap();
+                let r = hid::keys_in(protocol, &fw().state.lock().unwrap().usb_keys(), cells());
                 return reply(&r);
             }
-            v => say!("GET_REPORT 0x{v:04x} not supported"),
+            0x0320 => return reply(&standard_feature()),
+            v => say_seldom!("GET_REPORT 0x{v:04x} not supported"),
         },
-        (0x21, 0x09) if len <= 256 => {
-            // SET_REPORT
+        // SET_REPORT of an output or feature report of ours; others stall.
+        (0x21, 0x09) if len <= 256 && matches!(value >> 8, 2 | 3) && Protocol::of(value as u8).is_some() => {
             let mut buf = [0u8; 256];
             if let Ok(n) = raw_read(ep0, &mut buf[..len]) {
-                handle_output(Target::Usb, &buf[..n]);
+                handle_output(Target::Usb, value >> 8 == 3, &buf[..n]);
             }
             return;
         }
@@ -873,7 +920,7 @@ fn out_thread() {
     let mut buf = [0u8; 64];
     loop {
         match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
-            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, &buf[..n]),
+            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, false, &buf[..n]),
             _ => msleep(100), // endpoint not enabled: host not configured yet
         }
     }
@@ -883,15 +930,23 @@ fn out_thread() {
 /// polls, so they live here and not in the main loop.
 fn in_thread() {
     let ep = open_ep(1);
+    let mut last: Option<Vec<u8>> = None;
     loop {
         let r = {
             let mut st = fw().keys_changed.wait_while(fw().state.lock().unwrap(), |s| !s.keys_dirty).unwrap();
             st.keys_dirty = false;
-            hid::keys_report(&st.usb_keys())
+            st.usb_keys_report()
         };
+        // The same standard report again isn't sent, as over Bluetooth. HumanWare's goes as
+        // always: it is how we notice the host is there.
+        if r[0] == REP_STANDARD && last.as_ref() == Some(&r) {
+            continue;
+        }
         if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
             fw().state.lock().unwrap().host_alive = true;
+            last = Some(r);
         } else {
+            last = None;
             msleep(100);
             fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
         }

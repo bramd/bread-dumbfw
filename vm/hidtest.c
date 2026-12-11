@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <linux/usbdevice_fs.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -487,6 +488,112 @@ static void phone(const char *does)
         printf("%s failed\n", cmd);
 }
 
+/* The standard braille protocol over USB, as a host without BRLTTY: usbfs, as libusb. */
+static int usb_open(void)
+{
+    char path[64], line[16];
+    for (int i = 1; i < 10; i++) {
+        snprintf(path, sizeof path, "/sys/bus/usb/devices/%d-1/idVendor", i);
+        FILE *f = fopen(path, "r");
+        if (!f)
+            continue;
+        int ours = fgets(line, sizeof line, f) && !strncmp(line, "1c71", 4);
+        fclose(f);
+        if (!ours)
+            continue;
+        int bus = 0, dev = 0;
+        snprintf(path, sizeof path, "/sys/bus/usb/devices/%d-1/busnum", i);
+        if ((f = fopen(path, "r"))) { if (fscanf(f, "%d", &bus) != 1) bus = 0; fclose(f); }
+        snprintf(path, sizeof path, "/sys/bus/usb/devices/%d-1/devnum", i);
+        if ((f = fopen(path, "r"))) { if (fscanf(f, "%d", &dev) != 1) dev = 0; fclose(f); }
+        snprintf(path, sizeof path, "/dev/bus/usb/%03d/%03d", bus, dev);
+        int fd = open(path, O_RDWR);
+        unsigned int interface = 0;
+        if (fd >= 0 && ioctl(fd, USBDEVFS_CLAIMINTERFACE, &interface) == 0)
+            return fd;
+        if (fd >= 0)
+            close(fd);
+    }
+    return -1;
+}
+
+static int usb_control(int fd, int type, int request, int value, void *data, int len)
+{
+    struct usbdevfs_ctrltransfer c = {.bRequestType = type, .bRequest = request, .wValue = value,
+                                      .wIndex = 0, .wLength = len, .timeout = 2000, .data = data};
+    return ioctl(fd, USBDEVFS_CONTROL, &c);
+}
+
+static int usb_interrupt(int fd, int endpoint, void *data, int len, int timeout_ms)
+{
+    struct usbdevfs_bulktransfer b = {.ep = endpoint, .len = len, .timeout = timeout_ms, .data = data};
+    return ioctl(fd, USBDEVFS_BULK, &b);
+}
+
+/* Reads input reports until one is `want` (10 bytes), for at most 3 s: the firmware may still
+ * have older ones queued. */
+static int usb_keys_are(int fd, const unsigned char *want)
+{
+    unsigned char r[64];
+    for (int i = 0; i < 30; i++) {
+        int n = usb_interrupt(fd, 0x81, r, sizeof r, 100);
+        if (n == 10 && !memcmp(r, want, 10))
+            return 1;
+    }
+    return 0;
+}
+
+/* perkins_off: the braille keyboard's keys are not sent, in this protocol either. */
+static void standard_usb_test(int perkins_off)
+{
+    int fd = usb_open();
+    check(fd >= 0, "standard: the reader on usbfs", fd < 0 ? strerror(errno) : NULL);
+    if (fd < 0)
+        return;
+    /* As VoiceOver: its identifier first. The firmware only logs it (run.sh checks). */
+    unsigned char id[17] = {0x20, 0xd2, 0x11, 0xec, 0x73, 0xae, 0x43, 0x4b, 0x2b,
+                            0xa6, 0x91, 0x5f, 0x66, 0x20, 0xb4, 0xdb, 0xf6};
+    check(usb_control(fd, 0x21, 0x09, 0x0320, id, sizeof id) == sizeof id, "standard: identifier sent", NULL);
+    unsigned char out[1 + CELLS] = {0x20};
+    for (int i = 0; i < CELLS; i++)
+        out[1 + i] = (unsigned char)(i * 53 + 7);
+    check(usb_interrupt(fd, 0x02, out, sizeof out, 2000) == sizeof out, "standard: cells sent", NULL);
+    check(display_matches(out + 1, 3000), "standard: cells shown", NULL);
+    unsigned char back[64] = {0};
+    int n = usb_control(fd, 0xa1, 0x01, 0x0320, back, sizeof back);
+    check(n == 17 && back[0] == 0x20, "standard: the feature report can be read", NULL);
+    n = usb_control(fd, 0xa1, 0x01, 0x0120, back, sizeof back);
+    check(n == 10 && back[0] == 0x20, "standard: the input report can be read", NULL);
+
+    const unsigned char none[10] = {0x20};
+    check(usb_keys_are(fd, none), "standard: no keys", NULL);
+    const unsigned char dot1 = perkins_off ? 0 : 0x01;
+    scan(41, 1); /* dot 1 */
+    if (perkins_off) { /* nothing goes out, so ask */
+        sleep_ms(300);
+        unsigned char now[64] = {0};
+        int got = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
+        check(got == 10 && !memcmp(now, none, 10), "standard: dot 1 is not sent, perkins off", NULL);
+    } else {
+        check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0x01}), "standard: dot 1", NULL);
+    }
+    scan(70, 1); /* routing 1 in the VM key map */
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, dot1, 0, 0x01}), "standard: and routing 1", NULL);
+    scan(41, 0);
+    scan(70, 0);
+    check(usb_keys_are(fd, none), "standard: released", NULL);
+    scan(63, 1); /* thumb next: d-pad right */
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0x40}), "standard: thumb next is d-pad right", NULL);
+    scan(63, 0);
+    scan(51, 1); /* command 1: a screen reader control, as stock */
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
+    scan(51, 0);
+    check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
+    unsigned int interface = 0;
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
+    close(fd);
+}
+
 /* With the simulated phone of fakechip.c: it writes PC on the cells, or the code of a key
  * that is down. */
 #define PC "⠏⠉"
@@ -570,9 +677,10 @@ static void phone_test(void)
     check(shows(P2, 10000), "a second device pairs", NULL);
     phone("come");
     sleep_ms(4000);
-    check_shows(P2, "the first may not break in");
+    check_shows(P2, "the first may not break in, though it stays connected");
+    /* It speaks the standard protocol: thumb left is Pan Left, bit 3 of the second byte. */
     scan(61, 1);
-    check_shows("⠒", "a key for the second");
+    check_shows("⠀⠈", "a key for the second, in the standard protocol");
     home_command(1, 100);
     check(shows(PC, 10000), "back to the first, which gets no key", NULL);
     scan(61, 0);
@@ -1031,6 +1139,8 @@ reader_keys:;
     if (system("killall brltty"))
         printf("killall brltty failed\n");
     sleep_ms(2000);
+    if (!sleep_on) /* asleep, the cells would show nothing and keys only wake them */
+        standard_usb_test(perkins_off);
     if (sleep_on) {
         for (int i = 0; i < 250 && !cells_off(); i++)
             sleep_ms(100);
