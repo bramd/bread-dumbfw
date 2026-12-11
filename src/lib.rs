@@ -40,7 +40,7 @@ pub const BUTTONS_NAME: &str = "dumbfw-buttons";
 static CELLS: AtomicUsize = AtomicUsize::new(20);
 static LOG_STDERR: AtomicBool = AtomicBool::new(false);
 static LOG: Mutex<(&str, String)> = Mutex::new(("dumbfw", String::new()));
-const LOG_MAX: usize = 32768;
+const LOG_MAX: usize = 256 * 1024; // hours of gauge lines, beside the boot log
 
 pub fn cells() -> usize {
     CELLS.load(Ordering::Relaxed)
