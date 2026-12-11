@@ -1405,15 +1405,20 @@ fn main() {
             last_charge_state = cs;
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage, 0x16 the drain rate if the RT9428 has the MAX17048's CRATE.
+        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff).
         if gauge.is_some() && now() >= next_gauge_log {
             next_gauge_log = now() + 60.0;
             let word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg)).map_or("----".into(), |v| format!("{v:04x}"));
-            let (asleep, bt) = {
+            let (asleep, bt, bt_host, pairing) = {
                 let st = fw().state.lock().unwrap();
-                (st.sleep.asleep(), st.bluetooth)
+                let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
+                (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing())
             };
-            say!("gauge 02={} 04={} 16={} asleep={asleep} bt={bt:?} attach={last_attach} power={last_power:?}", word(0x02), word(0x04), word(0x16));
+            // scripts/drain.py reads these lines: keep the words first and the state as key=value.
+            say!(
+                "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={last_attach} power={last_power:?}",
+                word(0x02), word(0x04)
+            );
         }
         {
             let mut st = fw().state.lock().unwrap();
