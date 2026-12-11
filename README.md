@@ -457,7 +457,8 @@ Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as
 The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
 then on:
 
-- **Power on** boots dumbfw from the eMMC in about a second, without a stick.
+- **Power on** vibrates for 0.125 s (stock: 0.25 s) and boots dumbfw from the eMMC in about
+  a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
@@ -466,7 +467,7 @@ then on:
 
 What it writes: our image into `dumbfw/` on the stock kernel partition (`mmc 0:2`,
 stock's files untouched; checked after a remount), and the U-Boot variables in
-`src/emmc.rs`: four new ones, and the else branch of `testRecoveryButton` changed
+`src/emmc.rs`: five new ones, and the else branch of `testRecoveryButton` changed
 from `run bootToOSNormal` to `run testDumbfw`. It refuses if `testRecoveryButton` isn't
 the known stock value, and logs the whole environment before writing.
 `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`, removes the

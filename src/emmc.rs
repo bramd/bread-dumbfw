@@ -17,13 +17,18 @@ const FILES: [&str; 5] =
 const STOCK_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run bootToOSNormal; fi";
 const OUR_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run testDumbfw; fi";
 
+/// The vibration motor at power-on, shorter than stock's own `vibrate250` on its normal boot,
+/// which ours replaces. U-Boot waits for it: the time adds to the boot.
+const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
+
 /// `fw_setenv -s` script lines. Bootargs as stock's bootToProd, so the restart marker
 /// binds and Home still reaches stock. Two boots that never reach our main loop (which
 /// resets dumbfwtries) and the next power-on boots stock; a failed load falls through to stock.
 pub fn env_script() -> Vec<(&'static str, &'static str)> {
     vec![
         ("dumbfwload", "fatload mmc 0:2 0x21000000 dumbfw/${dtb_name} && fatload mmc 0:2 0x22000000 dumbfw/zImage && fatload mmc 0:2 0x23000000 dumbfw/rootfs.cpio.uboot && bootz 0x22000000 0x23000000 0x21000000"),
-        ("bootToDumbfw", "setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc; run dumbfwload"),
+        ("dumbfwvibrate", VIBRATE),
+        ("bootToDumbfw", "run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc; run dumbfwload"),
         ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; run bootToOSNormal"),
         ("dumbfwtries", "0"),
         ("testRecoveryButton", OUR_HOOK),
@@ -144,6 +149,8 @@ mod tests {
         let env: std::collections::HashMap<_, _> = env_script().into_iter().collect();
         assert!(env["bootToDumbfw"].contains("boot_type_addr=${boot_type_addr}"));
         assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc"));
+        assert!(env["bootToDumbfw"].starts_with("run dumbfwvibrate; "));
+        assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
         assert!(env["testDumbfw"].ends_with("; fi; run bootToOSNormal"));
         assert_eq!(env["dumbfwload"].matches(" && ").count(), 3);
         assert!(env.values().all(|v| !v.contains('\n')));
