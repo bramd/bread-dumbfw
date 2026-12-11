@@ -518,6 +518,16 @@ then on:
   while off still starts stock's charge mode.
 - If dumbfw fails to start twice in a row, the next power-on boots stock. A missing
   or unreadable image also falls through to stock.
+- **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
+  hold **Home with volume up for 3 s**. The cells show `checking`, then `upgrading`,
+  then `upgraded: press power`, and the reader turns off: the next power-on starts the
+  new image. Without a stick: `no stick`; without a whole image on it: `no firmware`;
+  the eMMC is then left alone. On a reader without the eMMC boot this installs it.
+
+Installing and upgrading go the same way. The image on the stick must match its
+`SHA256SUMS`. It is copied next to the old one as `.new` files, checked after a remount
+(so the eMMC itself is read), and only then renamed into place: the old image stays
+whole until those renames. Only bootloader variables that differ are written.
 
 What it writes: our image into `dumbfw/` on the stock kernel partition (`mmc 0:2`,
 stock's files untouched; checked after a remount), and the U-Boot variables in

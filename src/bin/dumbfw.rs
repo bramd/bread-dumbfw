@@ -974,6 +974,7 @@ struct Keys {
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     volume_down: bool, // held, and not with Home: it works when released
     bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
+    upgrade_chord: Option<f64>,   // Home with volume up, since when: held, upgrades from the stick
     slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
     view_changed: bool, // the main loop updates the cells
 }
@@ -1287,7 +1288,7 @@ fn emmc_job(t: &str, model: &Model) {
     }
     let install = t == emmc::ON_STICK_INSTALL;
     announce(if install { "emmc installing" } else { "emmc removing" });
-    match if install { emmc::install(STICK) } else { emmc::uninstall() } {
+    match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
@@ -1299,6 +1300,41 @@ fn emmc_job(t: &str, model: &Model) {
         }
     }
     msleep(3000);
+}
+
+/// Home with volume up, held: the image on the stick replaces the one on the eMMC (or is
+/// installed there), the same way as `dumbfw-emmc-install`, and the reader turns off so
+/// that the next power-on starts it.
+fn upgrade(model: &Model, route: Option<sound::Route>) {
+    say("emmc: upgrade asked");
+    if model.eeprom != "_HWBI40" {
+        return notice("emmc: bi40x only");
+    }
+    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
+        return notice("no stick");
+    }
+    announce("checking");
+    let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, "no firmware")).and_then(|_| {
+        announce("upgrading");
+        emmc::install(STICK, &feed_watchdog).map_err(|e| (e, "upgrade failed"))
+    });
+    sys::umount(STICK);
+    sys::sync();
+    match result {
+        Ok(()) => {
+            say("emmc: upgraded");
+            announce("upgraded: press power");
+            for _ in 0..3 {
+                feed_watchdog();
+                msleep(1000);
+            }
+            power_off("upgraded: press power", route);
+        }
+        Err((e, shown)) => {
+            say!("emmc: upgrade: {e}");
+            notice(shown);
+        }
+    }
 }
 
 fn pick_model(forced: Option<&str>) -> &'static Model {
@@ -1378,6 +1414,7 @@ fn main() {
         space_chord: None,
         volume_down: false,
         bluetooth_chord: None,
+        upgrade_chord: None,
         slot_key: None,
         view_changed: false,
     };
@@ -1548,9 +1585,16 @@ fn main() {
                     keys.view_changed |= if ev.code == KEY_POWER { st.wake() } else { st.activity() };
                     drop(st);
                     say!("button {}", sys::key_name(ev.code));
+                    // Home held with a button is no exit, as with a key.
+                    keys.home_alone = false;
                 }
                 let woke = keys.woke_button == Some(ev.code);
-                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke {
+                if ev.code == KEY_VOLUMEUP && ev.value != 2 {
+                    // With Home it is the upgrade chord, and no slot step.
+                    keys.upgrade_chord = (ev.value == 1 && keys.home_down && !woke).then_some(ev.time);
+                    keys.home_used |= keys.upgrade_chord.is_some();
+                }
+                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke && keys.upgrade_chord.is_none() {
                     keys.volume(ev.code == KEY_VOLUMEUP);
                 }
                 if woke && ev.value == 0 {
@@ -1588,6 +1632,13 @@ fn main() {
         }
         if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
             keys.slot_chord(now());
+        }
+        if !keys.home_down {
+            keys.upgrade_chord = None;
+        }
+        if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
+            keys.upgrade_chord = None;
+            upgrade(model, route);
         }
         {
             let mut st = fw().state.lock().unwrap();

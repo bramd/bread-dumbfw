@@ -468,6 +468,14 @@ static void volume_up(int buttons)
         perror("buttons write");
 }
 
+/* Volume up pressed (1) or released (0), on its own. */
+static void volume_up_is(int buttons, int down)
+{
+    struct input_event ev[] = {{.type = EV_KEY, .code = KEY_VOLUMEUP, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, ev, sizeof ev) != sizeof ev)
+        perror("buttons write");
+}
+
 /* The braille keyboard: Home with one space bar. */
 static void home_space(unsigned int space, long ms)
 {
@@ -848,6 +856,38 @@ static void slots_test(int buttons)
     command_home(1, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home held with another key: no reboot");
+    /* A key or button pressed while Home is held stops the exit too. */
+    scan(123, 1);
+    sleep_ms(300);
+    tap(41, 50);
+    sleep_ms(2500);
+    scan(123, 0);
+    sleep_ms(500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "a key pressed while home is held: no reboot");
+    scan(123, 1);
+    sleep_ms(300);
+    volume_up(buttons);
+    sleep_ms(2500);
+    scan(123, 0);
+    sleep_ms(500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
+    /* Home with volume up: no slot step; held, the upgrade, which needs firmware on the stick. */
+    scan(123, 1);
+    sleep_ms(300);
+    volume_up_is(buttons, 1);
+    sleep_ms(1000);
+    volume_up_is(buttons, 0);
+    scan(123, 0);
+    sleep_ms(500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home and volume up briefly: no slot step");
+    scan(123, 1);
+    sleep_ms(300);
+    volume_up_is(buttons, 1);
+    check_says("no firmware", 5000);
+    volume_up_is(buttons, 0);
+    scan(123, 0);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home and volume up held: no firmware on the stick, no reboot");
 
     set_authorized(0);
     sleep_ms(1500);
