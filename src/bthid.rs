@@ -243,6 +243,9 @@ struct Session {
     control: Listener,
     interrupt: Listener,
     askers: Vec<Asker>,
+    /// Links going to sleep (sniff) and back, and changing who leads: logged, to see what
+    /// makes keys and braille slow with two devices.
+    links: Option<bluez::LinkEvents>,
     /// Devices whose channels we refuse for a while: one we just sent away, which would come
     /// back at once, and one whose key we refused, while it may still have a link. With
     /// when that started and until when.
@@ -351,6 +354,7 @@ impl Session {
             control,
             interrupt,
             askers: Vec::new(),
+            links: bluez::LinkEvents::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
             shunned: Vec::new(),
             mgmt_errors: 0,
             clients: Vec::new(),
@@ -375,6 +379,7 @@ impl Session {
             while let Some((code, data)) = self.next_event() {
                 self.event(code, &data);
             }
+            self.link_events();
             if self.mgmt_errors >= MGMT_ERRORS {
                 say("bluetooth: the management socket keeps failing: hid stopped");
                 return false;
@@ -532,6 +537,9 @@ impl Session {
             add(f.as_raw_fd(), libc::POLLIN);
         }
         add(self.mgmt.as_raw_fd(), libc::POLLIN);
+        if let Some(links) = &self.links {
+            add(links.as_raw_fd(), libc::POLLIN);
+        }
         if Instant::now() >= self.accept_pause {
             for fd in [self.sdp.as_raw_fd(), self.control.as_raw_fd(), self.interrupt.as_raw_fd()] {
                 add(fd, libc::POLLIN);
@@ -580,6 +588,27 @@ impl Session {
                     say_seldom!("bluetooth: sending to {}: {e}", self.reader.label(&c.address));
                     self.remove(i);
                 }
+            }
+        }
+    }
+
+    /// Logs what the chip says about our devices' links. Others' are left out.
+    fn link_events(&self) {
+        let Some(links) = &self.links else { return };
+        while let Some(event) = links.next() {
+            let (address, what) = match event {
+                bluez::LinkEvent::Mode { handle, sniff_ms } => {
+                    let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)));
+                    let address = up.find(|c| bluez::link(self.mgmt.device(), &c.address).is_ok_and(|l| l.handle == handle)).map(|c| c.address.clone());
+                    (address, sniff_ms.map_or("awake".into(), |ms| format!("asleep, wakes every {ms} ms")))
+                }
+                bluez::LinkEvent::Role { address, lead } => {
+                    let ours = self.client(&address).is_some();
+                    (ours.then_some(address), (if lead { "we lead now" } else { "it leads now" }).to_string())
+                }
+            };
+            if let Some(address) = address {
+                say!("bluetooth: {} {what}", self.reader.label(&address));
             }
         }
     }
@@ -714,9 +743,9 @@ impl Session {
         client.stage = Stage::Up(interrupt);
         let (address, told) = (client.address.clone(), client.told_up);
         client.told_up = true;
-        // Who leads the link, for slow keys or braille: we should, see bluez::lead.
-        let role = match bluez::link_role(self.mgmt.device(), &address) {
-            Ok((lead, ours)) => format!("{}, {}", if lead { "we lead" } else { "it leads" }, if ours { "we called" } else { "it called" }),
+        // Who leads the link: with two devices, keys and braille were slow at times.
+        let role = match bluez::link(self.mgmt.device(), &address) {
+            Ok(l) => format!("{}, {}", if l.lead { "we lead" } else { "it leads" }, if l.ours { "we called" } else { "it called" }),
             Err(e) => format!("role unknown: {e}"),
         };
         say!("bluetooth: {} {} ({role})", self.reader.label(&address), if told { "connected again" } else { "connected" });
