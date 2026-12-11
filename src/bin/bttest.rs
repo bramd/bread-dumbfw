@@ -497,23 +497,14 @@ fn set_up_kernel(device: u16) -> Result<Mgmt, String> {
     let mut mgmt = Mgmt::open_ready(device, Duration::from_secs(20))?;
     let info = mgmt.command(op::READ_INFO, &[])?;
     log!("kernel: hci{device} known after {} ms, settings {}", begin.elapsed().as_millis(), hex(info.get(9..17).unwrap_or_default()));
-    // No keys on this side, so pairing needs no comparing of numbers. A peripheral,
-    // keyboard.
-    const NO_INPUT_OUTPUT: u8 = 3;
-    let name = bluez::name_params(NAME);
-    let commands: [(&str, u16, &[u8]); 9] = [
-        ("simple pairing", op::SET_SIMPLE_PAIRING, &[1]),
-        ("secure connections", op::SET_SECURE_CONNECTIONS, &[1]),
-        ("bondable", op::SET_BONDABLE, &[1]),
-        ("io capability", op::SET_IO_CAPABILITY, &[NO_INPUT_OUTPUT]),
-        ("name", op::SET_NAME, &name),
-        ("class keyboard", op::SET_CLASS, &[5, 0x40]),
-        ("power", op::SET_POWERED, &[1]),
-        ("connectable", op::SET_CONNECTABLE, &[1]),
-        ("visible", op::SET_DISCOVERABLE, &[1, 0, 0]),
+    let ours = [
+        ("class keyboard", op::SET_CLASS, bluez::CLASS_KEYBOARD.to_vec()),
+        ("power", op::SET_POWERED, vec![1]),
+        ("connectable", op::SET_CONNECTABLE, vec![1]),
+        ("visible", op::SET_DISCOVERABLE, vec![1, 0, 0]),
     ];
-    for (what, opcode, params) in commands {
-        let answer = mgmt.command(opcode, params);
+    for (what, opcode, params) in bluez::peripheral_setup(NAME, true).into_iter().chain(ours) {
+        let answer = mgmt.command(opcode, &params);
         log!("kernel: {what}: {:?}", answer.as_ref().map(|a| hex(&a[..a.len().min(4)])));
         // Without the others, something still works.
         if matches!(opcode, op::SET_POWERED | op::SET_CONNECTABLE | op::SET_DISCOVERABLE) {
