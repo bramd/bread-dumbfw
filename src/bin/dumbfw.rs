@@ -494,6 +494,7 @@ fn toggle_bluetooth() {
             return notice("bluetooth failed");
         }
         fw().state.lock().unwrap().settings.bluetooth = false;
+        to_usb();
         notice("bluetooth off");
         save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth off");
     });
@@ -637,6 +638,13 @@ fn select(target: Target, look_after: f64) {
     }
 }
 
+/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
+fn to_usb() {
+    if fw().state.lock().unwrap().hosts.active() != Target::Usb {
+        select(Target::Usb, 0.0);
+    }
+}
+
 /// Empties the slot and waits for a device to pair with it. Bluetooth must be on.
 fn pair(slot: usize) {
     let mut st = fw().state.lock().unwrap();
@@ -717,6 +725,9 @@ fn toggle_airplane() {
             return notice("airplane mode failed");
         }
         fw().state.lock().unwrap().settings.airplane = on;
+        if on {
+            to_usb();
+        }
         let text = if on { "airplane mode on" } else { "airplane mode off" };
         notice(text);
         let shown_until = now() + 3.0;

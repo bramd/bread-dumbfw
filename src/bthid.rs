@@ -334,7 +334,13 @@ struct Session {
     tries: u32,
     next_try: Instant,
     presses: u32,
+    /// Since when nobody could connect, and whether calls are refused for that.
+    nobody_since: Option<Instant>,
+    unreachable: bool,
 }
+
+/// Calls are refused once nobody could connect for this long.
+const UNREACHABLE_AFTER: Duration = Duration::from_secs(2);
 
 fn peer(address: &str) -> Vec<u8> {
     let mut p = bluez::address_bytes(address).to_vec();
@@ -430,6 +436,8 @@ impl Session {
             tries: 0,
             next_try: Instant::now(),
             presses: wanted.presses,
+            nobody_since: None,
+            unreachable: false,
         })
     }
 
@@ -473,6 +481,7 @@ impl Session {
 
     /// The radio goes off.
     fn close(&mut self) {
+        self.reachable();
         while !self.clients.is_empty() {
             self.remove(0);
         }
@@ -530,6 +539,7 @@ impl Session {
 
     fn follow(&mut self) {
         let wanted = self.reader.wanted();
+        self.refuse_calls(wanted.keys.is_empty() && !wanted.pairing);
         let gone: Vec<String> = self.keys.iter().map(|k| &k.0).filter(|a| !wanted.keys.iter().any(|k| k.0 == **a)).cloned().collect();
         self.keys = wanted.keys;
         for address in gone {
@@ -558,6 +568,30 @@ impl Session {
         match bluez::connect(&address, PSM_CONTROL) {
             Ok(control) => self.clients.push(Client::new(address, control, Stage::OpeningControl)),
             Err(e) => self.not_reached(&address, &e.to_string()),
+        }
+    }
+
+    /// With no slots filled and not pairing, no device may connect: the chip stops listening
+    /// for calls, until that changes.
+    fn refuse_calls(&mut self, nobody: bool) {
+        let idle = nobody && self.links.is_some() && self.clients.is_empty() && self.askers.is_empty() && self.known_links.is_empty();
+        if !idle {
+            self.nobody_since = None;
+            self.reachable();
+            return;
+        }
+        let since = *self.nobody_since.get_or_insert_with(Instant::now);
+        if !self.unreachable && since.elapsed() >= UNREACHABLE_AFTER {
+            self.command("not connectable", op::SET_CONNECTABLE, &[0]);
+            self.unreachable = true;
+            say("bluetooth: no slots: not connectable");
+        }
+    }
+
+    fn reachable(&mut self) {
+        if std::mem::take(&mut self.unreachable) {
+            self.command("connectable", op::SET_CONNECTABLE, &[1]);
+            say_seldom!("bluetooth: connectable again");
         }
     }
 

@@ -156,15 +156,17 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    is shown, a routing key only takes it away, and other keys go nowhere, not to the host.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar, under 1 s, does the same in both views.
-   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. The first time the chip
-     needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed` nothing is saved. In airplane
-     mode it stays off: `airplane mode is on`.
+   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Off, the chip loses its
+     power, as if Bluetooth was never on, and a Bluetooth slot in use goes to `usb`; on
+     again, it needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed`
+     nothing is saved. In airplane mode it stays off: `airplane mode is on`.
      Home with volume down does the same in both views, when released within 3 s.
 
    `unsaved` after a message means that it works until the reader restarts.
 
    **Airplane mode:** press Home and both space bars together, under 1 s:
-   `airplane mode on` or `airplane mode off`. This works in both views. Press Home first:
+   `airplane mode on` or `airplane mode off`; on goes to `usb` like Bluetooth off. This
+   works in both views. Press Home first:
    a space bar that is down before it has already been sent to the PC. Airplane mode off
    brings Bluetooth back if it was on, with `bluetooth on` as the second message.
 
@@ -212,6 +214,15 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      queue per channel and goes when the device takes it; one that takes nothing for a
      second (time to renew encryption) is dropped. With only one, a phone kept trying every 15 to 45 s while
      another device was in use. Tried on a BI 40X with a PC and an iPhone.
+   - With Bluetooth on but no slot filled, nobody can connect: the reader stops listening
+     for calls (`no slots: not connectable`), until pairing.
+   - **No sniff.** Sniff mode, in which a link only wakes every so many milliseconds, is
+     the usual way to save power on a connection, and was tried on the connection not in
+     use. But with two links the chip must keep both devices' timetables, and the link in
+     use then went quiet for longer than its device allows: a PC that gives up after 2 s
+     dropped it within a minute or so, every time, whichever side led the other link.
+     Without sniff that never happened, and the battery showed no gain either. With only
+     one link there is no second timetable to clash with, so sniff would likely work there.
    - A device from another slot can connect by itself and then takes over, but not from
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
@@ -226,8 +237,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    the time set in stock ("sleep timeout", 5 minutes by default): on the status line
    without a key press, with a PC without a key press or new braille. A blinking cursor
    doesn't count. Any key wakes them from that and does nothing else. So do new braille, a
-   connection made or lost, and a charger plugged in or out. Either way only the cells and
-   their voltage are off; USB stays connected.
+   connection of the slot in use made or lost (also a device that takes over), and a
+   charger plugged in or out; another slot's device connects without waking them. Either
+   way only the cells and their voltage are off; USB stays connected.
 6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
