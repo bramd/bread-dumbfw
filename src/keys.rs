@@ -73,6 +73,7 @@ pub struct Keys {
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     volume_down: bool,  // held, and not with Home: it works when released
     bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
+    pub upgrade_chord: Option<f64>, // Home with volume up, since when: held, upgrades from the stick
     pub slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
     pub view_changed: bool, // the main loop updates the cells
 }
@@ -94,6 +95,7 @@ impl Default for Keys {
             space_chord: None,
             volume_down: false,
             bluetooth_chord: None,
+            upgrade_chord: None,
             slot_key: None,
             view_changed: false,
         }

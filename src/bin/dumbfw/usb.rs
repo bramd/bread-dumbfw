@@ -74,21 +74,20 @@ pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
         (0x81, 0x06) if value >> 8 == 0x22 => return reply(&fw().report_desc), // GET_DESCRIPTOR(report)
         (0xa1, 0x01) => match value {
             // GET_REPORT
-            0x0301 => {
-                heard(Target::Usb);
-                return reply(&hid::caps_report(cells()));
-            }
-            0x0104 => {
-                let r = hid::keys_report(&fw().state.lock().unwrap().usb_keys());
+            0x0301 => return reply(&hid::caps_report(cells())),
+            0x0104 | 0x0120 => {
+                let protocol = Protocol::of(value as u8).unwrap();
+                let r = hid::keys_in(protocol, &fw().state.lock().unwrap().usb_keys(), cells());
                 return reply(&r);
             }
-            v => say!("GET_REPORT 0x{v:04x} not supported"),
+            0x0320 => return reply(&standard_feature()),
+            v => say_seldom!("GET_REPORT 0x{v:04x} not supported"),
         },
-        (0x21, 0x09) if len <= 256 => {
-            // SET_REPORT
+        // SET_REPORT of an output or feature report of ours; others stall.
+        (0x21, 0x09) if len <= 256 && matches!(value >> 8, 2 | 3) && Protocol::of(value as u8).is_some() => {
             let mut buf = [0u8; 256];
             if let Ok(n) = raw_read(ep0, &mut buf[..len]) {
-                handle_output(Target::Usb, &buf[..n]);
+                handle_output(Target::Usb, value >> 8 == 3, &buf[..n]);
             }
             return;
         }
@@ -116,7 +115,7 @@ pub(super) fn out_thread() {
     let mut buf = [0u8; 64];
     loop {
         match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
-            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, &buf[..n]),
+            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, false, &buf[..n]),
             _ => msleep(100), // endpoint not enabled: host not configured yet
         }
     }
@@ -126,15 +125,23 @@ pub(super) fn out_thread() {
 /// polls, so they live here and not in the main loop.
 pub(super) fn in_thread() {
     let ep = open_ep(1);
+    let mut last: Option<Vec<u8>> = None;
     loop {
         let r = {
             let mut st = fw().keys_changed.wait_while(fw().state.lock().unwrap(), |s| !s.keys_dirty).unwrap();
             st.keys_dirty = false;
-            hid::keys_report(&st.usb_keys())
+            st.usb_keys_report()
         };
+        // The same standard report again isn't sent, as over Bluetooth. HumanWare's goes as
+        // always: it is how we notice the host is there.
+        if r[0] == REP_STANDARD && last.as_ref() == Some(&r) {
+            continue;
+        }
         if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
             fw().state.lock().unwrap().host_alive = true;
+            last = Some(r);
         } else {
+            last = None;
             msleep(100);
             fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
         }

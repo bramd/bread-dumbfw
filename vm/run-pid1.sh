@@ -101,6 +101,9 @@ echo "== no profile partition"
 make_stick
 run ''
 want 'settings: perkins on' "$saved"
+want 'dumbfw: usb: the host speaks HumanWare' "$log"
+want 'dumbfw: usb: VoiceOver on iOS' "$log"
+want 'dumbfw: usb: the host speaks the standard braille protocol' "$log"
 ;;
 
 dirty)
@@ -153,8 +156,13 @@ make_stick
 run slots $with_profile
 debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
 printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt3 06:05:04:03:02:02 secret two\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\nkey 06:05:04:03:02:02 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
-want 'dumbfw: bluetooth: bt1 wants to connect: refused' "$log"
+# Two connections at a time: the first stays connected in the background while the
+# second is in use.
+want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
+want 'dumbfw: bt3: VoiceOver on iOS' "$log"
+want 'dumbfw: bt3: the host speaks the standard braille protocol' "$log"
+want 'dumbfw: bt1: the host speaks HumanWare' "$log"
 if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
 [ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
 compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"

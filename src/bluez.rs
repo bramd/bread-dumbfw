@@ -111,20 +111,14 @@ pub fn receive(f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-/// One packet. Waits at most a second for a full queue, or for encryption to be renewed.
-pub fn send(f: &File, data: &[u8]) -> io::Result<()> {
-    let begin = Instant::now();
-    loop {
-        let n = unsafe { libc::send(f.as_raw_fd(), data.as_ptr().cast(), data.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-        if n >= 0 {
-            return Ok(());
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::WouldBlock || begin.elapsed() > Duration::from_secs(1) {
-            return Err(e);
-        }
-        std::thread::sleep(Duration::from_millis(5));
+/// One packet, without waiting: false if the queue is full, or encryption is being renewed.
+pub fn try_send(f: &File, data: &[u8]) -> io::Result<bool> {
+    let n = unsafe { libc::send(f.as_raw_fd(), data.as_ptr().cast(), data.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+    if n >= 0 {
+        return Ok(true);
     }
+    let e = io::Error::last_os_error();
+    if e.kind() == io::ErrorKind::WouldBlock { Ok(false) } else { Err(e) }
 }
 
 // ---- Management ----
@@ -161,6 +155,10 @@ impl Mgmt {
         Ok(Mgmt { socket, device, events: VecDeque::new() })
     }
 
+    pub fn device(&self) -> u16 {
+        self.device
+    }
+
     /// Waits until the kernel has asked the chip what it is. Before that it refuses commands.
     pub fn open_ready(device: u16, limit: Duration) -> Result<Mgmt, String> {
         let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
@@ -174,9 +172,10 @@ impl Mgmt {
         Ok(mgmt)
     }
 
+    /// Only what is about our controller, or about all of them.
     fn read(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
         let packet = receive(&self.socket, timeout).map_err(|e| format!("management socket: {e}"))?;
-        Ok(packet.filter(|p| p.len() >= 6).map(|p| (half(&p, 0), p[6..].to_vec())))
+        Ok(packet.filter(|p| p.len() >= 6 && (half(p, 2) == self.device || half(p, 2) == 0xffff)).map(|p| (half(&p, 0), p[6..].to_vec())))
     }
 
     /// Events that came while a command waited: the socket is not readable for those.
@@ -192,13 +191,28 @@ impl Mgmt {
         }
     }
 
-    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
+    /// Disconnecting and unpairing wait for the device: these don't wait for the answer,
+    /// which then comes as an event. Only through these two, so that `command` never takes
+    /// one of their answers for its own.
+    pub fn disconnect(&mut self, peer: &[u8]) -> Result<(), String> {
+        self.post(op::DISCONNECT, peer)
+    }
+
+    pub fn unpair(&mut self, peer: &[u8]) -> Result<(), String> {
+        self.post(op::UNPAIR, &[peer, &[1]].concat()) // and disconnect
+    }
+
+    fn post(&mut self, opcode: u16, params: &[u8]) -> Result<(), String> {
         let mut packet = Vec::new();
         for v in [opcode, self.device, params.len() as u16] {
             packet.extend(v.to_le_bytes());
         }
         packet.extend_from_slice(params);
-        (&self.socket).write_all(&packet).map_err(|e| format!("management socket: {e}"))?;
+        (&self.socket).write_all(&packet).map_err(|e| format!("management socket: {e}"))
+    }
+
+    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
+        self.post(opcode, params)?;
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             let left = end.saturating_duration_since(Instant::now());
@@ -277,6 +291,43 @@ impl L2capAddress {
     fn new(address: [u8; 6], psm: u16) -> Self {
         L2capAddress { family: libc::AF_BLUETOOTH as u16, psm: psm.to_le(), address, cid: 0, address_type: 0 }
     }
+}
+
+/// The kernel's view of the link to a device.
+pub struct Link {
+    pub handle: u16,
+    /// We lead it (are its central); the device that calls leads unless they switch.
+    pub lead: bool,
+    /// We called.
+    pub ours: bool,
+}
+
+#[repr(C)]
+struct HciAddress {
+    family: u16,
+    device: u16,
+    channel: u16,
+}
+
+/// A raw socket on hci `device`, for what the management API doesn't tell.
+pub fn hci_raw(device: u16) -> io::Result<File> {
+    let s = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
+    let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device, channel: 0 };
+    check(unsafe { libc::bind(s.as_raw_fd(), (&raw const a).cast(), size_of::<HciAddress>() as u32) })?;
+    Ok(s)
+}
+
+pub fn link(device: u16, address: &str) -> io::Result<Link> {
+    let s = hci_raw(device)?;
+    // hci_conn_info_req: the address and link type (ACL), then at 8 hci_conn_info: handle,
+    // address, type, out (we called), state, link_mode (bit 0: we lead).
+    let mut req = [0u8; 8 + 16];
+    req[..6].copy_from_slice(&address_bytes(address));
+    req[6] = 1;
+    const HCIGETCONNINFO: u32 = 0x8004_48d5;
+    check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
+    let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
+    Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
 }
 
 /// Only for devices we have a key of, and encrypted.

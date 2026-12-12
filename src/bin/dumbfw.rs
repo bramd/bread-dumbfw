@@ -10,7 +10,7 @@
 //! As PID 1 on the reader it also does the init duties (see reader_init). Run as a
 //! normal program (the QEMU test), it only bridges the gadget.
 
-use dumbfw::hid::{self, REP_CELLS, REP_KEEP_AWAKE};
+use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::usbc;
@@ -21,7 +21,7 @@ use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
-use dumbfw::{cells, clock, emmc, msleep, now, partition, say, sound, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -66,6 +66,7 @@ struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,   // there is a report to send over USB
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
+    last_key_report: Option<(String, Vec<u8>)>, // the last of those
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cue: Option<sound::Cue>, // for the main loop to play
@@ -96,6 +97,7 @@ impl Shared {
             pressed: [0; 256],
             keys_dirty: false,
             key_reports: Vec::new(),
+            last_key_report: None,
             holding: None,
             presses: 0,
             cue: None,
@@ -201,9 +203,28 @@ impl Shared {
             self.holding.clone()
         };
         if let Some(address) = to {
-            self.key_reports.push((address, hid::keys_report(&self.pressed).to_vec()));
+            let report = hid::keys_in(self.protocol_of(&address), &self.pressed, cells());
+            // A key that isn't in the report changes nothing for the host: the same report
+            // again isn't sent, as a host might take it for a new press.
+            let entry = (address, report);
+            if self.last_key_report.as_ref() == Some(&entry) {
+                return;
+            }
+            self.last_key_report = Some(entry.clone());
+            self.key_reports.push(entry);
             bthid::wake();
         }
+    }
+
+    /// The protocol a device's keys go out in: the one it used last, in any of its slots;
+    /// HumanWare's until it used one.
+    fn protocol_of(&self, address: &str) -> Protocol {
+        self.hosts.slots_of(address).into_iter().find_map(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
+    }
+
+    /// The keys report for the PC on USB, as it may know them, in its protocol.
+    fn usb_keys_report(&self) -> Vec<u8> {
+        hid::keys_in(self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare), &self.usb_keys(), cells())
     }
 
     /// The keys as the PC on USB may know them.
@@ -500,30 +521,32 @@ impl bthid::Reader for Bluetooth {
 
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
         match (kind, id) {
-            (3, hid::REP_CAPS) => {
-                let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-                slots.into_iter().for_each(heard);
-                Some(hid::caps_report(cells()).to_vec())
-            }
-            (1, hid::REP_KEYS) => {
+            (3, hid::REP_CAPS) => Some(hid::caps_report(cells()).to_vec()),
+            (1, hid::REP_KEYS | REP_STANDARD) => {
                 let st = fw().state.lock().unwrap();
                 let active = st.hosts.active_address() == Some(address);
-                Some(hid::keys_report(if active { &st.pressed } else { &[0; 256] }).to_vec())
+                let protocol = Protocol::of(id).unwrap();
+                Some(hid::keys_in(protocol, if active { &st.pressed } else { &[0; 256] }, cells()))
             }
+            (3, REP_STANDARD) => Some(standard_feature()),
             _ => {
-                say!("bluetooth: report {id} of kind {kind} not supported");
+                say_seldom!("bluetooth: report {id} of kind {kind} not supported");
                 None
             }
         }
     }
 
-    fn output(&self, address: &str, report: &[u8]) {
+    fn output(&self, address: &str, feature: bool, report: &[u8]) {
         let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-        slots.into_iter().for_each(|slot| handle_output(slot, report));
+        slots.into_iter().for_each(|slot| handle_output(slot, feature, report));
     }
 
     fn welcome(&self, address: &str) -> bool {
         fw().state.lock().unwrap().hosts.may_connect(address, now())
+    }
+
+    fn keep(&self, address: &str) -> u8 {
+        fw().state.lock().unwrap().hosts.keep(address, now())
     }
 
     fn connected(&self, address: &str, connected: bool) {
@@ -531,6 +554,10 @@ impl bthid::Reader for Bluetooth {
         st.hosts.set_device_connected(address, connected, now());
         if st.holding.as_deref() == Some(address) {
             st.holding = None;
+        }
+        // A new link starts with nothing down: the next report goes, whatever the last was.
+        if st.last_key_report.as_ref().is_some_and(|(a, _)| a == address) {
+            st.last_key_report = None;
         }
         let taken_over = st.hosts.taken_over_by(address, now()).filter(|_| connected);
         if let Some(slot) = taken_over {
@@ -740,36 +767,57 @@ fn feed_watchdog() {
     }
 }
 
-/// The host speaks HumanWare's protocol: it read the capabilities or sent a report.
-// shortcut: once the standard braille display is offered too, its reports say Standard.
-fn heard(from: Target) {
-    if fw().state.lock().unwrap().hosts.heard(from, hid::Protocol::HumanWare) {
-        say!("{}: the host speaks HumanWare's protocol", from.name());
+/// The host sent a report in a protocol. Its keys go out in that one from now on. Reading a
+/// report doesn't count: a host may read all of them, whatever it speaks.
+fn heard(from: Target, protocol: Protocol) {
+    let changed = fw().state.lock().unwrap().hosts.heard(from, protocol);
+    if changed {
+        say!("{}: the host speaks {}", from.name(), protocol.name());
+        // Keys that are down go again, in this protocol.
+        let mut st = fw().state.lock().unwrap();
+        if from == Target::Usb {
+            st.send_usb_keys();
+        } else {
+            st.send_bluetooth_keys();
+        }
     }
 }
 
-fn handle_output(from: Target, r: &[u8]) {
-    heard(from);
+/// The standard protocol's feature report as a host may read it back: nothing known.
+fn standard_feature() -> Vec<u8> {
+    [&[REP_STANDARD][..], &[0; hid::IDENTIFIER_SIZE]].concat()
+}
+
+fn handle_output(from: Target, feature: bool, r: &[u8]) {
+    if let Some(protocol) = r.first().copied().and_then(Protocol::of) {
+        heard(from, protocol);
+    }
     let n = cells();
-    match r {
-        [REP_CELLS, _, offset, count, data @ ..] => {
+    let cells = match (feature, r) {
+        (false, [REP_CELLS, _, offset, count, data @ ..]) => {
             let offset = *offset as usize;
             if offset >= n {
                 return;
             }
             let count = (*count as usize).min(n - offset).min(data.len());
-            let mut st = fw().state.lock().unwrap();
-            st.host_alive |= from == Target::Usb;
-            let new = st.hosts.write(from, offset, &data[..count]);
-            if st.host_view() && st.hosts.active() == from {
-                if new {
-                    st.activity();
-                }
-                st.refresh();
-            }
+            (offset, &data[..count])
         }
-        [REP_KEEP_AWAKE, ..] | [] => {}
-        [id, ..] => say!("ignored output report {id} ({} bytes)", r.len()),
+        (false, [REP_STANDARD, data @ ..]) => (0, &data[..data.len().min(n)]),
+        (true, [REP_STANDARD, identifier @ ..]) => {
+            // Only for the log: what the host does doesn't depend on which screen reader it is.
+            return say!("{}: {}", from.name(), hid::screen_reader(identifier));
+        }
+        (_, [REP_KEEP_AWAKE, ..] | []) => return,
+        (_, [id, ..]) => return say_seldom!("ignored {} report {id} ({} bytes)", if feature { "feature" } else { "output" }, r.len()),
+    };
+    let mut st = fw().state.lock().unwrap();
+    st.host_alive |= from == Target::Usb;
+    let new = st.hosts.write(from, cells.0, cells.1);
+    if st.host_view() && st.hosts.active() == from {
+        if new {
+            st.activity();
+        }
+        st.refresh();
     }
 }
 
@@ -856,9 +904,14 @@ impl Firmware for Real {
 
     fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
-        // What is under the message can't be seen, so the key only takes the message away.
-        if ROUTING_KEYS.contains(&code) && st.message.take().is_some() {
-            return Press::Taken(true);
+        // What is under a message can't be seen: a routing key only takes it away, and
+        // other keys go nowhere while it is there.
+        if st.message.as_ref().is_some_and(|m| now() < m.1) {
+            if ROUTING_KEYS.contains(&code) {
+                st.message = None;
+                return Press::Taken(true);
+            }
+            return Press::Taken(false);
         }
         if !st.host_view() {
             return match st.switch_at(code) {
@@ -957,24 +1010,56 @@ fn emmc_job(t: &str, model: &Model) {
     // shortcut: BI 40X only, until a tester's model has booted this way.
     if model.eeprom != "_HWBI40" {
         say!("emmc: {t} ignored: only tried on the BI 40X");
-        announce("emmc: bi40x only");
-        msleep(3000);
-        return;
+        return notice("emmc: bi40x only");
     }
     let install = t == emmc::ON_STICK_INSTALL;
     announce(if install { "emmc installing" } else { "emmc removing" });
-    match if install { emmc::install(STICK) } else { emmc::uninstall() } {
+    match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            announce(if install { "emmc installed" } else { "emmc removed" });
+            notice(if install { "emmc installed" } else { "emmc removed" });
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            announce("emmc failed");
+            notice("emmc failed");
         }
     }
-    msleep(3000);
+}
+
+/// Home with volume up, held: the image on the stick replaces the one on the eMMC (or is
+/// installed there), the same way as `dumbfw-emmc-install`, and the reader turns off so
+/// that the next power-on starts it.
+fn upgrade(model: &Model, route: Option<sound::Route>) {
+    say("emmc: upgrade asked");
+    if model.eeprom != "_HWBI40" {
+        return notice("emmc: bi40x only");
+    }
+    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
+        return notice("no stick");
+    }
+    announce("checking");
+    let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, "no firmware")).and_then(|_| {
+        announce("upgrading");
+        emmc::install(STICK, &feed_watchdog).map_err(|e| (e, "upgrade failed"))
+    });
+    sys::umount(STICK);
+    sys::sync();
+    match result {
+        Ok(()) => {
+            say("emmc: upgraded");
+            announce("upgraded: press power");
+            for _ in 0..3 {
+                feed_watchdog();
+                msleep(1000);
+            }
+            power_off("upgraded: press power", route);
+        }
+        Err((e, shown)) => {
+            say!("emmc: upgrade: {e}");
+            notice(shown);
+        }
+    }
 }
 
 fn pick_model(forced: Option<&str>) -> &'static Model {
@@ -995,6 +1080,8 @@ fn save_stick_log(path: &str, title: &str) {
     let _ = dumbfw::append_file(path, format!("\n==== dumbfw {title} ====\n").as_bytes());
     let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
     dumbfw::dump_kernel_log(path);
+    // Every Bluetooth packet of the session, for Wireshark; a new one each time.
+    let _ = dumbfw::linklog::write_trace(&format!("{STICK}/dumbfw-hci.btsnoop"));
 }
 
 fn main() {
@@ -1147,7 +1234,7 @@ fn main() {
     *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     if from_emmc {
-        std::thread::spawn(emmc::boot_succeeded);
+        std::thread::spawn(|| emmc::boot_succeeded(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
     }
     loop {
         feed_watchdog();
@@ -1213,9 +1300,16 @@ fn main() {
                     keys.view_changed |= if ev.code == KEY_POWER { st.wake() } else { st.activity() };
                     drop(st);
                     say!("button {}", sys::key_name(ev.code));
+                    // Home held with a button is no exit, as with a key.
+                    keys.home_alone = false;
                 }
                 let woke = keys.woke_button == Some(ev.code);
-                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke {
+                if ev.code == KEY_VOLUMEUP && ev.value != 2 {
+                    // With Home it is the upgrade chord, and no slot step.
+                    keys.upgrade_chord = (ev.value == 1 && keys.home_down && !woke).then_some(ev.time);
+                    keys.home_used |= keys.upgrade_chord.is_some();
+                }
+                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke && keys.upgrade_chord.is_none() {
                     keys.volume(&mut Real, ev.code == KEY_VOLUMEUP);
                 }
                 if woke && ev.value == 0 {
@@ -1253,6 +1347,13 @@ fn main() {
         }
         if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
             keys.slot_chord(&mut Real, now());
+        }
+        if !keys.home_down {
+            keys.upgrade_chord = None;
+        }
+        if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
+            keys.upgrade_chord = None;
+            upgrade(model, route);
         }
         {
             let mut st = fw().state.lock().unwrap();

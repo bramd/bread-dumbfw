@@ -5,7 +5,9 @@
  * real chip it is deaf at the wrong speed, and it makes a few errors on purpose. Once
  * visible, a simulated phone connects, pairs, and asks for services. If one of those is HID
  * it opens the two channels, asks for the cell count and writes "pc" on the cells. While a
- * key is down it writes the key's code there. A second one does the same, but writes "p2".
+ * key is down it writes the key's code there. A second one speaks the standard braille
+ * protocol instead, as an iPhone: it sends VoiceOver's identifier, writes "p2" with report
+ * 0x20 on the interrupt channel, and while a key is down writes the report's two button bytes.
  * Files that make something happen: CRASH, the running chip is deaf until its power has been
  * off; PHONE, with "later" the phone waits for this; LEAVE, the phone disconnects; COME, it
  * connects again; UNPLUG, it ends the pairing. With a 2 after it, the second phone.
@@ -237,6 +239,14 @@ static void phone_writes(const unsigned char *cells, unsigned count)
     phone_sends(kernel_cid[CONTROL], r, sizeof r);
 }
 
+/* The standard protocol: report 0x20, on the interrupt channel. */
+static void phone_writes_standard(const unsigned char *cells, unsigned count)
+{
+    unsigned char r[42] = {0xa2, 0x20};
+    memcpy(r + 2, cells, count);
+    phone_sends(kernel_cid[INTERRUPT], r, sizeof r);
+}
+
 static void phone_channel_ready(int channel)
 {
     /* Service search for HID, all attributes. */
@@ -246,7 +256,12 @@ static void phone_channel_ready(int channel)
         phone_sends(kernel_cid[SDP], sdp, sizeof sdp);
     else if (channel == CONTROL && phone_opened)
         phone_opens(INTERRUPT);
-    else if (channel == INTERRUPT) /* as Windows: the capabilities, at most 39 bytes */
+    else if (channel == INTERRUPT && who == 1) { /* as an iPhone: VoiceOver's identifier */
+        static const unsigned char id[] = {0x53, 0x20, 0xd2, 0x11, 0xec, 0x73, 0xae, 0x43, 0x4b, 0x2b,
+                                           0xa6, 0x91, 0x5f, 0x66, 0x20, 0xb4, 0xdb, 0xf6};
+        phone_sends(kernel_cid[CONTROL], id, sizeof id);
+        phone_writes_standard(greeting[who], 2);
+    } else if (channel == INTERRUPT) /* as Windows: the capabilities, at most 39 bytes */
         phone_sends(kernel_cid[CONTROL], (unsigned char[]){0x4b, 1, 39, 0}, 4);
 }
 
@@ -264,8 +279,10 @@ static void phone_gets_data(int channel, const unsigned char *d, unsigned len)
     } else if (channel == CONTROL) {
         if (len != 1 || d[0])
             say("BAD: control answer %02x", d[0]);
-    } else if (len == 47 && d[0] == 0xa1 && d[1] == 4) {
+    } else if (len == 47 && d[0] == 0xa1 && d[1] == 4 && who == 0) {
         phone_writes(d[2] ? d + 2 : greeting[who], 2);
+    } else if (len == 11 && d[0] == 0xa1 && d[1] == 0x20 && who == 1) {
+        phone_writes_standard(d[2] || d[3] ? d + 2 : greeting[who], 2);
     } else {
         say("BAD: %u bytes of input, %02x", len, d[0]);
     }

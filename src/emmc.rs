@@ -1,6 +1,12 @@
-//! Dual boot from the reader's own storage: our image in `dumbfw/` on the stock kernel
-//! partition (FAT, mmc 0:2), and a bootloader hook that boots it on a normal power-on.
-//! Power + volume up (recovery), charge mode and restarts (stock) are left alone.
+//! Dual boot from the reader's own storage: our image on stock's kernel partition (FAT,
+//! mmc 0:2), and a bootloader hook that boots it on a normal power-on. Power + volume up
+//! (recovery), charge mode and restarts (stock) are left alone.
+//!
+//! Each image gets its own folder, `dumbfw-` and the start of its `SHA256SUMS`'s hash.
+//! An upgrade fills a new folder next to the active one, checks it, and switches with one
+//! write of the bootloader's environment, which U-Boot keeps twice (`fw_env.config`), so a
+//! cut-off write leaves the old one: the image in use is never half old, half new. The
+//! folder it came from stays as a fallback until the next upgrade removes it.
 use crate::{run, say, sys};
 use std::fs;
 use std::path::Path;
@@ -9,23 +15,37 @@ pub const ON_STICK_INSTALL: &str = "dumbfw-emmc-install";
 pub const ON_STICK_UNINSTALL: &str = "dumbfw-emmc-uninstall";
 const PART: &str = "/dev/mmcblk0p2";
 const MNT: &str = "/emmc";
-const DIR: &str = "dumbfw";
-const FILES: [&str; 5] =
-    ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.dtb", "bread-sama5d3_br20.dtb", "bread-sama5d3_qt40.dtb"];
+/// The one folder of installs before folders per image.
+const LEGACY_DIR: &str = "dumbfw";
+/// Files an image must have to boot on the BI 40X; the rest is what `SHA256SUMS` lists.
+const REQUIRED: [&str; 3] = ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.dtb"];
 
 /// The one stock variable we change: its else branch, a plain power-on, is normally bootToOSNormal.
 const STOCK_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run bootToOSNormal; fi";
 const OUR_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run testDumbfw; fi";
 
+/// The vibration motor at power-on, shorter than stock's own `vibrate250` on its normal boot,
+/// which ours replaces. U-Boot waits for it: the time adds to the boot.
+const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
+
 /// `fw_setenv -s` script lines. Bootargs as stock's bootToProd, so the restart marker
-/// binds and Home still reaches stock. Two boots that never reach our main loop (which
-/// resets dumbfwtries) and the next power-on boots stock; a failed load falls through to stock.
+/// binds and Home still reaches stock; `dumbfwdir=` tells us which folder booted.
+/// Boots that never reach our main loop (which resets dumbfwtries) count: two of the
+/// active folder, then two of the one before it (`dumbfwold`), then stock. A failed load
+/// falls through to the next. The switch to `dumbfwold` is saved by U-Boot itself, so it
+/// sticks even when the firmware there is older than folders per image and only resets
+/// the tries. `dumbfwold` always has a folder, the active one if there is
+/// no other, so its tries never load from the partition's root. Only what the
+/// stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script error here
+/// would stop a plain power-on in U-Boot. The folders themselves (`dumbfwdir`, `dumbfwold`) are not
+/// here: they are state, set by an install.
 pub fn env_script() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("dumbfwload", "fatload mmc 0:2 0x21000000 dumbfw/${dtb_name} && fatload mmc 0:2 0x22000000 dumbfw/zImage && fatload mmc 0:2 0x23000000 dumbfw/rootfs.cpio.uboot && bootz 0x22000000 0x23000000 0x21000000"),
-        ("bootToDumbfw", "setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc; run dumbfwload"),
-        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; run bootToOSNormal"),
-        ("dumbfwtries", "0"),
+        // The RAM disk first: stock's own root has a zImage and dtb, but none.
+        ("dumbfwload", "fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && fatload mmc 0:2 0x21000000 ${dumbfwdir}/${dtb_name} && fatload mmc 0:2 0x22000000 ${dumbfwdir}/zImage && bootz 0x22000000 0x23000000 0x21000000"),
+        ("dumbfwvibrate", VIBRATE),
+        ("bootToDumbfw", "run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc dumbfwdir=${dumbfwdir}; run dumbfwload"),
+        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi; run bootToOSNormal"),
         ("testRecoveryButton", OUR_HOOK),
     ]
 }
@@ -34,19 +54,36 @@ pub fn booted_from_emmc(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|t| t == "dumbfwsrc=emmc")
 }
 
+/// The folder this boot came from: named on the command line, or the one folder of an
+/// install from before folders per image.
+pub fn booted_dir(cmdline: &str) -> String {
+    let named = cmdline.split_whitespace().find_map(|t| t.strip_prefix("dumbfwdir=")).filter(|d| is_image_dir(d));
+    named.unwrap_or(LEGACY_DIR).to_string()
+}
+
+/// Our folders, and only those: `dumbfw` or `dumbfw-` with hex.
+fn is_image_dir(name: &str) -> bool {
+    name == LEGACY_DIR || name.strip_prefix("dumbfw-").is_some_and(|h| !h.is_empty() && h.len() <= 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The folder for the image with this `SHA256SUMS`.
+pub fn folder_name(sums_text: &str) -> String {
+    format!("dumbfw-{}", &hex(&sha256(sums_text.as_bytes()))[..8])
+}
+
 fn getenv(name: &str) -> Option<String> {
     run(&["/usr/sbin/fw_printenv", "-n", name])
 }
 
 /// Writes all lines in one environment update, then reads each back.
-fn setenv(lines: &[(&str, &str)]) -> Result<(), String> {
+fn setenv(lines: &[(String, String)]) -> Result<(), String> {
     let script: String = lines.iter().map(|(k, v)| if v.is_empty() { format!("{k}\n") } else { format!("{k} {v}\n") }).collect();
     fs::write("/tmp/dumbfw-env", script).map_err(|e| format!("env script: {e}"))?;
     run(&["/usr/sbin/fw_setenv", "-s", "/tmp/dumbfw-env"]).ok_or("fw_setenv failed")?;
     sys::sync();
     for (k, v) in lines {
         let got = getenv(k);
-        let ok = if v.is_empty() { got.is_none() } else { got.as_deref() == Some(v) };
+        let ok = if v.is_empty() { got.is_none() } else { got.as_deref() == Some(v.as_str()) };
         if !ok {
             return Err(format!("{k} reads back as {got:?}"));
         }
@@ -59,42 +96,203 @@ fn mount_part(ro: bool) -> Result<(), String> {
     sys::mount(PART, MNT, "vfat", flags, "").map_err(|e| format!("mount {PART}: {e}"))
 }
 
-/// Copies the image from `src` (the stick) and checks it after a remount, so the
-/// comparison reads the eMMC, not the page cache. Stock's own files are never touched.
-fn copy_image(src: &str) -> Result<(), String> {
-    mount_part(false)?;
-    let copied = (|| -> Result<(), String> {
-        let dir = format!("{MNT}/{DIR}");
-        let _ = fs::create_dir(&dir);
-        for f in FILES {
-            let tmp = format!("{dir}/{f}.new");
-            fs::copy(format!("{src}/{f}"), &tmp).map_err(|e| format!("copy {f}: {e}"))?;
-            fs::File::open(&tmp).and_then(|t| t.sync_all()).map_err(|e| format!("sync {f}: {e}"))?;
-            fs::rename(&tmp, format!("{dir}/{f}")).map_err(|e| format!("rename {f}: {e}"))?;
-        }
-        Ok(())
-    })();
+/// Mounts the partition, does `work` and unmounts it again.
+fn mounted<T>(ro: bool, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    mount_part(ro)?;
+    let done = work();
     sys::umount(MNT);
-    copied?;
-    mount_part(true)?;
-    let checked = FILES.iter().try_for_each(|f| {
-        let same = fs::read(format!("{src}/{f}")).ok().is_some_and(|a| fs::read(format!("{MNT}/{DIR}/{f}")).ok() == Some(a));
-        if same { Ok(()) } else { Err(format!("{f} differs after copying")) }
-    });
-    sys::umount(MNT);
-    checked
+    done
 }
 
-pub fn install(src: &str) -> Result<(), String> {
+/// SHA-256 (FIPS 180-4), to check an image against its `SHA256SUMS`.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut padded = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend((data.len() as u64 * 8).to_be_bytes());
+    for block in padded.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(block[4 * i..4 * i + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            (hh, g, f, e, d, c, b, a) = (g, f, e, d.wrapping_add(t1), c, b, a, t1.wrapping_add(t2));
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The files of an image and their hashes, as its `SHA256SUMS` (`sha256sum` output, `./`
+/// allowed) lists them. Only plain names, and the files to boot must be there.
+fn sums(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut words = line.split_whitespace();
+        let (Some(hash), Some(name)) = (words.next(), words.next()) else {
+            return Err(format!("SHA256SUMS: odd line {line:?}"));
+        };
+        let name = name.trim_start_matches('*').trim_start_matches("./");
+        let plain = !name.is_empty() && name.len() <= 64 && !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b'\\');
+        if !plain || hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("SHA256SUMS: odd line {line:?}"));
+        }
+        if !files.iter().any(|f| f.0 == name) {
+            files.push((name.to_string(), hash.to_ascii_lowercase()));
+        }
+    }
+    match REQUIRED.iter().find(|r| !files.iter().any(|f| f.0 == **r)) {
+        Some(r) => Err(format!("{r} not in SHA256SUMS")),
+        None => Ok(files),
+    }
+}
+
+/// Whether `dir` holds a whole image as its `SHA256SUMS` says; its text and hashes if so.
+pub fn check_image(dir: &str, feed: &dyn Fn()) -> Result<(String, Vec<(String, String)>), String> {
+    let text = fs::read_to_string(format!("{dir}/SHA256SUMS")).map_err(|e| format!("SHA256SUMS: {e}"))?;
+    let sums = sums(&text)?;
+    check_files(dir, &sums, feed)?;
+    Ok((text, sums))
+}
+
+fn check_files(dir: &str, sums: &[(String, String)], feed: &dyn Fn()) -> Result<(), String> {
+    for (f, want) in sums {
+        let data = fs::read(format!("{dir}/{f}")).map_err(|e| format!("{f}: {e}"))?;
+        feed();
+        if hex(&sha256(&data)) != *want {
+            return Err(format!("{f} doesn't match SHA256SUMS"));
+        }
+    }
+    Ok(())
+}
+
+/// Folders an install removes: every one of ours but the active one.
+fn stale<'a>(names: impl Iterator<Item = &'a str>, active: Option<&str>) -> Vec<String> {
+    names.filter(|n| is_image_dir(n) && Some(*n) != active).map(String::from).collect()
+}
+
+/// Free bytes on the mounted partition.
+fn free_bytes() -> Option<u64> {
+    let path = std::ffi::CString::new(MNT).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(path.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+/// Copies the image from `src` (the stick) into a folder of its own, next to the active
+/// one, and checks it after a remount (so the eMMC is read, not the page cache). Folders
+/// of earlier images go first, the active one excepted; stock's own files are never
+/// touched. A failed copy removes its folder again. `feed` keeps the watchdog quiet.
+fn copy_image(src: &str, name: &str, sums: &[(String, String)], active: Option<&str>, feed: &dyn Fn()) -> Result<(), String> {
+    let dir = format!("{MNT}/{name}");
+    let size: u64 = sums.iter().chain([&("SHA256SUMS".to_string(), String::new())]).filter_map(|(f, _)| fs::metadata(format!("{src}/{f}")).ok()).map(|m| m.len()).sum();
+    let copied = mounted(false, || {
+        let names: Vec<String> = fs::read_dir(MNT).map_err(|e| format!("list {MNT}: {e}"))?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        for old in stale(names.iter().map(String::as_str), active) {
+            say!("emmc: removing {old}");
+            fs::remove_dir_all(format!("{MNT}/{old}")).map_err(|e| format!("remove {old}: {e}"))?;
+            feed();
+        }
+        // Room for the files and their clusters.
+        let need = size + 64 * 1024 + 2 * 1024 * sums.len() as u64;
+        if let Some(free) = free_bytes().filter(|f| *f < need) {
+            return Err(format!("{free} bytes free, {need} needed"));
+        }
+        fs::create_dir(&dir).map_err(|e| format!("create {name}: {e}"))?;
+        for f in sums.iter().map(|s| s.0.as_str()).chain(["SHA256SUMS"]) {
+            fs::copy(format!("{src}/{f}"), format!("{dir}/{f}")).map_err(|e| format!("copy {f}: {e}"))?;
+            fs::File::open(format!("{dir}/{f}")).and_then(|t| t.sync_all()).map_err(|e| format!("sync {f}: {e}"))?;
+            feed();
+        }
+        fs::File::open(&dir).and_then(|d| d.sync_all()).map_err(|e| format!("sync {name}: {e}"))
+    })
+    .and_then(|_| mounted(true, || check_files(&dir, sums, feed).map_err(|e| format!("after copying: {e}"))));
+    if copied.is_err() {
+        let _ = mounted(false, || Ok(drop(fs::remove_dir_all(&dir))));
+    }
+    sys::sync();
+    copied
+}
+
+/// Variables of `env_script` that differ from `env`.
+fn script_changes(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    env_script().into_iter().filter(|(k, v)| env(k).as_deref() != Some(*v)).map(|(k, v)| (k.into(), v.into())).collect()
+}
+
+/// The one write that makes `new` the image booted: our variables, the new folder, the
+/// one it replaces as fallback, and a fresh count of tries.
+fn switch_lines(env: &dyn Fn(&str) -> Option<String>, new: &str, active: Option<&str>) -> Vec<(String, String)> {
+    let mut lines = script_changes(env);
+    lines.push(("dumbfwdir".into(), new.into()));
+    lines.push(("dumbfwold".into(), active.unwrap_or(new).into()));
+    lines.push(("dumbfwtries".into(), "0".into()));
+    lines
+}
+
+/// The folder in use: the environment says, or an older install had just the one.
+fn active_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if env("testRecoveryButton").as_deref() != Some(OUR_HOOK) {
+        return None;
+    }
+    Some(env("dumbfwdir").filter(|d| is_image_dir(d)).unwrap_or(LEGACY_DIR.into()))
+}
+
+/// Installs the image in `src` on the eMMC, or upgrades it: the image is checked against
+/// its `SHA256SUMS`, copied into its own folder and checked again, and only then booted.
+pub fn install(src: &str, feed: &dyn Fn()) -> Result<(), String> {
     let hook = getenv("testRecoveryButton").ok_or("cannot read testRecoveryButton")?;
     if hook != STOCK_HOOK && hook != OUR_HOOK {
         return Err(format!("unknown testRecoveryButton, left alone: {hook}"));
     }
-    // Lands in the stick log: the environment as it was, for undoing by hand.
-    say!("emmc: environment before install:
-{}", run(&["/usr/sbin/fw_printenv"]).unwrap_or_default());
-    copy_image(src)?;
-    setenv(&env_script())
+    let (text, sums) = check_image(src, feed)?;
+    if hook == STOCK_HOOK {
+        // Lands in the stick log: the environment as it was, for undoing by hand.
+        say!("emmc: environment before install:\n{}", run(&["/usr/sbin/fw_printenv"]).unwrap_or_default());
+    }
+    let name = folder_name(&text);
+    let active = active_dir(&getenv);
+    if active.as_deref() == Some(name.as_str()) {
+        // Already in use: it can't be replaced in place, only found whole.
+        mounted(true, || check_files(&format!("{MNT}/{name}"), &sums, feed)).map_err(|e| format!("{name} is in use and damaged: {e}"))?;
+        say!("emmc: {name} is already in use");
+        let changes = script_changes(&getenv);
+        return if changes.is_empty() { Ok(()) } else { setenv(&changes) };
+    }
+    copy_image(src, &name, &sums, active.as_deref(), feed)?;
+    feed();
+    setenv(&switch_lines(&getenv, &name, active.as_deref()))?;
+    say!("emmc: {name} installed, {} kept as fallback", active.as_deref().unwrap_or("nothing"));
+    Ok(())
 }
 
 pub fn uninstall() -> Result<(), String> {
@@ -103,26 +301,61 @@ pub fn uninstall() -> Result<(), String> {
         return Err(format!("unknown testRecoveryButton, left alone: {hook}"));
     }
     // The hook first: from here on a power-on boots stock whatever else fails.
-    let mut lines: Vec<(&str, &str)> = vec![("testRecoveryButton", STOCK_HOOK)];
-    lines.extend(env_script().into_iter().filter(|(k, _)| *k != "testRecoveryButton").map(|(k, _)| (k, "")));
+    let mut lines: Vec<(String, String)> = vec![("testRecoveryButton".into(), STOCK_HOOK.into())];
+    lines.extend(env_script().into_iter().filter(|(k, _)| *k != "testRecoveryButton").map(|(k, _)| (k.into(), String::new())));
+    lines.extend(["dumbfwdir", "dumbfwold", "dumbfwtries"].map(|k| (k.into(), String::new())));
     setenv(&lines)?;
-    mount_part(false)?;
-    for f in FILES {
-        let _ = fs::remove_file(format!("{MNT}/{DIR}/{f}"));
-    }
-    let _ = fs::remove_dir(format!("{MNT}/{DIR}"));
-    sys::umount(MNT);
+    mounted(false, || {
+        let names: Vec<String> = fs::read_dir(MNT).map_err(|e| format!("list {MNT}: {e}"))?.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
+        for old in stale(names.iter().map(String::as_str), None) {
+            let _ = fs::remove_dir_all(format!("{MNT}/{old}"));
+        }
+        Ok(())
+    })?;
     sys::sync();
     Ok(())
 }
 
-/// Called once our main loop runs: this boot counts as good.
-pub fn boot_succeeded() {
-    if getenv("dumbfwtries").as_deref() != Some("0") {
-        match setenv(&[("dumbfwtries", "0")]) {
-            Ok(()) => say("emmc: boot counter reset"),
-            Err(e) => say!("emmc: boot counter not reset: {e}"),
+/// What a good boot from `booted` writes: the tries back to 0, this firmware's own
+/// variables, and the folder that booted as the active one. Also the line for the log
+/// when this is the fallback: U-Boot switched to it after two failed tries.
+fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>) {
+    let mut lines = script_changes(env);
+    let tries: u32 = env("dumbfwtries").and_then(|t| t.parse().ok()).unwrap_or(0);
+    let mut news = (tries > 2).then(|| format!("emmc: the image before did not start twice, back on {booted}"));
+    match env("dumbfwdir") {
+        Some(d) if d == booted => {}
+        Some(d) => {
+            news = Some(format!("emmc: {booted} booted instead of {d}: now the one in use"));
+            lines.push(("dumbfwdir".into(), booted.into()));
+            lines.push(("dumbfwold".into(), booted.into()));
         }
+        // An install from before folders per image.
+        None => {
+            lines.push(("dumbfwdir".into(), booted.into()));
+            lines.push(("dumbfwold".into(), booted.into()));
+        }
+    }
+    if env("dumbfwtries").as_deref() != Some("0") {
+        lines.push(("dumbfwtries".into(), "0".into()));
+    }
+    (lines, news)
+}
+
+/// Called once our main loop runs: this boot counts as good. One environment write.
+pub fn boot_succeeded(cmdline: &str) {
+    let booted = booted_dir(cmdline);
+    let (lines, news) = boot_lines(&getenv, &booted);
+    if let Some(news) = news {
+        say(&news);
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+    match setenv(&lines) {
+        Ok(()) => say!("emmc: booted {booted}, set {}", names.join(", ")),
+        Err(e) => say!("emmc: booted {booted}, setting {} failed: {e}", names.join(", ")),
     }
 }
 
@@ -133,6 +366,18 @@ pub fn trigger(stick: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        move |k: &str| map.get(k).cloned()
+    }
+
+    fn ours(extra: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+        let mut e = env_script();
+        e.extend_from_slice(extra);
+        e
+    }
 
     #[test]
     fn hook_changes_only_the_plain_power_on() {
@@ -140,18 +385,175 @@ mod tests {
     }
 
     #[test]
-    fn env_falls_back_to_stock_and_keeps_the_restart_marker() {
-        let env: std::collections::HashMap<_, _> = env_script().into_iter().collect();
+    fn env_falls_back_to_the_old_folder_then_stock_and_keeps_the_restart_marker() {
+        let env: HashMap<_, _> = env_script().into_iter().collect();
         assert!(env["bootToDumbfw"].contains("boot_type_addr=${boot_type_addr}"));
-        assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc"));
-        assert!(env["testDumbfw"].ends_with("; fi; run bootToOSNormal"));
+        assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc dumbfwdir=${dumbfwdir};"));
+        assert!(env["bootToDumbfw"].starts_with("run dumbfwvibrate; "));
+        assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
+        let test = env["testDumbfw"];
+        assert!(test.starts_with("if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; "));
+        // The fallback is saved before it boots: it stays, whatever firmware is in it.
+        assert!(test.contains("test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi"));
+        assert!(test.ends_with("; fi; run bootToOSNormal"));
         assert_eq!(env["dumbfwload"].matches(" && ").count(), 3);
+        assert_eq!(env["dumbfwload"].matches("${dumbfwdir}/").count(), 3);
+        assert!(env["dumbfwload"].starts_with("fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && "));
+        // Only what stock's U-Boot ran for us before.
+        assert!(!test.contains("test -n") && !test.contains('"'));
         assert!(env.values().all(|v| !v.contains('\n')));
+        assert!(!env.contains_key("dumbfwdir") && !env.contains_key("dumbfwtries"));
     }
 
     #[test]
-    fn emmc_token() {
+    fn sha256_known_answers() {
+        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let two_blocks = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+        assert_eq!(hex(&sha256(two_blocks)), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        assert_eq!(hex(&sha256(&[b'a'; 1000])), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+    }
+
+    #[test]
+    fn sums_list_the_files_and_need_those_to_boot() {
+        let h = |c: char| c.to_string().repeat(64);
+        let text = format!("{}  zImage\n{}  rootfs.cpio.uboot\n{}  ./bread-sama5d3_bi40.dtb\n{} *./bread-sama5d3_br20.dtb\n{}  ./extra.txt\n", h('a'), h('b'), h('c'), h('d'), h('E'));
+        let got = sums(&text).unwrap();
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0], ("zImage".to_string(), h('a')));
+        assert_eq!(got[3].1, h('d'));
+        assert_eq!(got[4], ("extra.txt".to_string(), h('e')));
+        assert_eq!(sums(&text.replace("  zImage", "  zImage2")).unwrap_err(), "zImage not in SHA256SUMS");
+        assert!(sums(&text.replace(&h('b'), "abc")).is_err());
+        assert!(sums(&text.replace("./extra.txt", "../etc/passwd")).is_err());
+        assert!(sums(&text.replace("./extra.txt", "sub/extra.txt")).is_err());
+        assert!(sums(&text.replace("./extra.txt", ".hidden")).is_err());
+    }
+
+    #[test]
+    fn a_whole_image_checks_and_a_damaged_one_doesnt() {
+        let dir = std::env::temp_dir().join(format!("dumbfw-image-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let mut text = String::new();
+        for f in REQUIRED {
+            fs::write(dir.join(f), f.as_bytes()).unwrap();
+            text += &format!("{}  {f}\n", hex(&sha256(f.as_bytes())));
+        }
+        fs::write(dir.join("SHA256SUMS"), &text).unwrap();
+        let d = dir.to_str().unwrap();
+        assert_eq!(check_image(d, &|| {}).unwrap().1.len(), 3);
+        fs::write(dir.join("zImage"), b"damaged").unwrap();
+        assert_eq!(check_image(d, &|| {}).unwrap_err(), "zImage doesn't match SHA256SUMS");
+        fs::remove_file(dir.join("SHA256SUMS")).unwrap();
+        assert!(check_image(d, &|| {}).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn emmc_token_and_folder() {
         assert!(booted_from_emmc("mem=262140k root=/dev/ram0 ro rootwait dumbfwsrc=emmc quiet"));
         assert!(!booted_from_emmc("root=/dev/ram0 xdumbfwsrc=emmc"));
+        assert_eq!(booted_dir("rootwait dumbfwsrc=emmc dumbfwdir=dumbfw-0123abcd quiet"), "dumbfw-0123abcd");
+        assert_eq!(booted_dir("rootwait dumbfwsrc=emmc"), "dumbfw", "an install from before folders");
+        assert_eq!(booted_dir("dumbfwsrc=emmc dumbfwdir=/etc"), "dumbfw");
+        assert_eq!(booted_dir("dumbfwsrc=emmc dumbfwdir="), "dumbfw");
+    }
+
+    #[test]
+    fn a_folder_per_image() {
+        let a = folder_name("x  zImage\n");
+        assert_eq!(a, format!("dumbfw-{}", &hex(&sha256(b"x  zImage\n"))[..8]));
+        assert_ne!(a, folder_name("y  zImage\n"));
+        assert!(is_image_dir(&a));
+        assert!(is_image_dir("dumbfw"));
+        for odd in ["dumbfw-", "dumbfw-xyz", "dumbfwx", "uImage", "dumbfw-0123456789abcdef0"] {
+            assert!(!is_image_dir(odd), "{odd}");
+        }
+    }
+
+    #[test]
+    fn an_install_removes_all_but_the_active_folder_and_stock() {
+        let names = ["zImage", "dumbfw", "dumbfw-11111111", "dumbfw-22222222", "System Volume Information", "dumbfw-notes"];
+        assert_eq!(stale(names.into_iter(), Some("dumbfw-22222222")), ["dumbfw", "dumbfw-11111111"]);
+        assert_eq!(stale(names.into_iter(), Some("dumbfw")), ["dumbfw-11111111", "dumbfw-22222222"]);
+        assert_eq!(stale(names.into_iter(), None), ["dumbfw", "dumbfw-11111111", "dumbfw-22222222"]);
+    }
+
+    #[test]
+    fn one_write_switches_to_the_new_folder_with_the_old_as_fallback() {
+        let env = env_of(&ours(&[("testRecoveryButton", OUR_HOOK), ("dumbfwdir", "dumbfw-11111111"), ("dumbfwtries", "0")]));
+        let active = active_dir(&env);
+        assert_eq!(active.as_deref(), Some("dumbfw-11111111"));
+        let lines = switch_lines(&env, "dumbfw-22222222", active.as_deref());
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(set.len(), 3, "our variables are already right: {lines:?}");
+        assert_eq!(set["dumbfwdir"], "dumbfw-22222222");
+        assert_eq!(set["dumbfwold"], "dumbfw-11111111");
+        assert_eq!(set["dumbfwtries"], "0");
+    }
+
+    #[test]
+    fn a_first_install_writes_everything_and_has_no_fallback() {
+        let env = env_of(&[("testRecoveryButton", STOCK_HOOK)]);
+        assert_eq!(active_dir(&env), None);
+        let lines = switch_lines(&env, "dumbfw-22222222", None);
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(set["testRecoveryButton"], OUR_HOOK);
+        assert_eq!(set["dumbfwold"], "dumbfw-22222222", "never empty: its tries would load from the root");
+        assert_eq!(lines.len(), env_script().len() + 3);
+    }
+
+    #[test]
+    fn an_install_from_before_folders_has_dumbfw_as_its_folder() {
+        let env = env_of(&[("testRecoveryButton", OUR_HOOK), ("dumbfwload", "fatload mmc 0:2 0x21000000 dumbfw/${dtb_name}"), ("dumbfwtries", "0")]);
+        assert_eq!(active_dir(&env).as_deref(), Some("dumbfw"));
+        // Its first boot of this firmware: our variables, and its folder named.
+        let (lines, news) = boot_lines(&env, "dumbfw");
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(news, None);
+        assert_eq!(set["dumbfwdir"], "dumbfw");
+        assert_eq!(set["dumbfwold"], "dumbfw");
+        assert_eq!(set["dumbfwload"], env_script()[0].1);
+        assert!(!set.contains_key("dumbfwtries"));
+    }
+
+    #[test]
+    fn a_good_boot_resets_the_tries_and_nothing_else() {
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "1")]));
+        let (lines, news) = boot_lines(&env, "dumbfw-22222222");
+        assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
+        assert_eq!(news, None);
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwtries", "0")]));
+        assert!(boot_lines(&env, "dumbfw-22222222").0.is_empty(), "nothing to write: no write");
+    }
+
+    #[test]
+    fn a_boot_of_the_fallback_is_logged_and_it_stays_active() {
+        // U-Boot saved the switch itself.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
+        let (lines, news) = boot_lines(&env, "dumbfw-11111111");
+        assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
+        assert_eq!(news.as_deref(), Some("emmc: the image before did not start twice, back on dumbfw-11111111"));
+    }
+
+    #[test]
+    fn a_boot_from_another_folder_than_the_active_one_makes_it_active() {
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "1")]));
+        let (lines, news) = boot_lines(&env, "dumbfw-11111111");
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(set["dumbfwdir"], "dumbfw-11111111");
+        assert_eq!(set["dumbfwold"], "dumbfw-11111111");
+        assert_eq!(set["dumbfwtries"], "0");
+        assert_eq!(news.as_deref(), Some("emmc: dumbfw-11111111 booted instead of dumbfw-22222222: now the one in use"));
+    }
+
+    #[test]
+    fn a_new_firmware_writes_its_own_variables_at_boot() {
+        let env = env_of(&[("testRecoveryButton", OUR_HOOK), ("dumbfwdir", "dumbfw-22222222"), ("dumbfwtries", "1"), ("dumbfwvibrate", "gpio set 59; sleep 0.5; gpio clear 59")]);
+        let (lines, _) = boot_lines(&env, "dumbfw-22222222");
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(set["dumbfwvibrate"], VIBRATE);
+        assert!(set.contains_key("testDumbfw") && set.contains_key("bootToDumbfw"));
+        assert!(!set.contains_key("testRecoveryButton"));
     }
 }
