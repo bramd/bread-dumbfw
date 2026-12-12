@@ -474,7 +474,9 @@ fn power_test_phase(phase: Option<usize>) {
         Some(i) => (POWER_TEST[i].2, POWER_TEST[i].3),
         None => (true, st.settings.bluetooth && !st.settings.airplane),
     };
-    say!("power test: {}", phase.map_or("done".into(), |i| format!("phase {} of {}", i + 1, POWER_TEST.len())));
+    if let Some(i) = phase {
+        say!("power test: phase {} of {}", i + 1, POWER_TEST.len());
+    }
     if awake {
         st.wake();
     } else if st.sleep.turn_off() {
@@ -1023,6 +1025,17 @@ fn pick_model(forced: Option<&str>) -> &'static Model {
         .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
 }
 
+/// Appends the log to the stick if one is in; returns whether it did.
+fn log_to_stick(title: &str) -> bool {
+    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
+        return false;
+    }
+    save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
+    sys::umount(STICK);
+    sys::sync();
+    true
+}
+
 fn save_stick_log(path: &str, title: &str) {
     let _ = dumbfw::append_file(path, format!("\n==== dumbfw {title} ====\n").as_bytes());
     let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
@@ -1441,10 +1454,21 @@ fn main() {
         // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff).
         if let Some((i, since)) = power_test {
             if now() - since >= POWER_TEST[i].1 * 60.0 {
-                power_test = (i + 1 < POWER_TEST.len()).then(|| (i + 1, now()));
-                power_test_phase(power_test.map(|p| p.0));
-                if power_test.is_none() {
-                    notice("power test done");
+                let next = (i + 1 < POWER_TEST.len()).then(|| (i + 1, now()));
+                if next.is_none() {
+                    say("power test: done");
+                }
+                // A stick left in gets each phase, in case the battery runs out before the end.
+                let saved = log_to_stick("power test");
+                power_test = next;
+                match next {
+                    Some((p, _)) => power_test_phase(Some(p)),
+                    // All saved: off, so nobody comes back to an empty battery.
+                    None if saved => power_off("power test done", route),
+                    None => {
+                        power_test_phase(None);
+                        notice("power test done");
+                    }
                 }
             }
         }
@@ -1488,7 +1512,7 @@ fn main() {
                 if start_test {
                     power_test = Some((0, now()));
                     power_test_phase(Some(0));
-                    notice("power test, unplug usb");
+                    notice("power test started");
                 } else {
                     notice("log saved");
                 }
