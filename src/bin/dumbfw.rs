@@ -19,7 +19,7 @@ use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
 use dumbfw::settings::{self, Settings};
-use dumbfw::sleep::Sleep;
+use dumbfw::sleep::{Sleep, OFF_AFTER};
 use dumbfw::status::{self, Info, Link, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
@@ -90,7 +90,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(settings: Settings, sleep_after: Option<f64>) -> Shared {
+    fn new(settings: Settings, sleep: Sleep) -> Shared {
         Shared {
             pressed: [0; 256],
             keys_dirty: false,
@@ -117,7 +117,7 @@ impl Shared {
             settings,
             bluetooth: None,
             bluetooth_busy: None,
-            sleep: Sleep::new(sleep_after, now()),
+            sleep,
         }
     }
 
@@ -1156,9 +1156,10 @@ fn main() {
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
     }
     let settings = if is_reader { settings::load() } else { Settings::default() };
-    // --sleep SECONDS is for the VM test, which can't wait for minutes.
+    // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
     let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
-    let shared = Shared::new(settings, (sleep_after > 0.0).then_some(sleep_after));
+    let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(OFF_AFTER);
+    let shared = Shared::new(settings, Sleep::new((sleep_after > 0.0).then_some(sleep_after), off_after, now()));
     let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
     fw().state.lock().unwrap().info.model = model.short;
@@ -1417,6 +1418,10 @@ fn main() {
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);
         }
+        if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
+            say("no activity since the cells went off: switching off");
+            power_off("power off", route);
+        }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
         if no_input && is_reader {
@@ -1533,6 +1538,9 @@ fn main() {
             st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.battery = charge;
             st.info.charging = matches!(cs, Some(1 | 2));
+            if st.info.charging {
+                st.sleep.charging(now());
+            }
             st.info.clock = st.settings.utc_offset.and_then(clock::local);
             st.refresh();
         }

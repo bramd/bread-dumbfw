@@ -22,6 +22,13 @@ echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
     $(grep -o dead /proc/cmdline || echo later) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
+# Nothing is pressed, and BRLTTY shows the same braille all the time.
+if grep -q autooff /proc/cmdline; then
+    /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
+        -W /var/lib/brltty-w >/var/lib/brltty.log 2>&1 &
+    /usr/bin/hidtest --keys-only &
+    exec /usr/sbin/dumbfw --sleep 15 --off 20
+fi
 mode=$(grep -oE 'switches|failures|saving|slots' /proc/cmdline) && {
     ln -s vda /dev/mmcblk0p6
     /usr/bin/hidtest --hold-exit --$mode &

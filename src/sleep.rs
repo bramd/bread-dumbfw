@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! When the cells go to sleep. Sleeping is only the cells and their voltage off: the keys,
-//! the connection and everything else go on.
+//! the connection and everything else go on, and drain the battery almost as fast. So after
+//! longer without activity the whole reader switches off, whatever is connected.
+
+/// Seconds asleep without activity before the reader switches off.
+pub const OFF_AFTER: f64 = 30.0 * 60.0;
 
 pub struct Sleep {
     /// Seconds; `None` is never.
@@ -9,11 +13,14 @@ pub struct Sleep {
     asleep: bool,
     /// By the user, with power: only power wakes the cells again.
     by_user: bool,
+    off_after: f64,
+    /// The last activity, falling asleep or charging.
+    off_from: f64,
 }
 
 impl Sleep {
-    pub fn new(timeout: Option<f64>, now: f64) -> Sleep {
-        Sleep { timeout, active: now, asleep: false, by_user: false }
+    pub fn new(timeout: Option<f64>, off_after: f64, now: f64) -> Sleep {
+        Sleep { timeout, active: now, asleep: false, by_user: false, off_after, off_from: now }
     }
 
     pub fn asleep(&self) -> bool {
@@ -22,7 +29,7 @@ impl Sleep {
 
     /// Something that keeps the cells awake; returns whether it woke them.
     pub fn activity(&mut self, now: f64) -> bool {
-        self.active = now;
+        (self.active, self.off_from) = (now, now);
         !self.by_user && std::mem::take(&mut self.asleep)
     }
 
@@ -34,7 +41,21 @@ impl Sleep {
 
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
-        self.timeout.is_some_and(|t| now - self.active >= t) && !std::mem::replace(&mut self.asleep, true)
+        let due = !self.asleep && self.timeout.is_some_and(|t| now - self.active >= t);
+        if due {
+            (self.asleep, self.off_from) = (true, now);
+        }
+        due
+    }
+
+    /// The battery is charging, which switching off might stop.
+    pub fn charging(&mut self, now: f64) {
+        self.off_from = now;
+    }
+
+    /// Whether to switch the reader off.
+    pub fn off_due(&self, now: f64) -> bool {
+        self.asleep && now - self.off_from >= self.off_after
     }
 
     /// The user turns the cells off; returns whether they were still awake.
@@ -73,7 +94,7 @@ mod tests {
 
     #[test]
     fn sleeps_once_and_wakes() {
-        let mut s = Sleep::new(Some(300.0), 10.0);
+        let mut s = Sleep::new(Some(300.0), OFF_AFTER, 10.0);
         assert!(!s.due(309.0));
         assert!(!s.activity(309.0)); // it was awake
         assert!(!s.due(608.0));
@@ -81,12 +102,27 @@ mod tests {
         assert!(!s.due(700.0)); // already asleep
         assert!(s.activity(800.0) && !s.asleep());
         assert!(!s.due(1099.0) && s.due(1100.0));
-        let mut never = Sleep::new(None, 0.0);
+        let mut never = Sleep::new(None, OFF_AFTER, 0.0);
         assert!(!never.due(1e9) && !never.asleep());
         assert!(never.turn_off() && !never.turn_off());
         assert!(!never.activity(1e9) && never.asleep());
         assert!(never.wake(1e9) && !never.asleep() && !never.wake(1e9));
         assert!(!s.turn_off() && !s.activity(1200.0) && s.asleep()); // also when it slept already
+    }
+
+    #[test]
+    fn switches_off_after_sleeping() {
+        let mut s = Sleep::new(Some(300.0), 1800.0, 0.0);
+        assert!(!s.off_due(1e9)); // awake
+        assert!(s.due(300.0) && !s.off_due(2099.0) && s.off_due(2100.0));
+        s.charging(2000.0);
+        assert!(!s.off_due(3799.0) && s.off_due(3800.0));
+        assert!(s.activity(3800.0) && !s.off_due(1e9));
+        // Turned off by the user: activity doesn't wake the cells, but still counts.
+        let mut never = Sleep::new(None, 1800.0, 0.0);
+        never.wake(100.0);
+        assert!(never.turn_off() && !never.off_due(1899.0) && never.off_due(1900.0));
+        assert!(!never.activity(1000.0) && !never.off_due(2799.0) && never.off_due(2800.0));
     }
 
     #[test]
