@@ -568,15 +568,19 @@ fn ping(peer: Peer, number: usize, stop: &AtomicBool) {
         Err(e) => return log!("device {number}: echo: {e}"),
     };
     msleep(3000); // pairing first
-    let (mut times, mut lost) = (Vec::new(), 0);
-    for i in 0..100u8 {
+    // Pairing can take longer on a busy machine: until the first echo, none count as lost.
+    let pairing_until = Instant::now() + Duration::from_secs(10);
+    let (mut times, mut lost, mut i) = (Vec::new(), 0, 0u8);
+    while times.len() + lost < 100 {
         if stop.load(Ordering::Relaxed) || lost == 5 {
             break;
         }
+        i = i.wrapping_add(1);
         // About a braille line with its headers.
         let data: Vec<u8> = (0..44).map(|b| b ^ i).collect();
         match echo.ping(&data, Duration::from_secs(1)) {
             Ok(Some(t)) => times.push(t),
+            Ok(None) if times.is_empty() && Instant::now() < pairing_until => {}
             Ok(None) => lost += 1,
             Err(e) => {
                 log!("device {number}: echo: {e}");
