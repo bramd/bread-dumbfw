@@ -29,6 +29,8 @@ DISPLAY_SCALE = 1.17  # stock's CapacityScaling, as the firmware shows it
 VOLTS = re.compile(r"^\[\s*([\d.]+)\] volts load=(\w+) on=(\w+) power=(\S+) 02=(\S*)")
 IN_TEST = re.compile(r"test=(cpu|cells|bluetooth|keypad)$")
 SETTLE = 10  # seconds left out after each switch
+# The voltage falls up to 2.5 mV in a minute; plugging a stick in or out moves it over 10.
+STEADY_MV = 5
 # How far unplugging a full BI 40X pulled the voltage down, so the whole reader's load. One
 # reader, once, and it includes some settling: good for a rough share only.
 WHOLE_READER_MV = 48
@@ -103,7 +105,7 @@ def power_test(lines):
             continue
         seen.add(line)
         mv = [int(w, 16) * 78.125e-3 for w in m[5].split(",")[SETTLE:] if re.fullmatch("[0-9a-f]{4}", w)]
-        usable = mv and m[4] == "Some(false)"
+        usable = mv and m[4] == "Some(false)" and max(mv) - min(mv) < STEADY_MV
         halves.append((float(m[1]), m[2], m[3] == "true", sum(mv) / len(mv) if usable else None))
     drops = defaultdict(list)
     for before, on, after in zip(halves, halves[1:], halves[2:]):
@@ -188,6 +190,11 @@ def test():
     drops = power_test(lines + lines)
     assert {k: len(v) for k, v in drops.items()} == {"cpu": 10, "keypad": 10}, drops
     assert abs(sum(drops["cpu"]) / 10 - 2) < 0.2 and abs(sum(drops["keypad"]) / 10) < 0.2, drops
+    # The stick pulled out halfway through a minute off: the times on around it don't count.
+    start, words = lines[4].rsplit("02=", 1)
+    words = words.strip().split(",")
+    words[30:] = [f"{int(w, 16) + 0x90:04x}" for w in words[30:]]
+    assert len(power_test(lines[:4] + [f"{start}02={','.join(words)}\n"] + lines[5:])["cpu"]) == 8
     assert not power_test([line.replace("Some(false)", "Some(true)") for line in lines])
     gauge = [f"[{60 * m:8.3f}] gauge 02=c9e0 04={0x5000 - 32 * m:04x} power=Some(false) test={'cpu' if m < 21 else 'cells'}\n" for m in range(42)]
     assert [round(m) for m, *_ in whole_tests(gauge + gauge)] == [41] and not table(gauge)[0]

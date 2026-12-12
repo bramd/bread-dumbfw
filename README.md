@@ -298,6 +298,11 @@ so comparing each minute on with the minutes off around it cancels the battery's
 rough share of what the reader draws. A load that is too small to see is marked as such. The
 last line, `whole test`, is for comparing two builds: start both from the same charge.
 
+**Leave the stick in until the reader switches off.** A stick draws power itself: an idle one
+pulled the voltage down by 11 mV, twice as much as a busy CPU. `drain.py` leaves out the
+minutes in which it was plugged in or out, but the `whole test` line is then no good for
+comparing. Use the same stick for both builds.
+
 - No setting is saved. Bluetooth goes back to its setting at the end.
 - A stick left in gets the log after each load, and the reader switches off when done. It also
   gets `dumbfw-hardware.txt`: the kernel's clocks, power supplies and sound chip parts, to find
