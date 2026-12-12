@@ -186,7 +186,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      it on (its cell on the status line, or Home with volume down), and pairing says
      `bluetooth off`.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
-   - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too. The reader
+   - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too, when
+     released. The reader
      only looks for the slot's device once its name has gone after 3 s, so going past a
      slot to get to another wakes nothing. Home with a command key looks at once.
    - **Hold Home with command 1 to 5 for 3 s** to pair, or Home with volume down for the
@@ -540,7 +541,7 @@ then on:
   switch to the older image itself, so it stays the one in use even if its firmware
   predates folders per image; the log says so.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
-  hold **Home with volume up for 3 s**. The cells show `checking`, then `upgrading`,
+  hold **Home with volume up for 3 s**, pressed in either order. The cells show `checking`, then `upgrading`,
   then `upgraded: press power`, and the reader turns off: the next power-on starts the
   new image. Without a stick: `no stick`; without a whole image on it: `no firmware`;
   the eMMC is then left alone. On a reader without the eMMC boot this installs it.

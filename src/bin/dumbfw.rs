@@ -17,7 +17,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD};
+use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, VOLUME_UP_CODE};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -34,6 +34,8 @@ mod usb;
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
 const OK_SCAN: usize = 127;
+/// Volume up as a keypad scan too, so that it goes through the same chords as volume down.
+const VOLUME_UP_SCAN: usize = 126;
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -1163,6 +1165,7 @@ fn main() {
     if ok_is_home {
         keys.map[OK_SCAN] = HOME_CODE;
     }
+    keys.map[VOLUME_UP_SCAN] = VOLUME_UP_CODE;
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up, only for connections.
     let beeper = route.map(sound::start);
@@ -1298,8 +1301,15 @@ fn main() {
                 if ev.kind != EV_KEY {
                     continue;
                 }
-                if ok_is_home && ev.code == KEY_OK {
-                    keys.handle_scan(&mut Real, OK_SCAN as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                let as_scan = match ev.code {
+                    KEY_OK if ok_is_home => Some(OK_SCAN),
+                    KEY_VOLUMEUP => Some(VOLUME_UP_SCAN),
+                    _ => None,
+                };
+                if let Some(scan) = as_scan {
+                    if ev.value != 2 {
+                        keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                    }
                     continue;
                 }
                 if ev.value == 1 {
@@ -1315,13 +1325,8 @@ fn main() {
                     keys.home_alone = false;
                 }
                 let woke = keys.woke_button == Some(ev.code);
-                if ev.code == KEY_VOLUMEUP && ev.value != 2 {
-                    // With Home it is the upgrade chord, and no slot step.
-                    keys.upgrade_chord = (ev.value == 1 && keys.home_down && !woke).then_some(ev.time);
-                    keys.home_used |= keys.upgrade_chord.is_some();
-                }
-                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke && keys.upgrade_chord.is_none() {
-                    keys.volume(&mut Real, ev.code == KEY_VOLUMEUP);
+                if ev.code == KEY_VOLUMEDOWN && ev.value == 1 && !woke {
+                    keys.volume(&mut Real, false);
                 }
                 if woke && ev.value == 0 {
                     keys.woke_button = None;

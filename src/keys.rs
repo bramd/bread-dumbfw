@@ -11,6 +11,8 @@ use crate::{say, sys};
 pub const HOME_CODE: u8 = 255;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 pub const VOLUME_DOWN_CODE: u8 = 254;
+/// Nor is volume up, a GPIO button: through here, so that it chords with Home like volume down.
+pub const VOLUME_UP_CODE: u8 = 253;
 /// HumanWare's Space. Both space bars have it.
 pub const SPACE_CODE: u8 = 10;
 /// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
@@ -72,6 +74,7 @@ pub struct Keys {
     pub home_used: bool,  // in a chord since its last press, so it does nothing by itself
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     volume_down: bool,  // held, and not with Home: it works when released
+    volume_up: bool,    // the same
     bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
     pub upgrade_chord: Option<f64>, // Home with volume up, since when: held, upgrades from the stick
     pub slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
@@ -94,6 +97,7 @@ impl Default for Keys {
             home_used: false,
             space_chord: None,
             volume_down: false,
+            volume_up: false,
             bluetooth_chord: None,
             upgrade_chord: None,
             slot_key: None,
@@ -168,6 +172,7 @@ impl Keys {
     pub fn release_all(&mut self, fw: &mut dyn Firmware) {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
         (self.space_chord, self.slot_key, self.volume_down, self.bluetooth_chord) = (None, None, false, None);
+        (self.volume_up, self.upgrade_chord) = (false, None);
         fw.release_host_keys(true);
     }
 
@@ -213,6 +218,9 @@ impl Keys {
             }
             if !muted && self.volume_down && chord.iter().any(|&s| self.map[s] == VOLUME_DOWN_CODE) {
                 (self.home_used, self.volume_down, self.bluetooth_chord) = (true, false, Some(time));
+            }
+            if !muted && self.volume_up && chord.iter().any(|&s| self.map[s] == VOLUME_UP_CODE) {
+                (self.home_used, self.volume_up, self.upgrade_chord) = (true, false, Some(time));
             }
         }
         // Home with one space bar, pressed shortly, switches the braille keyboard, with both
@@ -267,6 +275,23 @@ impl Keys {
             }
             return;
         }
+        if code == VOLUME_UP_CODE {
+            if down {
+                say!("button {}", sys::key_name(sys::KEY_VOLUMEUP));
+                // With Home, in either order, it is the upgrade chord: held, the main loop upgrades.
+                if !muted && self.home_down {
+                    (self.home_used, self.upgrade_chord) = (true, Some(time));
+                } else {
+                    self.volume_up = !muted;
+                }
+            } else {
+                self.upgrade_chord = None;
+                if std::mem::take(&mut self.volume_up) {
+                    self.volume(fw, true);
+                }
+            }
+            return;
+        }
         if code == SPACE_CODE && down && self.home_down {
             return;
         }
@@ -297,6 +322,7 @@ mod tests {
     const SPACE: usize = 3;
     const COMMAND1: usize = 4;
     const HOME: usize = 5;
+    const VOLUME_UP: usize = 6;
 
     /// Records what the keys asked for; keys pressed go to the host.
     #[derive(Default)]
@@ -363,7 +389,7 @@ mod tests {
     fn keys() -> Keys {
         let mut k = Keys::default();
         (k.map[DOT1], k.map[DOT2], k.map[SPACE]) = (1, 2, SPACE_CODE);
-        (k.map[COMMAND1], k.map[HOME]) = (*COMMAND_KEYS.start(), HOME_CODE);
+        (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
         k
     }
 
@@ -424,6 +450,25 @@ mod tests {
         key(&mut k, &mut fw, HOME, false, 1.3);
         assert_eq!(fw.did, ["perkins"]);
         assert!(fw.host.is_empty());
+    }
+
+    #[test]
+    fn volume_up_steps_when_released_and_with_home_in_either_order_is_the_upgrade_chord() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        key(&mut k, &mut fw, VOLUME_UP, true, 0.0);
+        assert!(fw.did.is_empty());
+        key(&mut k, &mut fw, VOLUME_UP, false, 0.1);
+        assert_eq!(fw.did, ["select usb true"]);
+        fw.did.clear();
+        for (first, second) in [(HOME, VOLUME_UP), (VOLUME_UP, HOME)] {
+            key(&mut k, &mut fw, first, true, 1.0);
+            key(&mut k, &mut fw, second, true, 1.3);
+            assert_eq!(k.upgrade_chord, Some(1.3));
+            key(&mut k, &mut fw, VOLUME_UP, false, 1.5);
+            assert_eq!(k.upgrade_chord, None);
+            key(&mut k, &mut fw, HOME, false, 1.6);
+            assert!(fw.did.is_empty(), "no step, no status: {:?}", fw.did);
+        }
     }
 
     #[test]
