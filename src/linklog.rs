@@ -17,6 +17,10 @@ pub enum Note {
     Chip { text: String, now: bool },
     /// Packets the chip got sent, per link.
     Sent(Vec<(u16, u32)>),
+    /// A link came up, to this device: what is said about the link can name it from here.
+    Made { handle: u16, address: String, text: String },
+    /// A link ended.
+    Gone { handle: u16 },
 }
 
 /// HCI events, as the chip sends them, on a raw socket.
@@ -209,8 +213,9 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
     match code {
         0x03 if len >= 11 => {
             (p[0] == 0).then_some(())?;
-            link(h16(p, 1), format!("link made, encrypted {}", p[10]))
+            Some(Note::Made { handle: h16(p, 1) & 0x0fff, address: address_text(&p[3..9]), text: format!("link made, encrypted {}", p[10]) })
         }
+        0x05 if len >= 3 && p[0] == 0 => Some(Note::Gone { handle: h16(p, 1) & 0x0fff }),
         0x08 if len >= 4 => link(h16(p, 1), format!("encryption {} (status {:02x})", p[3], p[0])),
         0x0b if len >= 11 => link(h16(p, 1), format!("can do {:02x?} (status {:02x})", &p[3..11], p[0])),
         0x0c if len >= 8 => link(h16(p, 1), format!("version {} by maker {} rev {} (status {:02x})", p[3], h16(p, 4), h16(p, 6), p[0])),
@@ -696,10 +701,25 @@ mod tests {
 
     fn text(note: Option<Note>) -> String {
         match note {
-            Some(Note::Link { text, .. } | Note::Chip { text, .. } | Note::Device { text, .. }) => text,
+            Some(Note::Link { text, .. } | Note::Chip { text, .. } | Note::Device { text, .. } | Note::Made { text, .. }) => text,
             Some(Note::Sent(links)) => format!("{links:?}"),
+            Some(Note::Gone { handle }) => format!("gone {handle}"),
             None => "none".into(),
         }
+    }
+
+    #[test]
+    fn a_link_made_names_its_device_and_its_end_is_seen() {
+        let made = [0x00, 0x0c, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x01, 0x00];
+        match event(0x03, &made) {
+            Some(Note::Made { handle, address, text }) => {
+                assert_eq!((handle, text.as_str()), (12, "link made, encrypted 0"));
+                assert_eq!(address, address_text(&made[3..9]));
+            }
+            _ => panic!("no link made"),
+        }
+        assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x13])), "gone 12");
+        assert_eq!(text(event(0x05, &[0x0c, 0x0c, 0x00, 0x13])), "none", "a failed disconnect");
     }
 
     #[test]

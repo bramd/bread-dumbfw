@@ -173,6 +173,8 @@ fn is_mode(text: &str) -> bool {
 impl Diagnosis {
     fn add(&mut self, who: String, text: String) {
         match self.lines.iter_mut().find(|l| l.0 == who) {
+            // The kernel asks some of the same, at link setup.
+            Some(l) if l.1.contains(&text) => {}
             Some(l) => l.1.push(text),
             None => self.lines.push((who, vec![text])),
         }
@@ -320,6 +322,8 @@ struct Session {
     /// From the link's remote name request, before any pairing: only applied to slots once
     /// the device has shown it has the key.
     names: Vec<(String, String)>,
+    /// Links to devices we know, from the moment they are made: their setup is ours too.
+    known_links: Vec<(u16, String)>,
     /// No accepts until then.
     accept_pause: Instant,
     /// What the kernel has.
@@ -418,6 +422,7 @@ impl Session {
             mgmt_errors: 0,
             clients: Vec::new(),
             names: Vec::new(),
+            known_links: Vec::new(),
             accept_pause: Instant::now(),
             keys: wanted.keys,
             pairing: false,
@@ -660,13 +665,14 @@ impl Session {
 
     /// Whether a link is to one of our connected devices.
     fn ours(&self, handle: u16) -> bool {
-        self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle))
+        self.known_links.iter().any(|l| l.0 == handle) || self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle))
     }
 
     /// The label of the device on a link, or the link's number.
     fn on_link(&self, handle: u16) -> String {
-        let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle));
-        up.next().map_or(format!("link {handle}"), |c| self.reader.label(&c.address))
+        let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle)).map(|c| &c.address);
+        let known = self.known_links.iter().find(|l| l.0 == handle).map(|l| &l.1);
+        up.next().or(known).map_or(format!("link {handle}"), |a| self.reader.label(a))
     }
 
     /// Logs what the chip says about links: news at once, answers to `diagnose` together.
@@ -687,6 +693,18 @@ impl Session {
         }
         for note in notes {
             match note {
+                linklog::Note::Made { handle, address, text } => {
+                    if self.reader.wanted().keys.iter().any(|k| k.0 == address) {
+                        // A handle comes back for a new link: the old entry is stale.
+                        self.known_links.retain(|l| l.0 != handle && l.1 != address);
+                        self.known_links.truncate(CONNECTIONS * 2);
+                        self.known_links.push((handle, address));
+                        say!("bluetooth: {} {text}", self.on_link(handle));
+                    } else {
+                        say_seldom!("bluetooth: a link not ours: {text}");
+                    }
+                }
+                linklog::Note::Gone { handle } => self.known_links.retain(|l| l.0 != handle),
                 linklog::Note::Link { handle, text, now: true } if !self.ours(handle) => say_seldom!("bluetooth: a link not ours: {text}"),
                 linklog::Note::Link { handle, text, now: true } if is_mode(&text) => {
                     // A link that sleeps and wakes: each mode once.

@@ -236,7 +236,8 @@ impl Charger {
     /// puts its own limit back (its D+/D- detection ends just after a plug-in), it is set
     /// again at once, and after that each minute, logged once.
     fn input_limit(&mut self, chip: &mut dyn Chip, now: f64, tusb: (i32, Option<u8>), log: &mut Vec<String>) {
-        let unreadable = tusb.0 == 2 && tusb.1.is_none();
+        // Register 9 unreadable (attached state below 0) or register 8: the same grace.
+        let unreadable = tusb.0 < 0 || (tusb.0 == 2 && tusb.1.is_none());
         let want = if unreadable {
             // One failed read of the TUSB320 changes nothing, a while of them does.
             let since = *self.unreadable_since.get_or_insert(now);
@@ -512,11 +513,14 @@ mod tests {
         // Readable again: raised again.
         c.step(&mut chip, 12.0, (2, Some(0x30)));
         assert_eq!(input_ma(chip.regs[0]), 3000);
-        // A single failed read in between changes nothing.
+        // A single failed read in between changes nothing, of register 8 or 9.
         c.step(&mut chip, 13.0, (2, None));
         c.step(&mut chip, 14.0, (2, Some(0x30)));
+        c.step(&mut chip, 15.0, (-1, None));
+        c.step(&mut chip, 16.0, (2, Some(0x30)));
         c.step(&mut chip, 30.0, (2, None));
         assert_eq!(input_ma(chip.regs[0]), 3000);
+        assert_eq!(icos(&chip), 2, "no new optimizer run after a failed read");
     }
 
     #[test]
