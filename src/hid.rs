@@ -3,6 +3,8 @@
 //! use it (report layouts from BRLTTY's brldefs-hw.h), the standard braille display
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
+use crate::keys::{COMMAND_KEYS, DOTS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+
 pub const REP_CAPS: u8 = 1;
 pub const REP_SETTINGS: u8 = 2;
 pub const REP_CONFIG: u8 = 3;
@@ -166,42 +168,28 @@ pub fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     let routers = cells.div_ceil(8);
     let mut r = vec![0u8; 3 + routers + 2];
     r[0] = REP_STANDARD;
-    let down = |code: usize| pressed[code] > 0;
+    let down = |code: u8| pressed[code as usize] > 0;
     for dot in 0..8 {
-        r[1] |= u8::from(down(STD_DOT1 + dot)) << dot;
+        r[1] |= u8::from(down(DOTS.start() + dot)) << dot;
     }
     // In the descriptor's order: space, left space, right space, pan left, pan right,
     // d-pad left, d-pad right. Both space bars are code 10, so only Space.
-    for (bit, code) in [STD_SPACE, 0, 0, STD_THUMB_LEFT, STD_THUMB_RIGHT, STD_THUMB_PREVIOUS, STD_THUMB_NEXT].into_iter().enumerate() {
-        r[2] |= u8::from(code != 0 && down(code)) << bit;
+    let thumb = |n: u8| Some(THUMB_KEYS.start() + n);
+    for (bit, code) in [Some(SPACE_CODE), None, None, thumb(1), thumb(2), thumb(0), thumb(3)].into_iter().enumerate() {
+        r[2] |= u8::from(code.is_some_and(down)) << bit;
     }
-    for cell in 0..cells {
-        r[3 + cell / 8] |= u8::from(down(STD_ROUTING1 + cell)) << (cell % 8);
+    for cell in 0..cells.min(ROUTING_KEYS.len()) {
+        r[3 + cell / 8] |= u8::from(down(ROUTING_KEYS.start() + cell as u8)) << (cell % 8);
     }
     // Stock's buttons, in VoiceOver's command numbers. Which command key stock puts on which
     // isn't known: C1 and C3 up and down, C2 and C5 the rotor, C4 and C6 out of and into
-    // an element, a pair on each side.
+    // an element, a pair on each side. `c` counts from C1.
     let controls = 3 + routers;
-    for (byte, bit, code) in [(0, 2, STD_C2), (0, 5, STD_C5), (1, 0, STD_C1), (1, 1, STD_C3), (1, 2, STD_C4), (1, 3, STD_C6)] {
-        r[controls + byte] |= u8::from(down(code)) << bit;
+    for (byte, bit, c) in [(0, 2, 1), (0, 5, 4), (1, 0, 0), (1, 1, 2), (1, 2, 3), (1, 3, 5)] {
+        r[controls + byte] |= u8::from(down(COMMAND_KEYS.start() + c)) << bit;
     }
     r
 }
-
-// HumanWare codes as the key map gives them (device/keymap.txt).
-const STD_DOT1: usize = 2;
-const STD_SPACE: usize = 10;
-const STD_THUMB_PREVIOUS: usize = 17;
-const STD_THUMB_LEFT: usize = 18;
-const STD_THUMB_RIGHT: usize = 19;
-const STD_THUMB_NEXT: usize = 20;
-const STD_ROUTING1: usize = 80;
-const STD_C1: usize = 11;
-const STD_C2: usize = 12;
-const STD_C3: usize = 13;
-const STD_C4: usize = 14;
-const STD_C5: usize = 15;
-const STD_C6: usize = 16;
 
 /// The keys that are down, in a protocol.
 pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8> {
