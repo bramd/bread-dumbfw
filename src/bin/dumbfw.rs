@@ -18,6 +18,7 @@ use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
+use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -26,7 +27,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 #[path = "dumbfw/usb.rs"]
 mod usb;
@@ -487,29 +489,15 @@ fn set_up_bluetooth() {
     });
 }
 
-/// Unattended drain test, started by `dumbfw-power-test` on the stick: (label in the gauge
-/// log, minutes, cells awake, Bluetooth on). The warm-up lets the gauge settle after
-/// unplugging; awake without Bluetooth comes twice, so slow drift averages out.
-const POWER_TEST: [(&str, f64, bool, bool); 6] = [
-    ("warmup", 15.0, true, false),
-    ("run", 20.0, true, false),
-    ("run", 20.0, false, false),
-    ("run", 20.0, true, true),
-    ("run", 20.0, false, true),
-    ("run", 20.0, true, false),
-];
-
-/// Puts the reader in a phase's state without saving any setting; None ends the test.
-fn power_test_phase(phase: Option<usize>) {
+/// Puts the reader in the state for a step of the power test, without saving any setting.
+/// None ends the test. The keypad is the main loop's to close.
+fn power_test_state(wanted: Option<&power_test::Wanted>) {
     let mut st = fw().state.lock().unwrap();
-    let (awake, bt) = match phase {
-        Some(i) => (POWER_TEST[i].2, POWER_TEST[i].3),
+    let (cells, bt) = match wanted {
+        Some(w) => (w.cells, w.bluetooth),
         None => (true, st.settings.bluetooth && !st.settings.airplane),
     };
-    if let Some(i) = phase {
-        say!("power test: phase {} of {}", i + 1, POWER_TEST.len());
-    }
-    if awake {
+    if cells {
         st.wake();
     } else if st.sleep.turn_off() {
         st.cells_off();
@@ -1132,12 +1120,14 @@ fn pick_model(forced: Option<&str>) -> &'static Model {
         .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
 }
 
-/// Appends the log to the stick if one is in; returns whether it did.
+/// Appends the log to the stick if one is in, with the state of the hardware in a file of its
+/// own; returns whether it did.
 fn log_to_stick(title: &str) -> bool {
     if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
         return false;
     }
     save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
+    let _ = fs::write(format!("{STICK}/dumbfw-hardware.txt"), power_test::hardware_state());
     sys::umount(STICK);
     sys::sync();
     true
@@ -1294,7 +1284,10 @@ fn main() {
     let mut cable_at_start = None;
     let mut next_poll = 0.0;
     let mut next_gauge_log = 0.0;
-    let mut power_test: Option<(usize, f64)> = None; // phase, since when
+    let mut wakeups = power_test::Wakeups::default();
+    // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
+    let mut power_test = arg("--power-test").and_then(|s| s.parse().ok()).map(|half| PowerTest::new(now(), half));
+    let mut cpu_load: Option<Arc<AtomicBool>> = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
     let (mut power_down, mut power_since) = (false, 0.0);
@@ -1464,8 +1457,9 @@ fn main() {
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);
         }
-        // With no keypad and no buttons there is no way to leave, so go back to stock.
-        let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
+        // With no keypad and no buttons there is no way to leave, so go back to stock. The power
+        // test closes the keypad itself.
+        let no_input = power_test.is_none() && keypad.is_none() && buttons.is_none() && now() >= 20.0;
         if no_input && is_reader {
             say("no keypad or buttons 20 s after boot");
             announce("err no keys");
@@ -1519,7 +1513,11 @@ fn main() {
         }
         keys.view_changed = false;
         next_poll = now() + clock::until_next_second();
-        if keypad.is_none() {
+        // The driver polls the keypad only while it is open.
+        let keypad_wanted = power_test.as_ref().is_none_or(|t| t.wanted().keypad);
+        if !keypad_wanted {
+            keypad = None;
+        } else if keypad.is_none() {
             keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
             if keypad.is_some() {
                 say("keypad opened");
@@ -1575,44 +1573,63 @@ fn main() {
             say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
             last_charge_state = cs;
         }
-        if let Some((i, since)) = power_test {
-            if now() - since >= POWER_TEST[i].1 * 60.0 {
-                let next = (i + 1 < POWER_TEST.len()).then(|| (i + 1, now()));
-                if next.is_none() {
-                    say("power test: done");
-                }
-                // A stick left in gets each phase, in case the battery runs out before the end.
-                let saved = log_to_stick("power test");
-                power_test = next;
-                match next {
-                    Some((p, _)) => power_test_phase(Some(p)),
-                    // All saved: off, so nobody comes back to an empty battery.
-                    None if saved => power_off("power test done", route),
-                    None => {
-                        power_test_phase(None);
-                        notice("power test done");
-                    }
-                }
-            }
-        }
-        if power_test.is_some_and(|(i, _)| POWER_TEST[i].2) {
-            fw().state.lock().unwrap().activity(); // no sleep timeout in an awake phase
+        let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));
+        let step_over = power_test.as_ref().is_some_and(|t| t.over(now()));
+        if let Some(t) = power_test.as_mut().filter(|t| t.load().is_some()) {
+            t.sample(gauge_word(0x02));
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff).
-        if gauge.is_some() && now() >= next_gauge_log {
+        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff). Also at the end of each
+        // step of the power test, so that no line covers two.
+        if is_reader && (step_over || now() >= next_gauge_log) {
             next_gauge_log = now() + 60.0;
-            let word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg)).map_or("----".into(), |v| format!("{v:04x}"));
             let (asleep, bt, bt_host, pairing) = {
                 let st = fw().state.lock().unwrap();
                 let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
                 (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing())
             };
+            let label = power_test.as_ref().map_or("off", |t| t.label());
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
-            say!(
-                "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={last_attach} power={last_power:?} test={}",
-                word(0x02), word(0x04), power_test.map_or("off", |(i, _)| POWER_TEST[i].0)
-            );
+            if gauge.is_some() {
+                let word = |reg| gauge_word(reg).map_or("----".into(), |v| format!("{v:04x}"));
+                say!(
+                    "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={last_attach} power={last_power:?} test={label}",
+                    word(0x02), word(0x04)
+                );
+            }
+            say(&wakeups.report(now()));
+        }
+        if let Some(t) = power_test.as_mut().filter(|_| step_over) {
+            if let Some((_, name, on)) = t.load() {
+                say!("volts load={name} on={on} power={last_power:?} 02={}", t.volts());
+            }
+            if let Some(stop) = cpu_load.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            // A stick left in gets the log after each load, in case the battery runs out before the end.
+            let load_done = t.load_done();
+            let more = t.next(now());
+            if !more {
+                say("power test: done");
+            }
+            let saved = load_done && log_to_stick("power test");
+            if more {
+                let wanted = t.wanted();
+                say!("power test: {} {}", t.label(), if t.load().is_some_and(|l| l.2) { "on" } else { "off" });
+                power_test_state(Some(&wanted));
+                cpu_load = wanted.cpu.then(power_test::keep_cpu_busy);
+            } else {
+                power_test = None;
+                // All saved: off, so nobody comes back to an empty battery.
+                if saved {
+                    power_off("power test done", route);
+                }
+                power_test_state(None);
+                notice("power test done");
+            }
+        }
+        if power_test.as_ref().is_some_and(|t| t.wanted().cells) {
+            fw().state.lock().unwrap().activity(); // no sleep timeout
         }
         {
             let mut st = fw().state.lock().unwrap();
@@ -1629,15 +1646,21 @@ fn main() {
                 log_saved = false;
             } else if !log_saved && dumbfw::mount_stick() {
                 save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
-                // Deleted, so the test runs once; the next plug-in saves its log.
-                let start_test = std::fs::remove_file(format!("{STICK}/dumbfw-power-test")).is_ok();
+                let marker = format!("{STICK}/dumbfw-power-test");
+                let wanted = Path::new(&marker).exists();
+                // On a charger there is no drain to measure. Otherwise the marker is deleted,
+                // so the test runs once; the next plug-in saves its log.
+                let start_test = wanted && last_power != Some(true) && fs::remove_file(&marker).is_ok();
                 sys::umount(STICK);
                 sys::sync();
                 log_saved = true;
                 if start_test {
-                    power_test = Some((0, now()));
-                    power_test_phase(Some(0));
+                    let test = PowerTest::new(now(), power_test::HALF);
+                    power_test_state(Some(&test.wanted()));
+                    power_test = Some(test);
                     notice("power test started");
+                } else if wanted {
+                    notice("no test: unplug charger");
                 } else {
                     notice("log saved");
                 }

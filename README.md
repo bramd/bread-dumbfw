@@ -268,34 +268,48 @@ step), then the state. The gauge has no current reading (0x16, a MAX17048's CRAT
     uv run scripts/drain.py D:/dumbfw-log.txt
 
 This fits a line to each run of samples in one state, and prints %/h, mV/h and hours from
-100% to empty per state. Runs under 10 minutes are listed but not counted. The
-firmware's own log holds 256 KiB, a few hours of these lines.
+100% to empty per state. Runs under 10 minutes are listed but not counted.
 
-**Unattended test:** put an empty file named `dumbfw-power-test` on the stick, charge
-the reader, unplug the charger and any PC, then plug the stick into the USB-A port while
-the firmware runs. The cells show `power test started`.
-The firmware deletes the file, so the test runs once, then:
+**Don't compare states within one session.** The gauge works out the charge from the voltage,
+so the rates change with the battery level by more than most loads do: a test that began and
+ended in the same state gave -86 and -55 mV/h. Use the power test for that.
 
-| Phase | Minutes | Cells | Bluetooth |
+The line after it, `wakeups/s`, lists what interrupted the CPU and how often, and the context
+switches. It is exact, so it shows small changes that the voltage can't, such as a slower
+timer or less polling. The log holds 1 MiB, days of these lines; what comes after that is lost.
+
+**Power test:** takes 1 hour and 39 minutes, unattended. Put an empty file named
+`dumbfw-power-test` on the stick, charge the reader, unplug the charger and any PC, then plug
+the stick into the USB-A port while the firmware runs. The cells show `power test started`,
+or `no test: unplug charger`. Starting deletes the file, so the test runs once.
+
+After 15 minutes for the voltage to settle, it switches one load at a time off and on every
+minute, 10 times on, and logs the voltage each second. A load pulls the voltage down at once,
+so comparing each minute on with the minutes off around it cancels the battery's decline:
+
+| Minutes | Load | On | Off |
 |---|---|---|---|
-| warm-up | 15 | awake | off |
-| 1 | 20 | awake | off |
-| 2 | 20 | asleep | off |
-| 3 | 20 | awake | on |
-| 4 | 20 | asleep | on |
-| 5 | 20 | awake | off |
+| 21 | `cpu` | kept busy | as usual |
+| 21 | `cells` | awake | asleep |
+| 21 | `bluetooth` | on, without a host | off |
+| 21 | `keypad` | polled every 20 ms | not polled |
+
+`drain.py` prints per load how far it pulls the voltage down, with the uncertainty and a very
+rough share of what the reader draws. A load that is too small to see is marked as such. The
+last line, `whole test`, is for comparing two builds: start both from the same charge.
 
 - No setting is saved. Bluetooth goes back to its setting at the end.
-- A stick left in gets the log after each phase, and the reader switches off when done.
-  It also draws some power itself, the same in every phase. Without the stick the
-  reader stays on and keeps the log until the stick comes back.
-- Turn Bluetooth off on nearby hosts, or one may connect in phases 3 and 4 (shown as
-  `bt_host=true`).
-- Holding Home stops the test, by rebooting to stock.
+- A stick left in gets the log after each load, and the reader switches off when done. It also
+  gets `dumbfw-hardware.txt`: the kernel's clocks, power supplies and sound chip parts, to find
+  hardware that is on for nothing. Without the stick the reader stays on and keeps the log
+  until the stick comes back.
+- For a first look, stop after about 40 minutes: the CPU comes first, and its step should be
+  the clearest.
+- Turn Bluetooth off on nearby hosts, or one may connect during the test (`bt_host=true`).
+- Holding Home stops the test, by rebooting to stock. While the keypad isn't polled the keys do
+  nothing, for at most a minute at a time. The power button always works.
 
-The warm-up lets the gauge settle after the cable comes out, and phases 1 and 5 average
-out slow drift. For real Bluetooth use, a normal session on battery gives the
-`bt_host=true` rows.
+For real Bluetooth use, compare normal sessions on battery over the same stretch of charge.
 
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 

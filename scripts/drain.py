@@ -10,10 +10,15 @@ The firmware logs the RT9428 fuel gauge once a minute: the raw 0x02 (cell voltag
 0x04 (charge) words, then the reader's state as key=value. Each run of samples in one
 state gets a straight-line fit; the table adds up the runs per state. Samples with
 external power (power=Some(true)) are listed too, but don't measure drain.
-The unattended test (`dumbfw-power-test` on the stick) labels its warm-up test=warmup.
 
-The gauge is voltage-based: it gives relative drain rates, not milliamps. Compare
-states and builds over the same stretch of battery, in A-B-A order."""
+The gauge is voltage-based: it gives relative drain rates, not milliamps. The rates also
+change with the battery level by more than most loads do, so don't compare states within
+one session; compare builds over the same stretch of battery.
+
+The unattended test (`dumbfw-power-test` on the stick) switches one load on and off every
+minute and logs the voltage each second. Each time on is compared with the times off
+around it, which cancels the battery's decline."""
+import math
 import re
 import sys
 from collections import defaultdict
@@ -21,6 +26,12 @@ from collections import defaultdict
 LINE = re.compile(r"^\[\s*([\d.]+)\] gauge (.*)$")
 MIN_MINUTES = 10  # shorter runs move too few gauge steps to fit
 DISPLAY_SCALE = 1.17  # stock's CapacityScaling, as the firmware shows it
+VOLTS = re.compile(r"^\[\s*([\d.]+)\] volts load=(\w+) on=(\w+) power=(\S+) 02=(\S*)")
+IN_TEST = re.compile(r"test=(cpu|cells|bluetooth|keypad)$")
+SETTLE = 10  # seconds left out after each switch
+# How far unplugging a full BI 40X pulled the voltage down, so the whole reader's load. One
+# reader, once, and it includes some settling: good for a rough share only.
+WHOLE_READER_MV = 48
 
 
 def samples(lines):
@@ -68,7 +79,7 @@ def table(lines):
     """Per state: minutes, %/h and mV/h (negative is drain), each a time-weighted mean of its runs."""
     total = defaultdict(lambda: [0.0, 0.0, 0.0])
     short = defaultdict(float)
-    for run in runs(samples(lines)):
+    for run in runs(row for row in samples(lines) if not IN_TEST.search(row[4])):
         minutes = (run[-1][1] - run[0][1]) / 60
         state = run[0][4]
         if minutes < MIN_MINUTES:
@@ -81,6 +92,59 @@ def table(lines):
         t[2] += slope(hours, [r[2] * 1000 for r in run]) * minutes
     rows = {s: (m, p / m, v / m) for s, (m, p, v) in total.items()}
     return rows, {s: m for s, m in short.items() if s not in rows}
+
+
+def power_test(lines):
+    """Per load: the drops in mV, one per time on."""
+    halves, seen = [], set()
+    for line in lines:
+        m = VOLTS.match(line.rstrip("\n"))
+        if not m or line in seen:
+            continue
+        seen.add(line)
+        mv = [int(w, 16) * 78.125e-3 for w in m[5].split(",")[SETTLE:] if re.fullmatch("[0-9a-f]{4}", w)]
+        usable = mv and m[4] == "Some(false)"
+        halves.append((float(m[1]), m[2], m[3] == "true", sum(mv) / len(mv) if usable else None))
+    drops = defaultdict(list)
+    for before, on, after in zip(halves, halves[1:], halves[2:]):
+        one_test = before[0] < on[0] < after[0] and before[1] == on[1] == after[1]
+        if one_test and (before[2], on[2], after[2]) == (False, True, False) and None not in (before[3], on[3], after[3]):
+            drops[on[1]].append((before[3] + after[3]) / 2 - on[3])
+    return drops
+
+
+def whole_tests(lines):
+    """(minutes, percent at the start, at the end) of each power test, after its warm-up."""
+    tests = []
+    for row in samples(lines):
+        if not IN_TEST.search(row[4]):
+            continue
+        # The steps are a minute apart, so a longer gap is another test.
+        if tests and row[0] == tests[-1][-1][0] and row[1] - tests[-1][-1][1] < 300:
+            tests[-1].append(row)
+        else:
+            tests.append([row])
+    return [((t[-1][1] - t[0][1]) / 60, t[0][3], t[-1][3]) for t in tests if len(t) > 1]
+
+
+def show_power_test(drops, whole):
+    if not drops:
+        return
+    print("\npower test: how far each load pulls the voltage down")
+    print(f"{'times':>8} {'mV':>7} {'+/-':>7} {'share':>6}  load")
+    for load, d in drops.items():
+        mean = sum(d) / len(d)
+        if len(d) < 3:
+            print(f"{len(d):8} {'':22}  {load}: too few to tell")
+            continue
+        error = 2 * math.sqrt(sum((x - mean) ** 2 for x in d) / (len(d) - 1) / len(d))
+        # Identical steps look exact, but the gauge rounds to 1.25 mV.
+        error = max(error, 1.25 / math.sqrt(12 * len(d)))
+        seen = f"{mean / WHOLE_READER_MV:6.0%}  {load}" if abs(mean) > error else f"{'-':>6}  {load}: too small to see"
+        print(f"{len(d):8} {mean:7.2f} {error:7.2f} {seen}")
+    print("share: very roughly, of what the whole reader draws")
+    for minutes, start, end in whole:
+        print(f"whole test: {start:.0f}% to {end:.0f}% in {minutes:.0f} min, {(end - start) / minutes * 60:.1f} %/h; compare this between builds")
 
 
 def show(rows, short):
@@ -112,6 +176,21 @@ def test():
     assert abs(rows["asleep=false power=Some(false)"][1] + 6) < 0.1, rows
     assert abs(rows["asleep=true power=Some(false)"][1] + 3) < 0.1, rows
     assert not short
+
+    # A load of 2 mV and one of nothing, on a battery that falls 1.5 mV a minute, in the
+    # gauge's steps of 1.25 mV; the last save repeats it all.
+    lines = []
+    for load, mv in (("cpu", 2.0), ("keypad", 0.0)):
+        for half in range(21):
+            start = (len(lines)) * 60
+            words = [round((3900 - (start + s) * 1.5 / 60 - mv * (half % 2)) / 1.25) * 16 for s in range(60)]
+            lines.append(f"[{start + 60:8.3f}] volts load={load} on={str(half % 2 == 1).lower()} power=Some(false) 02={','.join(f'{w:04x}' for w in words)}\n")
+    drops = power_test(lines + lines)
+    assert {k: len(v) for k, v in drops.items()} == {"cpu": 10, "keypad": 10}, drops
+    assert abs(sum(drops["cpu"]) / 10 - 2) < 0.2 and abs(sum(drops["keypad"]) / 10) < 0.2, drops
+    assert not power_test([line.replace("Some(false)", "Some(true)") for line in lines])
+    gauge = [f"[{60 * m:8.3f}] gauge 02=c9e0 04={0x5000 - 32 * m:04x} power=Some(false) test={'cpu' if m < 21 else 'cells'}\n" for m in range(42)]
+    assert [round(m) for m, *_ in whole_tests(gauge + gauge)] == [41] and not table(gauge)[0]
     print("ok")
 
 
@@ -120,6 +199,8 @@ if __name__ == "__main__":
         test()
     elif len(sys.argv) == 2:
         with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
-            show(*table(f))
+            lines = f.readlines()
+        show(*table(lines))
+        show_power_test(power_test(lines), whole_tests(lines))
     else:
         raise SystemExit(__doc__)
