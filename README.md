@@ -228,6 +228,45 @@ If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock. At 2% battery for 10 s with no cable attached,
 it shows `battery empty` and switches off.
 
+### Measuring battery drain
+
+Without a meter, the fuel gauge is the instrument. Once a minute the firmware logs a line like
+`gauge 02=c740 04=54bf asleep=false bt=Some(true) bt_host=true pairing=false attach=0 power=Some(false) test=off`:
+the RT9428's raw cell voltage (0x02, 78.125 µV per step) and charge (0x04, 1/256 % per
+step), then the state. The gauge has no current reading (0x16, a MAX17048's CRATE, reads
+`ffff`), so the results are relative drain rates, not milliamps.
+
+    uv run scripts/drain.py D:/dumbfw-log.txt
+
+This fits a line to each run of samples in one state, and prints %/h, mV/h and hours from
+100% to empty per state. Runs under 10 minutes are listed but not counted. The
+firmware's own log holds 256 KiB, a few hours of these lines.
+
+**Unattended test:** put an empty file named `dumbfw-power-test` on the stick, charge
+the reader, then plug the stick in while the firmware runs. The cells show `power test started`.
+The firmware deletes the file, so the test runs once, then:
+
+| Phase | Minutes | Cells | Bluetooth |
+|---|---|---|---|
+| warm-up | 15 | awake | off |
+| 1 | 20 | awake | off |
+| 2 | 20 | asleep | off |
+| 3 | 20 | awake | on |
+| 4 | 20 | asleep | on |
+| 5 | 20 | awake | off |
+
+- No setting is saved. Bluetooth goes back to its setting at the end.
+- A stick left in gets the log after each phase, and the reader switches off when done.
+  It also draws some power itself, the same in every phase. Without the stick the
+  reader stays on and keeps the log until the stick comes back.
+- Turn Bluetooth off on nearby hosts, or one may connect in phases 3 and 4 (shown as
+  `bt_host=true`).
+- Holding Home stops the test, by rebooting to stock.
+
+The warm-up lets the gauge settle after the cable comes out, and phases 1 and 5 average
+out slow drift. For real Bluetooth use, a normal session on battery gives the
+`bt_host=true` rows.
+
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
 Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a

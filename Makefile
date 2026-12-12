@@ -11,6 +11,7 @@ vm:
 
 # All VM tests side by side; TESTS picks some, e.g. make test TESTS="pid1-slots dumbfw".
 test: vm
+	python3 scripts/drain.py --test
 	sh vm/run-all.sh $(WORK) $(TESTS)
 
 device:
