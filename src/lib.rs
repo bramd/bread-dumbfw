@@ -3,6 +3,7 @@
 
 pub mod bluetooth;
 pub mod bthid;
+pub mod charger;
 pub mod bluez;
 pub mod clock;
 pub mod emmc;
