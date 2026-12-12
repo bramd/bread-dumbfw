@@ -82,7 +82,7 @@ pub fn name_in(mut data: &[u8]) -> Option<String> {
     None
 }
 
-fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+pub(crate) fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
@@ -129,7 +129,7 @@ pub struct Mgmt {
     events: VecDeque<(u16, Vec<u8>)>,
 }
 
-fn half(data: &[u8], at: usize) -> u16 {
+pub(crate) fn half(data: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([data[at], data[at + 1]])
 }
 
@@ -311,10 +311,77 @@ struct HciAddress {
 
 /// A raw socket on hci `device`, for what the management API doesn't tell.
 pub fn hci_raw(device: u16) -> io::Result<File> {
-    let s = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
-    let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device, channel: 0 };
+    hci_socket(device, 0, 0)
+}
+
+/// An HCI socket on a `channel` of `device`: 0 raw, 2 the monitor (device 0xffff, all of them).
+pub(crate) fn hci_socket(device: u16, channel: u16, flags: libc::c_int) -> io::Result<File> {
+    let s = socket(libc::SOCK_RAW | flags, BTPROTO_HCI)?;
+    let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device, channel };
     check(unsafe { libc::bind(s.as_raw_fd(), (&raw const a).cast(), size_of::<HciAddress>() as u32) })?;
     Ok(s)
+}
+
+/// Sends an HCI command on a raw socket. The answer is an event, for whoever listens.
+pub fn hci_command(socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
+    let mut packet = vec![1]; // a command
+    packet.extend(opcode.to_le_bytes());
+    packet.push(params.len() as u8);
+    packet.extend(params);
+    (&*socket).write_all(&packet)
+}
+
+pub const QOS_SETUP: u16 = 0x0807;
+pub const FLOW_SPEC: u16 = 0x0810;
+pub const PACKET_TYPE: u16 = 0x040f;
+pub const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
+/// Page scan every 2.56 s (in slots) instead of 1.28 s, for 11.25 ms.
+const PAGE_SCAN: (u16, u16) = (0x1000, 0x0012);
+/// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
+/// which may NOT be used.)
+const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
+/// What every link asks: best effort, 10 ms at most between turns.
+const LATENCY_US: u32 = 10_000;
+const TOKEN_RATE: u32 = 8000;
+
+/// What keeps a second device from slowing the first. Not part of the link log: it must
+/// stay when the log goes.
+pub struct LinkTuning(File);
+
+impl LinkTuning {
+    pub fn open(device: u16) -> io::Result<LinkTuning> {
+        hci_raw(device).map(LinkTuning)
+    }
+
+    /// Single-slot packets, and a turn every 10 ms (best effort): a device can't take
+    /// the radio for 3 ms at a time.
+    pub fn link(&self, handle: u16) {
+        let h = handle.to_le_bytes();
+        let t = ONE_SLOT.to_le_bytes();
+        let _ = hci_command(&self.0, PACKET_TYPE, &[h[0], h[1], t[0], t[1]]);
+        let (service, rate, latency) = (1u8, TOKEN_RATE, LATENCY_US);
+        let mut qos = vec![h[0], h[1], 0, service];
+        qos.extend(rate.to_le_bytes());
+        qos.extend(0u32.to_le_bytes()); // peak: not given
+        qos.extend(latency.to_le_bytes());
+        qos.extend(u32::MAX.to_le_bytes()); // delay variation: don't care
+        let _ = hci_command(&self.0, QOS_SETUP, &qos);
+        for direction in [0u8, 1] {
+            let mut flow = vec![h[0], h[1], 0, direction, service];
+            flow.extend(rate.to_le_bytes());
+            flow.extend(0u32.to_le_bytes()); // bucket: none
+            flow.extend(0u32.to_le_bytes()); // peak: not given
+            flow.extend(latency.to_le_bytes());
+            let _ = hci_command(&self.0, FLOW_SPEC, &flow);
+        }
+    }
+
+    /// Page scan less often (see PAGE_SCAN); the kernel may set it back, so again now and then.
+    pub fn scan_less(&self) {
+        let mut p = PAGE_SCAN.0.to_le_bytes().to_vec();
+        p.extend(PAGE_SCAN.1.to_le_bytes());
+        let _ = hci_command(&self.0, WRITE_PAGE_SCAN_ACTIVITY, &p);
+    }
 }
 
 pub fn link(device: u16, address: &str) -> io::Result<Link> {
@@ -466,6 +533,14 @@ pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_tuning_is_what_was_measured() {
+        assert_eq!(ONE_SLOT, 0x3318);
+        // Slots of 0.625 ms.
+        assert_eq!((PAGE_SCAN.0 as u32 * 5 / 8, PAGE_SCAN.1 as u32 * 5 / 8), (2560, 11));
+        assert_eq!(LATENCY_US, 10_000);
+    }
 
     #[test]
     fn kernel_layouts() {

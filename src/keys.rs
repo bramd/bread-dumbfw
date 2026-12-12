@@ -15,6 +15,12 @@ pub const VOLUME_DOWN_CODE: u8 = 254;
 pub const VOLUME_UP_CODE: u8 = 253;
 /// HumanWare's Space. Both space bars have it.
 pub const SPACE_CODE: u8 = 10;
+/// HumanWare codes of dots 1 to 8.
+pub const DOTS: std::ops::RangeInclusive<u8> = 2..=9;
+/// HumanWare codes of the thumb keys: previous, left, right, next.
+pub const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
+/// HumanWare codes of the routing keys, from the left.
+pub const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 /// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
 pub const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
 /// Keys that go down within this many seconds before Home belong to its chord.

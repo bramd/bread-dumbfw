@@ -17,7 +17,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, VOLUME_UP_CODE};
+use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -42,10 +42,6 @@ const NOTICE: f64 = 3.0;
 /// remembered slot.
 const STARTING: f64 = 10.0;
 
-/// HumanWare codes: previous, left, right, next.
-const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
-/// HumanWare codes of the routing keys, from the left.
-const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 
 struct Model {
     eeprom: &'static str, // bread-model output

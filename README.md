@@ -40,7 +40,7 @@ The first run downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds
 kernels: about 15 minutes. Later runs reuse the `dumbfw-work` Docker volume.
 Outputs: `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
 
-The VM tests run side by side, eleven QEMUs at once, in about the time of the longest one;
+The VM tests run side by side, one QEMU per CPU (`VM_JOBS` to change it), longest first;
 each prints one line, and a failing one its output (all of it is in `results/` in the work
 volume). Some only: `sh scripts/docker.sh test TESTS="pid1-slots dumbfw"`; the names are in
 `vm/run-all.sh`.

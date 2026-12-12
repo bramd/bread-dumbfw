@@ -132,6 +132,8 @@ enum Stage {
 }
 
 const DIAGNOSIS_EVERY: Duration = Duration::from_secs(10);
+/// The kernel may set page scan back: ours again this often while connected.
+const SCAN_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Diagnosis {
@@ -145,8 +147,6 @@ struct Diagnosis {
     /// Packets sent per link since the last time.
     sent: Vec<(u16, u32)>,
     loops: u32,
-    /// Links that asked for 10 ms.
-    hasty: Vec<u16>,
     ticks: u64,
     since: Option<Instant>,
     /// Per device (or the chip), what its last logged line said, measurements left out.
@@ -310,6 +310,10 @@ struct Session {
     /// What the chip says and knows about links, logged, to see what makes keys and
     /// braille slow with two devices.
     links: Option<linklog::LinkLog>,
+    tuning: Option<bluez::LinkTuning>,
+    /// Links tuned, and when page scan is next set less often.
+    tuned: Vec<u16>,
+    next_scan: Instant,
     monitor: Option<linklog::Monitor>,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while: one we just sent away, which would come
@@ -422,6 +426,9 @@ impl Session {
             interrupt,
             askers: Vec::new(),
             links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
+            tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
+            tuned: Vec::new(),
+            next_scan: Instant::now(),
             monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
@@ -452,6 +459,7 @@ impl Session {
                 self.event(code, &data);
             }
             self.diagnosis.loops += 1;
+            self.tune();
             self.link_events();
             self.diagnose();
             if self.mgmt_errors >= MGMT_ERRORS {
@@ -735,6 +743,8 @@ impl Session {
                         self.known_links.push((handle, address));
                         say!("bluetooth: {} {text}", self.on_link(handle));
                     } else {
+                        // Its handle may be one of ours before.
+                        self.known_links.retain(|l| l.0 != handle);
                         say_seldom!("bluetooth: a link not ours: {text}");
                     }
                 }
@@ -768,6 +778,24 @@ impl Session {
         }
     }
 
+    /// Each link of ours, once it is up, and page scan while any is: what keeps a second
+    /// device from slowing the first.
+    fn tune(&mut self) {
+        let Some(tuning) = &self.tuning else { return };
+        let handles: Vec<u16> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| c.handle).collect();
+        for h in &handles {
+            if !self.tuned.contains(h) {
+                tuning.link(*h);
+                say!("bluetooth: link {h} tuned: single slots, a turn every 10 ms");
+            }
+        }
+        if !handles.is_empty() && Instant::now() >= self.next_scan {
+            tuning.scan_less();
+            self.next_scan = Instant::now() + SCAN_AGAIN;
+        }
+        self.tuned = handles;
+    }
+
     /// Every so often while connected: asks the chip about every link and itself, and logs
     /// the answers, the packets sent and how busy we were.
     fn diagnose(&mut self) {
@@ -797,14 +825,6 @@ impl Session {
         // A device that comes back gets its line again.
         let labels: Vec<String> = up.iter().map(|u| self.reader.label(&u.0)).collect();
         self.diagnosis.logged.retain(|l| l.0 == "chip" || labels.contains(&l.0));
-        // Every link asks for a turn every 10 ms, at once.
-        for h in &handles {
-            if !self.diagnosis.hasty.contains(h) {
-                links.haste(*h);
-                say!("bluetooth: link {h} asks for 10 ms");
-            }
-        }
-        self.diagnosis.hasty = handles.clone();
         if up.is_empty() {
             self.diagnosis.next = None;
             return;
@@ -819,14 +839,12 @@ impl Session {
             let first = !self.diagnosis.known.contains(handle);
             if first {
                 self.diagnosis.known.push(*handle);
-                links.one_slot(*handle);
             }
             links.ask_link(*handle, first);
             let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
             let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
             self.diagnosis.add(self.reader.label(address), format!("link {handle}, {sent} packets sent, {data}"));
         }
-        links.scan_less();
         links.ask_chip();
         let d = &mut self.diagnosis;
         d.sent.clear();

@@ -2,6 +2,7 @@
 //! Stock's user settings that we respect, from the XML files on its profile partition.
 //! Anything missing or unreadable means stock's default. `save` changes one of them.
 
+use crate::keys::{DOTS, SPACE_CODE};
 use crate::{now, partition, say};
 
 pub const PART: &str = "/dev/mmcblk0p6";
@@ -51,7 +52,7 @@ impl Settings {
     /// Whether a key with this HumanWare code stays on the reader. Stock's terminal
     /// drops dots 1-8 (codes 2-9) and both space bars (10), and nothing else.
     pub fn blocks(&self, code: u8) -> bool {
-        self.disable_perkins && (2..=10).contains(&code)
+        self.disable_perkins && (DOTS.contains(&code) || code == SPACE_CODE)
     }
 
     /// For the log and the cells.
