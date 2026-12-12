@@ -517,8 +517,9 @@ then on:
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
 - If dumbfw fails to start twice in a row, the image before it is started (twice at
-  most), then stock. A missing or unreadable image also falls through. When the older
-  image starts, it becomes the one in use again, and the log says so.
+  most), then stock. A missing or unreadable image also falls through. U-Boot saves the
+  switch to the older image itself, so it stays the one in use even if its firmware
+  predates folders per image; the log says so.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
   hold **Home with volume up for 3 s**. The cells show `checking`, then `upgrading`,
   then `upgraded: press power`, and the reader turns off: the next power-on starts the

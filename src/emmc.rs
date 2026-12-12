@@ -32,7 +32,9 @@ const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
 /// binds and Home still reaches stock; `dumbfwdir=` tells us which folder booted.
 /// Boots that never reach our main loop (which resets dumbfwtries) count: two of the
 /// active folder, then two of the one before it (`dumbfwold`), then stock. A failed load
-/// falls through to the next. `dumbfwold` always has a folder, the active one if there is
+/// falls through to the next. The switch to `dumbfwold` is saved by U-Boot itself, so it
+/// sticks even when the firmware there is older than folders per image and only resets
+/// the tries. `dumbfwold` always has a folder, the active one if there is
 /// no other, so its tries never load from the partition's root. Only what the
 /// stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script error here
 /// would stop a plain power-on in U-Boot. The folders themselves (`dumbfwdir`, `dumbfwold`) are not
@@ -43,7 +45,7 @@ pub fn env_script() -> Vec<(&'static str, &'static str)> {
         ("dumbfwload", "fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && fatload mmc 0:2 0x21000000 ${dumbfwdir}/${dtb_name} && fatload mmc 0:2 0x22000000 ${dumbfwdir}/zImage && bootz 0x22000000 0x23000000 0x21000000"),
         ("dumbfwvibrate", VIBRATE),
         ("bootToDumbfw", "run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc dumbfwdir=${dumbfwdir}; run dumbfwload"),
-        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; setenv dumbfwdir ${dumbfwold}; run bootToDumbfw; fi; run bootToOSNormal"),
+        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi; run bootToOSNormal"),
         ("testRecoveryButton", OUR_HOOK),
     ]
 }
@@ -315,15 +317,16 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// What a good boot from `booted` writes: the tries back to 0, this firmware's own
-/// variables, and, if the active folder failed and its fallback booted, the fallback as
-/// the active one. Also the line for the log about that.
+/// variables, and the folder that booted as the active one. Also the line for the log
+/// when this is the fallback: U-Boot switched to it after two failed tries.
 fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>) {
     let mut lines = script_changes(env);
-    let mut news = None;
+    let tries: u32 = env("dumbfwtries").and_then(|t| t.parse().ok()).unwrap_or(0);
+    let mut news = (tries > 2).then(|| format!("emmc: the image before did not start twice, back on {booted}"));
     match env("dumbfwdir") {
         Some(d) if d == booted => {}
         Some(d) => {
-            news = Some(format!("emmc: {d} did not start, back on {booted}"));
+            news = Some(format!("emmc: {booted} booted instead of {d}: now the one in use"));
             lines.push(("dumbfwdir".into(), booted.into()));
             lines.push(("dumbfwold".into(), booted.into()));
         }
@@ -390,8 +393,8 @@ mod tests {
         assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
         let test = env["testDumbfw"];
         assert!(test.starts_with("if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; "));
-        // The fallback folder is set after saveenv: the environment keeps the active one.
-        assert!(test.contains("test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; setenv dumbfwdir ${dumbfwold}; run bootToDumbfw; fi"));
+        // The fallback is saved before it boots: it stays, whatever firmware is in it.
+        assert!(test.contains("test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi"));
         assert!(test.ends_with("; fi; run bootToOSNormal"));
         assert_eq!(env["dumbfwload"].matches(" && ").count(), 3);
         assert_eq!(env["dumbfwload"].matches("${dumbfwdir}/").count(), 3);
@@ -525,14 +528,23 @@ mod tests {
     }
 
     #[test]
-    fn a_boot_of_the_fallback_makes_it_the_active_folder() {
-        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
+    fn a_boot_of_the_fallback_is_logged_and_it_stays_active() {
+        // U-Boot saved the switch itself.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
+        let (lines, news) = boot_lines(&env, "dumbfw-11111111");
+        assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
+        assert_eq!(news.as_deref(), Some("emmc: the image before did not start twice, back on dumbfw-11111111"));
+    }
+
+    #[test]
+    fn a_boot_from_another_folder_than_the_active_one_makes_it_active() {
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "1")]));
         let (lines, news) = boot_lines(&env, "dumbfw-11111111");
         let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(set["dumbfwdir"], "dumbfw-11111111");
         assert_eq!(set["dumbfwold"], "dumbfw-11111111");
         assert_eq!(set["dumbfwtries"], "0");
-        assert_eq!(news.as_deref(), Some("emmc: dumbfw-22222222 did not start, back on dumbfw-11111111"));
+        assert_eq!(news.as_deref(), Some("emmc: dumbfw-11111111 booted instead of dumbfw-22222222: now the one in use"));
     }
 
     #[test]
