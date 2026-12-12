@@ -1575,8 +1575,6 @@ fn main() {
             say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
             last_charge_state = cs;
         }
-        // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff).
         if let Some((i, since)) = power_test {
             if now() - since >= POWER_TEST[i].1 * 60.0 {
                 let next = (i + 1 < POWER_TEST.len()).then(|| (i + 1, now()));
@@ -1600,6 +1598,8 @@ fn main() {
         if power_test.is_some_and(|(i, _)| POWER_TEST[i].2) {
             fw().state.lock().unwrap().activity(); // no sleep timeout in an awake phase
         }
+        // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
+        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff).
         if gauge.is_some() && now() >= next_gauge_log {
             next_gauge_log = now() + 60.0;
             let word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg)).map_or("----".into(), |v| format!("{v:04x}"));

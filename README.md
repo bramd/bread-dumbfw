@@ -272,7 +272,8 @@ This fits a line to each run of samples in one state, and prints %/h, mV/h and h
 firmware's own log holds 256 KiB, a few hours of these lines.
 
 **Unattended test:** put an empty file named `dumbfw-power-test` on the stick, charge
-the reader, then plug the stick in while the firmware runs. The cells show `power test started`.
+the reader, unplug the charger and any PC, then plug the stick into the USB-A port while
+the firmware runs. The cells show `power test started`.
 The firmware deletes the file, so the test runs once, then:
 
 | Phase | Minutes | Cells | Bluetooth |
