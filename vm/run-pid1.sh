@@ -82,6 +82,7 @@ cat >"$config" <<'XML'
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
 	<Setting name="SecondKeyboardLayout"/>
 	<Setting name="SleepTimeout">10</Setting>
+	<Setting name="AutoPowerOffTimeout">30</Setting>
 </BrailleReaderProfile>
 XML
 # Stock's own oddity kept: an offset that isn't a whole hour.
@@ -119,7 +120,7 @@ before=$(sha256sum <"$profile")
 make_stick
 run '' $with_profile
 want 'settings: perkins off' "$saved"
-want 'settings: sleep after 10 min' "$saved"
+want 'settings: sleep after 10 min, off 30 min later' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;

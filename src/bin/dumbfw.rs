@@ -19,7 +19,7 @@ use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
 use dumbfw::settings::{self, Settings};
-use dumbfw::sleep::{Sleep, OFF_AFTER};
+use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
@@ -1158,8 +1158,9 @@ fn main() {
     let settings = if is_reader { settings::load() } else { Settings::default() };
     // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
     let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
-    let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(OFF_AFTER);
-    let shared = Shared::new(settings, Sleep::new((sleep_after > 0.0).then_some(sleep_after), off_after, now()));
+    let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(settings.off_minutes as f64 * 60.0);
+    let timeout = |t: f64| (t > 0.0).then_some(t);
+    let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
     fw().state.lock().unwrap().info.model = model.short;

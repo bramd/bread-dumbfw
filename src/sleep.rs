@@ -3,9 +3,6 @@
 //! the connection and everything else go on, and drain the battery almost as fast. So after
 //! longer without activity the whole reader switches off, whatever is connected.
 
-/// Seconds asleep without activity before the reader switches off.
-pub const OFF_AFTER: f64 = 30.0 * 60.0;
-
 pub struct Sleep {
     /// Seconds; `None` is never.
     timeout: Option<f64>,
@@ -13,13 +10,14 @@ pub struct Sleep {
     asleep: bool,
     /// By the user, with power: only power wakes the cells again.
     by_user: bool,
-    off_after: f64,
+    /// Seconds asleep without activity before the reader switches off; `None` is never.
+    off_after: Option<f64>,
     /// The last activity, falling asleep or charging.
     off_from: f64,
 }
 
 impl Sleep {
-    pub fn new(timeout: Option<f64>, off_after: f64, now: f64) -> Sleep {
+    pub fn new(timeout: Option<f64>, off_after: Option<f64>, now: f64) -> Sleep {
         Sleep { timeout, active: now, asleep: false, by_user: false, off_after, off_from: now }
     }
 
@@ -55,7 +53,7 @@ impl Sleep {
 
     /// Whether to switch the reader off.
     pub fn off_due(&self, now: f64) -> bool {
-        self.asleep && now - self.off_from >= self.off_after
+        self.asleep && self.off_after.is_some_and(|t| now - self.off_from >= t)
     }
 
     /// The user turns the cells off; returns whether they were still awake.
@@ -94,15 +92,16 @@ mod tests {
 
     #[test]
     fn sleeps_once_and_wakes() {
-        let mut s = Sleep::new(Some(300.0), OFF_AFTER, 10.0);
+        let mut s = Sleep::new(Some(300.0), None, 10.0);
         assert!(!s.due(309.0));
         assert!(!s.activity(309.0)); // it was awake
         assert!(!s.due(608.0));
         assert!(s.due(609.0) && s.asleep());
         assert!(!s.due(700.0)); // already asleep
+        assert!(!s.off_due(1e9)); // never
         assert!(s.activity(800.0) && !s.asleep());
         assert!(!s.due(1099.0) && s.due(1100.0));
-        let mut never = Sleep::new(None, OFF_AFTER, 0.0);
+        let mut never = Sleep::new(None, None, 0.0);
         assert!(!never.due(1e9) && !never.asleep());
         assert!(never.turn_off() && !never.turn_off());
         assert!(!never.activity(1e9) && never.asleep());
@@ -112,14 +111,14 @@ mod tests {
 
     #[test]
     fn switches_off_after_sleeping() {
-        let mut s = Sleep::new(Some(300.0), 1800.0, 0.0);
+        let mut s = Sleep::new(Some(300.0), Some(1800.0), 0.0);
         assert!(!s.off_due(1e9)); // awake
         assert!(s.due(300.0) && !s.off_due(2099.0) && s.off_due(2100.0));
         s.charging(2000.0);
         assert!(!s.off_due(3799.0) && s.off_due(3800.0));
         assert!(s.activity(3800.0) && !s.off_due(1e9));
         // Turned off by the user: activity doesn't wake the cells, but still counts.
-        let mut never = Sleep::new(None, 1800.0, 0.0);
+        let mut never = Sleep::new(None, Some(1800.0), 0.0);
         never.wake(100.0);
         assert!(never.turn_off() && !never.off_due(1899.0) && never.off_due(1900.0));
         assert!(!never.activity(1000.0) && !never.off_due(2799.0) && never.off_due(2800.0));
