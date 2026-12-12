@@ -2,7 +2,7 @@
 //! connected: what the chip says about links, and what it knows of them when asked.
 //! Everything comes as text for the log; devices are known by their link's handle.
 
-use crate::bluez::{address_text, hci_raw};
+use crate::bluez::{address_text, check, half as h16, hci_command, hci_socket, FLOW_SPEC, PACKET_TYPE, QOS_SETUP, WRITE_PAGE_SCAN_ACTIVITY};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
@@ -51,18 +51,6 @@ const INQUIRY_SCAN_TYPE: u16 = 0x0c42;
 const PAGE_SCAN_TYPE: u16 = 0x0c46;
 const BUFFER_SIZE: u16 = 0x1005;
 const AFH_ASSESSMENT: u16 = 0x0c48;
-const QOS_SETUP: u16 = 0x0807;
-const FLOW_SPEC: u16 = 0x0810;
-const PACKET_TYPE: u16 = 0x040f;
-const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
-/// Page scan every 2.56 s (in slots) instead of 1.28 s, for 11.25 ms.
-const PAGE_SCAN: (u16, u16) = (0x1000, 0x0012);
-/// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
-/// which may NOT be used.)
-const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
-/// What every link asks: best effort, 10 ms at most between turns.
-const LATENCY_US: u32 = 10_000;
-const TOKEN_RATE: u32 = 8000;
 const FAILED_CONTACTS: u16 = 0x1401;
 const LINK_QUALITY: u16 = 0x1403;
 const RSSI: u16 = 0x1405;
@@ -81,36 +69,27 @@ fn policy(p: u16) -> String {
     if on.is_empty() { "nothing".into() } else { on.join("+") }
 }
 
-fn h16(d: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([d[at], d[at + 1]])
-}
 
 impl LinkLog {
     pub fn open(device: u16) -> io::Result<LinkLog> {
         const SOL_HCI: libc::c_int = 0;
         const HCI_FILTER: libc::c_int = 2;
         const EVENT_PACKETS: u32 = 1 << 4;
-        let s = hci_raw(device)?;
+        let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
         // struct hci_ufilter: packet types, events (a bit each, 64), opcode.
         let mut filter = [0u8; 16];
         filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
         let mut events = 0u64;
-        for e in [0x03, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         filter[4..12].copy_from_slice(&events.to_le_bytes());
         check(unsafe { libc::setsockopt(s.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) })?;
-        let flags = unsafe { libc::fcntl(s.as_raw_fd(), libc::F_GETFL) };
-        check(unsafe { libc::fcntl(s.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
         Ok(LinkLog { socket: s, dead: false.into() })
     }
 
     fn command(&self, opcode: u16, params: &[u8]) -> io::Result<()> {
-        let mut packet = vec![1]; // a command
-        packet.extend(opcode.to_le_bytes());
-        packet.push(params.len() as u8);
-        packet.extend(params);
-        (&self.socket).write_all(&packet)
+        hci_command(&self.socket, opcode, params)
     }
 
     /// Asks what the chip knows of a link; the answers come as notes. `first`: also what
@@ -125,41 +104,6 @@ impl LinkLog {
             let _ = self.command(REMOTE_FEATURES, &h);
             let _ = self.command(REMOTE_VERSION, &h);
         }
-    }
-
-    /// Single-slot packets on a link: a device can't take the radio for 3 ms at a time.
-    pub fn one_slot(&self, handle: u16) {
-        let h = handle.to_le_bytes();
-        let t = ONE_SLOT.to_le_bytes();
-        let _ = self.command(PACKET_TYPE, &[h[0], h[1], t[0], t[1]]);
-    }
-
-    /// Tells the chip, and through it the device, that a link wants a turn every 10 ms
-    /// (best effort).
-    pub fn haste(&self, handle: u16) {
-        let h = handle.to_le_bytes();
-        let (service, rate, latency) = (1u8, TOKEN_RATE, LATENCY_US);
-        let mut qos = vec![h[0], h[1], 0, service];
-        qos.extend(rate.to_le_bytes());
-        qos.extend(0u32.to_le_bytes()); // peak: not given
-        qos.extend(latency.to_le_bytes());
-        qos.extend(u32::MAX.to_le_bytes()); // delay variation: don't care
-        let _ = self.command(QOS_SETUP, &qos);
-        for direction in [0u8, 1] {
-            let mut flow = vec![h[0], h[1], 0, direction, service];
-            flow.extend(rate.to_le_bytes());
-            flow.extend(0u32.to_le_bytes()); // bucket: none
-            flow.extend(0u32.to_le_bytes()); // peak: not given
-            flow.extend(latency.to_le_bytes());
-            let _ = self.command(FLOW_SPEC, &flow);
-        }
-    }
-
-    /// Page scan less often (see PAGE_SCAN); the kernel may set it back, so again each time.
-    pub fn scan_less(&self) {
-        let mut p = PAGE_SCAN.0.to_le_bytes().to_vec();
-        p.extend(PAGE_SCAN.1.to_le_bytes());
-        let _ = self.command(WRITE_PAGE_SCAN_ACTIVITY, &p);
     }
 
     /// Asks how the chip itself is set: scanning, paging, buffers.
@@ -197,10 +141,6 @@ impl LinkLog {
         }
         None
     }
-}
-
-fn check(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
 fn link(handle: u16, text: String) -> Option<Note> {
@@ -343,19 +283,9 @@ fn service(psm: u16) -> String {
 
 impl Monitor {
     pub fn open(device: u16) -> io::Result<Monitor> {
-        #[repr(C)]
-        struct HciAddress {
-            family: u16,
-            device: u16,
-            channel: u16,
-        }
-        let fd = unsafe { libc::socket(libc::AF_BLUETOOTH, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 1) };
-        check(fd)?;
-        let socket = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let socket = hci_socket(0xffff, 2, libc::SOCK_NONBLOCK)?;
         let on: libc::c_int = 1;
-        let _ = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_TIMESTAMP, (&raw const on).cast(), 4) };
-        let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device: 0xffff, channel: 2 };
-        check(unsafe { libc::bind(fd, (&raw const a).cast(), size_of::<HciAddress>() as u32) })?;
+        let _ = unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TIMESTAMP, (&raw const on).cast(), 4) };
         Ok(Monitor { socket, device, channels: Vec::new(), counts: Vec::new(), dead: false })
     }
 
@@ -628,8 +558,9 @@ impl Trace {
                     0x040b => blank(p, 9, 25),
                     0x040d => blank(p, 10, 26),
                     0x042e => blank(p, 9, 13),
-                    // Stored keys, event filters (with addresses), LE and vendor commands.
-                    0x0c11 | 0x0c05 => keep = 3,
+                    // Stored keys, event filters (with addresses), our name and extended
+                    // inquiry response (with the serial number), LE and vendor commands.
+                    0x0c11 | 0x0c05 | 0x0c13 | 0x0c52 => keep = 3,
                     _ if op >> 10 == 0x08 || op >> 10 == 0x3f => keep = 3,
                     _ => {}
                 }
@@ -638,6 +569,8 @@ impl Trace {
                 0x07 => keep = keep.min(9),
                 0x18 => blank(p, 8, 24),
                 0x3b => blank(p, 8, 12),
+                // Our name read back: the answer's header and status only.
+                0x0e if p.len() >= 6 && h16(p, 3) == 0x0c14 => keep = 6,
                 c if SAFE_EVENTS.contains(&c) || address_at(3, p).is_some() => {}
                 _ => keep = 2,
             },
@@ -772,11 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_are_what_was_measured() {
-        assert_eq!(ONE_SLOT, 0x3318);
-        assert_eq!(ms(PAGE_SCAN.0), "2560 ms");
-        assert_eq!(ms(PAGE_SCAN.1), "11 ms");
-        assert_eq!(LATENCY_US, 10_000);
+    fn no_policy_is_nothing() {
         assert_eq!(policy(0), "nothing");
     }
 
@@ -889,6 +818,16 @@ mod tests {
         le.extend([0; 6]);
         le.extend([9, 8, 7, 6, 5, 4]);
         t.add(2, 0, &le, 6);
+        // Our own name, with the serial number: written, and read back.
+        let mut named = vec![0x13, 0x0c, 248];
+        named.extend(b"Brailliant BI 40X 12345");
+        t.add(2, 0, &named, 6);
+        let mut eir = vec![0x52, 0x0c, 241, 0, 24, 9];
+        eir.extend(b"Brailliant BI 40X 12345");
+        t.add(2, 0, &eir, 6);
+        let mut read = vec![0x0e, 252, 1, 0x14, 0x0c, 0];
+        read.extend(b"Brailliant BI 40X 12345");
+        t.add(3, 0, &read, 6);
         // Typed text on the interrupt channel: headers only.
         t.add(5, 0, &acl(0x40, b"\xa1\x01password"), 7);
         // Signalling whole.
@@ -897,6 +836,7 @@ mod tests {
         assert!(!contains(&t.data, &KEY));
         assert!(!contains(&t.data, b"Secret"));
         assert!(!contains(&t.data, b"password"));
+        assert!(!contains(&t.data, b"12345"));
         assert!(!contains(&t.data, &[9, 8, 7, 6, 5, 4]));
         assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
         assert!(contains(&t.data, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]));
