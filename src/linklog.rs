@@ -314,8 +314,14 @@ impl AsRawFd for Monitor {
     }
 }
 
+/// Most channels and counted services kept per link: anyone in range can ask for more.
+const PER_LINK: usize = 32;
+/// Where traffic of services past `PER_LINK` is counted.
+const OTHER: u16 = 0xfffe;
+
 fn service(psm: u16) -> String {
     match psm {
+        OTHER => "other".into(),
         1 => "sdp".into(),
         3 => "rfcomm".into(),
         0x11 => "hid control".into(),
@@ -386,6 +392,15 @@ impl Monitor {
         notes
     }
 
+    /// Notes a channel, once, and only while the link has fewer than `PER_LINK`.
+    fn add_channel(&mut self, handle: u16, cid: u16, ours: bool, psm: u16) {
+        if let Some(c) = self.channels.iter_mut().find(|c| c.0 == handle && c.1 == cid && c.2 == ours) {
+            c.3 = psm;
+        } else if self.channels.iter().filter(|c| c.0 == handle).count() < PER_LINK {
+            self.channels.push((handle, cid, ours, psm));
+        }
+    }
+
     fn service_of(&self, handle: u16, cid: u16, ours: bool) -> u16 {
         match cid {
             1 | 2 => 0xfff0 + cid,
@@ -409,6 +424,9 @@ impl Monitor {
         } else {
             0xffff
         };
+        // A link with many services gets the rest under one.
+        let full = self.counts.iter().filter(|c| c.0 == handle).count() >= PER_LINK - 1;
+        let svc = if full && !self.counts.iter().any(|c| c.0 == handle && c.1 == svc) { OTHER } else { svc };
         let i = match self.counts.iter().position(|c| c.0 == handle && c.1 == svc) {
             Some(i) => i,
             None => {
@@ -432,7 +450,7 @@ impl Monitor {
                 0x02 if c.len() >= 4 => {
                     let (psm, cid) = (h16(c, 0), h16(c, 2));
                     // The asker's own channel.
-                    self.channels.push((handle, cid, !received, psm));
+                    self.add_channel(handle, cid, !received, psm);
                     Some(format!("{from} asks for {} (channel {cid})", service(psm)))
                 }
                 0x03 if c.len() >= 8 => {
@@ -442,7 +460,7 @@ impl Monitor {
                     let psm = self.channels.iter().find(|x| x.0 == handle && x.1 == scid && x.2 == received);
                     let psm = psm.map(|x| x.3);
                     if let (Some(psm), 0) = (psm, result) {
-                        self.channels.push((handle, dcid, !received, psm));
+                        self.add_channel(handle, dcid, !received, psm);
                     }
                     let what = psm.map_or(format!("channel {scid}"), service);
                     let result = match result { 0 => "yes".into(), 1 => "pending".into(), 2 => "no: unknown service".into(), 3 => "no: security".into(), 4 => "no: resources".into(), r => format!("no ({r})") };
@@ -450,8 +468,11 @@ impl Monitor {
                 }
                 0x05 if c.len() >= 6 && h16(c, 4) != 0 => Some(format!("{from} refused a configuration: {}", h16(c, 4))),
                 0x06 if c.len() >= 4 => {
-                    let cid = if received { h16(c, 0) } else { h16(c, 2) };
-                    Some(format!("{from} close {}", service(self.service_of(handle, cid, true))))
+                    // dcid is the receiver's channel, scid the sender's.
+                    let (ours, theirs) = if received { (h16(c, 0), h16(c, 2)) } else { (h16(c, 2), h16(c, 0)) };
+                    let text = format!("{from} close {}", service(self.service_of(handle, ours, true)));
+                    self.channels.retain(|x| !(x.0 == handle && ((x.1 == ours && x.2) || (x.1 == theirs && !x.2))));
+                    Some(text)
                 }
                 0x08 => Some(format!("{from} echo")),
                 0x0a if c.len() >= 2 => Some(format!("{from} asks info {}", h16(c, 0))),
@@ -774,6 +795,39 @@ mod tests {
         assert!(counts.contains("hid interrupt in 1/6 B out 1/7 B"), "{counts}");
         assert!(counts.contains("hid control in 1/5 B out 1/5 B"), "{counts}");
         assert_eq!(m.counts(1), "no data");
+    }
+
+    #[test]
+    fn a_device_asking_for_channels_without_end_is_capped() {
+        let mut m = monitor();
+        let mut notes = Vec::new();
+        for i in 0..1000u16 {
+            let cid = (0x40 + i % 300).to_le_bytes();
+            m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x01, 0, cid[0], cid[1]]), &mut notes);
+            m.acl(true, &acl(0x40 + i, &[0]), &mut Vec::new());
+        }
+        assert_eq!(m.channels.len(), PER_LINK, "no duplicates, at most {PER_LINK}");
+        assert!(m.counts.len() <= PER_LINK, "{}", m.counts.len());
+        assert!(m.counts(1).contains("other in "));
+    }
+
+    #[test]
+    fn a_closed_channel_is_forgotten() {
+        let mut m = monitor();
+        let mut notes = Vec::new();
+        m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), &mut notes);
+        m.acl(false, &acl(1, &[0x03, 1, 8, 0, 0x40, 0, 0x41, 0, 0, 0, 0, 0]), &mut notes);
+        assert_eq!(m.channels.len(), 2);
+        // It closes: dcid is ours (0x40), scid its own (0x41).
+        m.acl(true, &acl(1, &[0x06, 3, 4, 0, 0x40, 0, 0x41, 0]), &mut notes);
+        assert_eq!(notes.last().unwrap().1, "it close hid interrupt");
+        assert!(m.channels.is_empty());
+        // The same from our side.
+        m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), &mut notes);
+        m.acl(false, &acl(1, &[0x03, 1, 8, 0, 0x40, 0, 0x41, 0, 0, 0, 0, 0]), &mut notes);
+        m.acl(false, &acl(1, &[0x06, 4, 4, 0, 0x41, 0, 0x40, 0]), &mut notes);
+        assert_eq!(notes.last().unwrap().1, "we close hid interrupt");
+        assert!(m.channels.is_empty());
     }
 
     const ADDRESS: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];

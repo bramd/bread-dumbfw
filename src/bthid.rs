@@ -149,6 +149,25 @@ struct Diagnosis {
     hasty: Vec<u16>,
     ticks: u64,
     since: Option<Instant>,
+    /// Per device (or the chip), what its last logged line said, measurements left out.
+    logged: Vec<(String, String)>,
+    /// Per link, the power modes already logged.
+    modes: Vec<(u16, String)>,
+}
+
+/// Parts of a diagnosis line that change all the time: they don't make it worth a line.
+fn steady(parts: &[String]) -> String {
+    const MEASURED: [&str; 6] = ["rssi ", "quality ", "failed contacts ", "hops on ", "sends at ", "this thread woke "];
+    let keep = parts.iter().filter(|p| !MEASURED.iter().any(|m| p.starts_with(m)));
+    // Answers come in any order.
+    let mut keep: Vec<&str> = keep.map(|p| if p.starts_with("link ") { p.split(',').next().unwrap_or(p) } else { p }).collect();
+    keep.sort_unstable();
+    keep.join(", ")
+}
+
+/// A note about a link's power mode: these come and go all the time.
+fn is_mode(text: &str) -> bool {
+    ["awake", "asleep", "on hold"].iter().any(|m| text.starts_with(m))
 }
 
 impl Diagnosis {
@@ -498,7 +517,9 @@ impl Session {
         }
         self.shun(address, REFUSED_KEY);
         self.disconnect(address);
-        let keys = key_params(&self.keys);
+        // The saved list, not `self.keys`: a pairing in this same batch of events is in it
+        // already, and `follow` still sees what changed.
+        let keys = key_params(&self.reader.wanted().keys);
         self.command("keys", op::LOAD_LINK_KEYS, &keys);
     }
 
@@ -637,6 +658,11 @@ impl Session {
         }
     }
 
+    /// Whether a link is to one of our connected devices.
+    fn ours(&self, handle: u16) -> bool {
+        self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle))
+    }
+
     /// The label of the device on a link, or the link's number.
     fn on_link(&self, handle: u16) -> String {
         let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle));
@@ -651,11 +677,24 @@ impl Session {
             notes.push(note);
         }
         let signals = self.monitor.as_mut().map(|m| m.read()).unwrap_or_default();
+        // Anyone in range can send these: only our own devices' get a line each.
         for (handle, text) in signals {
-            say!("bluetooth: {} {text}", self.on_link(handle));
+            if self.ours(handle) {
+                say!("bluetooth: {} {text}", self.on_link(handle));
+            } else {
+                say_seldom!("bluetooth: L2CAP signalling on a link not ours");
+            }
         }
         for note in notes {
             match note {
+                linklog::Note::Link { handle, text, now: true } if !self.ours(handle) => say_seldom!("bluetooth: a link not ours: {text}"),
+                linklog::Note::Link { handle, text, now: true } if is_mode(&text) => {
+                    // A link that sleeps and wakes: each mode once.
+                    if !self.diagnosis.modes.iter().any(|m| m.0 == handle && m.1 == text) {
+                        say!("bluetooth: {} {text}", self.on_link(handle));
+                        self.diagnosis.modes.push((handle, text));
+                    }
+                }
                 linklog::Note::Link { handle, text, now: true } => say!("bluetooth: {} {text}", self.on_link(handle)),
                 linklog::Note::Link { handle, text, now: false } => self.diagnosis.add(self.on_link(handle), text),
                 linklog::Note::Chip { text, now: true } => say!("bluetooth: chip: {text}"),
@@ -683,7 +722,17 @@ impl Session {
         let now = Instant::now();
         if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
             self.diagnosis.asked = None;
-            for (who, parts) in std::mem::take(&mut self.diagnosis.lines) {
+            // Only what changed, measurements aside: with two devices a line per 10 s
+            // would fill the log in minutes.
+            for (who, mut parts) in std::mem::take(&mut self.diagnosis.lines) {
+                // Answers come in any order: logged in one, the link's own part first.
+                parts.sort_unstable_by(|a, b| (!a.starts_with("link "), a).cmp(&(!b.starts_with("link "), b)));
+                let now = steady(&parts);
+                match self.diagnosis.logged.iter_mut().find(|l| l.0 == who) {
+                    Some(l) if l.1 == now => continue,
+                    Some(l) => l.1 = now,
+                    None => self.diagnosis.logged.push((who.clone(), now)),
+                }
                 say!("bluetooth: {who}: {}", parts.join(", "));
             }
         }
@@ -692,6 +741,10 @@ impl Session {
         // A link that ended is forgotten: a new one may get its number.
         let handles: Vec<u16> = up.iter().map(|u| u.1).collect();
         self.diagnosis.known.retain(|h| handles.contains(h));
+        self.diagnosis.modes.retain(|m| handles.contains(&m.0));
+        // A device that comes back gets its line again.
+        let labels: Vec<String> = up.iter().map(|u| self.reader.label(&u.0)).collect();
+        self.diagnosis.logged.retain(|l| l.0 == "chip" || labels.contains(&l.0));
         // Every link asks for a turn every 10 ms, at once.
         for h in &handles {
             if !self.diagnosis.hasty.contains(h) {
@@ -1020,6 +1073,19 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_diagnosis_line_only_when_more_than_measurements_change() {
+        let parts = |rssi: &str, sent: &str, role: &str| -> Vec<String> { [format!("link 12, {sent} packets sent, hid interrupt in 3/40 B"), role.into(), format!("rssi {rssi}"), "quality 255".into()].into() };
+        assert_eq!(steady(&parts("-40", "100", "we lead")), steady(&parts("-62", "7", "we lead")));
+        assert_ne!(steady(&parts("-40", "100", "we lead")), steady(&parts("-40", "100", "it leads")));
+        assert_eq!(steady(&parts("-40", "1", "we lead")), "link 12, we lead");
+        let chip = |a: &str, b: &str| -> Vec<String> { ["this thread woke 66 times, firmware cpu 0%".into(), a.into(), b.into(), "sends at 6 dBm".into()].into() };
+        assert_eq!(steady(&chip("page scan set", "scans page")), steady(&chip("scans page", "page scan set")), "order and power aside");
+        assert!(is_mode("asleep, wakes every 30 ms (status 00)") && is_mode("awake (status 00)"));
+        assert!(!is_mode("link made, encrypted 0"));
+    }
+
     use super::*;
 
     #[test]

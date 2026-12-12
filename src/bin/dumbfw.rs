@@ -998,9 +998,7 @@ fn emmc_job(t: &str, model: &Model) {
     // shortcut: BI 40X only, until a tester's model has booted this way.
     if model.eeprom != "_HWBI40" {
         say!("emmc: {t} ignored: only tried on the BI 40X");
-        announce("emmc: bi40x only");
-        msleep(3000);
-        return;
+        return notice("emmc: bi40x only");
     }
     let install = t == emmc::ON_STICK_INSTALL;
     announce(if install { "emmc installing" } else { "emmc removing" });
@@ -1008,14 +1006,13 @@ fn emmc_job(t: &str, model: &Model) {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            announce(if install { "emmc installed" } else { "emmc removed" });
+            notice(if install { "emmc installed" } else { "emmc removed" });
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            announce("emmc failed");
+            notice("emmc failed");
         }
     }
-    msleep(3000);
 }
 
 /// Home with volume up, held: the image on the stick replaces the one on the eMMC (or is
@@ -1217,7 +1214,7 @@ fn main() {
     *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     if from_emmc {
-        std::thread::spawn(emmc::boot_succeeded);
+        std::thread::spawn(|| emmc::boot_succeeded(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
     }
     loop {
         feed_watchdog();

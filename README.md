@@ -516,8 +516,9 @@ then on:
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
-- If dumbfw fails to start twice in a row, the next power-on boots stock. A missing
-  or unreadable image also falls through to stock.
+- If dumbfw fails to start twice in a row, the image before it is started (twice at
+  most), then stock. A missing or unreadable image also falls through. When the older
+  image starts, it becomes the one in use again, and the log says so.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
   hold **Home with volume up for 3 s**. The cells show `checking`, then `upgrading`,
   then `upgraded: press power`, and the reader turns off: the next power-on starts the
@@ -525,18 +526,25 @@ then on:
   the eMMC is then left alone. On a reader without the eMMC boot this installs it.
 
 Installing and upgrading go the same way. The image on the stick must match its
-`SHA256SUMS`. It is copied next to the old one as `.new` files, checked after a remount
-(so the eMMC itself is read), and only then renamed into place: the old image stays
-whole until those renames. Only bootloader variables that differ are written.
+`SHA256SUMS`, which also lists its files. Each image gets a folder of its own,
+`dumbfw-` with the first 8 hex digits of its `SHA256SUMS`'s SHA-256, on the stock kernel
+partition (`mmc 0:2`, stock's files untouched). An upgrade first removes the folders of
+images other than the one in use, copies the new image into its folder, and checks it
+after a remount (so the eMMC itself is read). Only then one write of the U-Boot
+environment switches over: `dumbfwdir` to the new folder, `dumbfwold` to the one before
+it, `dumbfwtries` to 0. U-Boot keeps its environment twice and uses the newest whole
+copy, so a power cut leaves either the old image or the new one, never a mix. The image
+before stays as fallback until the next upgrade.
 
-What it writes: our image into `dumbfw/` on the stock kernel partition (`mmc 0:2`,
-stock's files untouched; checked after a remount), and the U-Boot variables in
-`src/emmc.rs`: five new ones, and the else branch of `testRecoveryButton` changed
-from `run bootToOSNormal` to `run testDumbfw`. It refuses if `testRecoveryButton` isn't
-the known stock value, and logs the whole environment before writing.
-`dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`, removes the
-variables and deletes `dumbfw/`. If the environment is ever corrupt, U-Boot's
-built-in default boots stock.
+What it writes: the image folders, and the U-Boot variables in `src/emmc.rs`: new ones,
+and the else branch of `testRecoveryButton` changed from `run bootToOSNormal` to
+`run testDumbfw`. It refuses if `testRecoveryButton` isn't the known stock value, and
+logs the whole environment before writing. Each good boot from the eMMC writes the
+variables of the image that booted, if they differ, so an upgrade brings its own. The
+folder `dumbfw/` of installs from before folders per image is used as is until the next
+upgrade removes it. `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`,
+removes the variables and deletes the image folders. If the environment is ever
+corrupt, U-Boot's built-in default boots stock.
 
 ## Decisions and open items
 
