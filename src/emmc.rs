@@ -32,14 +32,18 @@ const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
 /// binds and Home still reaches stock; `dumbfwdir=` tells us which folder booted.
 /// Boots that never reach our main loop (which resets dumbfwtries) count: two of the
 /// active folder, then two of the one before it (`dumbfwold`), then stock. A failed load
-/// falls through to the next. The folders themselves (`dumbfwdir`, `dumbfwold`) are not
+/// falls through to the next. `dumbfwold` always has a folder, the active one if there is
+/// no other, so its tries never load from the partition's root. Only what the
+/// stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script error here
+/// would stop a plain power-on in U-Boot. The folders themselves (`dumbfwdir`, `dumbfwold`) are not
 /// here: they are state, set by an install.
 pub fn env_script() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("dumbfwload", "fatload mmc 0:2 0x21000000 ${dumbfwdir}/${dtb_name} && fatload mmc 0:2 0x22000000 ${dumbfwdir}/zImage && fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && bootz 0x22000000 0x23000000 0x21000000"),
+        // The RAM disk first: stock's own root has a zImage and dtb, but none.
+        ("dumbfwload", "fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && fatload mmc 0:2 0x21000000 ${dumbfwdir}/${dtb_name} && fatload mmc 0:2 0x22000000 ${dumbfwdir}/zImage && bootz 0x22000000 0x23000000 0x21000000"),
         ("dumbfwvibrate", VIBRATE),
         ("bootToDumbfw", "run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc dumbfwdir=${dumbfwdir}; run dumbfwload"),
-        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test -n \"${dumbfwold}\" && test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; setenv dumbfwdir ${dumbfwold}; run bootToDumbfw; fi; run bootToOSNormal"),
+        ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; setenv dumbfwdir ${dumbfwold}; run bootToDumbfw; fi; run bootToOSNormal"),
         ("testRecoveryButton", OUR_HOOK),
     ]
 }
@@ -248,7 +252,7 @@ fn script_changes(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)>
 fn switch_lines(env: &dyn Fn(&str) -> Option<String>, new: &str, active: Option<&str>) -> Vec<(String, String)> {
     let mut lines = script_changes(env);
     lines.push(("dumbfwdir".into(), new.into()));
-    lines.push(("dumbfwold".into(), active.filter(|a| *a != new).unwrap_or("").into()));
+    lines.push(("dumbfwold".into(), active.unwrap_or(new).into()));
     lines.push(("dumbfwtries".into(), "0".into()));
     lines
 }
@@ -321,10 +325,13 @@ fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(Strin
         Some(d) => {
             news = Some(format!("emmc: {d} did not start, back on {booted}"));
             lines.push(("dumbfwdir".into(), booted.into()));
-            lines.push(("dumbfwold".into(), String::new()));
+            lines.push(("dumbfwold".into(), booted.into()));
         }
         // An install from before folders per image.
-        None => lines.push(("dumbfwdir".into(), booted.into())),
+        None => {
+            lines.push(("dumbfwdir".into(), booted.into()));
+            lines.push(("dumbfwold".into(), booted.into()));
+        }
     }
     if env("dumbfwtries").as_deref() != Some("0") {
         lines.push(("dumbfwtries".into(), "0".into()));
@@ -388,6 +395,9 @@ mod tests {
         assert!(test.ends_with("; fi; run bootToOSNormal"));
         assert_eq!(env["dumbfwload"].matches(" && ").count(), 3);
         assert_eq!(env["dumbfwload"].matches("${dumbfwdir}/").count(), 3);
+        assert!(env["dumbfwload"].starts_with("fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && "));
+        // Only what stock's U-Boot ran for us before.
+        assert!(!test.contains("test -n") && !test.contains('"'));
         assert!(env.values().all(|v| !v.contains('\n')));
         assert!(!env.contains_key("dumbfwdir") && !env.contains_key("dumbfwtries"));
     }
@@ -486,7 +496,7 @@ mod tests {
         let lines = switch_lines(&env, "dumbfw-22222222", None);
         let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(set["testRecoveryButton"], OUR_HOOK);
-        assert_eq!(set["dumbfwold"], "");
+        assert_eq!(set["dumbfwold"], "dumbfw-22222222", "never empty: its tries would load from the root");
         assert_eq!(lines.len(), env_script().len() + 3);
     }
 
@@ -499,6 +509,7 @@ mod tests {
         let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(news, None);
         assert_eq!(set["dumbfwdir"], "dumbfw");
+        assert_eq!(set["dumbfwold"], "dumbfw");
         assert_eq!(set["dumbfwload"], env_script()[0].1);
         assert!(!set.contains_key("dumbfwtries"));
     }
@@ -519,7 +530,7 @@ mod tests {
         let (lines, news) = boot_lines(&env, "dumbfw-11111111");
         let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(set["dumbfwdir"], "dumbfw-11111111");
-        assert_eq!(set["dumbfwold"], "");
+        assert_eq!(set["dumbfwold"], "dumbfw-11111111");
         assert_eq!(set["dumbfwtries"], "0");
         assert_eq!(news.as_deref(), Some("emmc: dumbfw-22222222 did not start, back on dumbfw-11111111"));
     }
