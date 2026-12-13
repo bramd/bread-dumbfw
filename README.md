@@ -22,8 +22,9 @@ What is here:
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
-| `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
-| `third_party/leaven/` | The parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
+| `device/` | Builds the reader images from leaven's kernel and boards | Builds; DTB checked |
+| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): leaven's, with dumbfw's changes | Builds; BI 40X |
+| `third_party/leaven/` | The other parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
 
 ## Build and test
 
@@ -338,14 +339,13 @@ resets the reader to stock.
   - The model comes from `bread-model`'s EEPROM name. 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
   - `_HWQT40` has no known PID and borrows the Mantis one.
-- **Keys:** our copy of leaven's keypad driver also emits each raw controller event
-  as `MSC_SCAN`.
-  - That's 2 lines, applied by `device/build.sh`.
+- **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw
+  controller event as `MSC_SCAN`.
   - The firmware maps scans to HumanWare codes from a text file, so the key tester's
     output drops in without a rebuild.
   - Leaven itself keeps mapping only dot 8 and Enter.
 - **The rest is reused from the boot-time image:**
-  - leaven's kernel, drivers and boards
+  - leaven's kernel and boards
   - `quiet lpj=1757184`
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
@@ -374,8 +374,8 @@ resets the reader to stock.
   a second, to notice a quick change of cables. The cells are only written when their
   content changes.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
-  blinking cursor (one cell going back and forth). `device/display-off.patch` adds
-  `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
+  blinking cursor (one cell going back and forth). Our display driver (`device/drivers/`)
+  adds `cells_off` to leaven's: pins down, then the 200 V off, the sequence it
   already uses at shutdown. On the BI 40X the pins then rise slowly without voltage; stock
   instead sets them all up almost at once, so its sleep is not the sequence in leaven's
   notes on stock's driver. The next write turns them on. A wake-up by key swallows the
@@ -665,6 +665,7 @@ Still needed from a real reader:
 
 ## License
 
-MIT (see `LICENSE`), except `vm/fake_display.c`, a Linux kernel module, which is
-GPL-2.0-only. The built dumbfw and Bluetooth tester images also have Laird's Bluetooth
+MIT (see `LICENSE`), except kernel code and device trees (`device/drivers/`,
+`device/radio/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
+`device/drivers/` comes from leaven; see its `README.md`. The built dumbfw and Bluetooth tester images also have Laird's Bluetooth
 firmware, with the licences from its release next to it. NXP's may not allow distributing it.

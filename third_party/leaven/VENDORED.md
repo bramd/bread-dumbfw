@@ -6,11 +6,14 @@ Only what dumbfw's build uses is kept, under leaven's own paths. dumbfw's change
 `device/build.sh` and `device/device.config`, so these files can be diffed against a
 future leaven.
 
+The kernel drivers from `src/recovery/` (`*.c`, `*.h`, `Makefile`) and `hardware.md`
+moved to `device/drivers/`, where dumbfw maintains them with its changes applied
+(raw scan codes, the keypad interrupt, `cells_off`). Their SPDX headers are kept;
+`hardware.md` stays under leaven's MIT license (`LICENSE` here).
+
 | Path | What dumbfw uses it for | License |
 |---|---|---|
-| `src/recovery/*.c`, `*.h`, `Makefile` | Kernel drivers: braille display, keypad, restart marker, speaker | GPL-2.0-only (SPDX headers) |
 | `src/recovery/tools/bread-model.c` | Model from the EEPROM, on the reader image | GPL-2.0-only |
-| `src/recovery/hardware.md` | Notes on the hardware behind those drivers | MIT |
 | `src/boards/` | Board device trees and the base kernel config | GPL-2.0-or-later (DTs), GPL-2.0-only (config) |
 | `tools/ramdisk/` | Packs the reader RAM disk reproducibly | MIT |
 | `LICENSE` | leaven's MIT license | |

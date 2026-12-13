@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the reader images into out/flash-dumbfw, -keytest and -bttest. Runs in the
-# dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
+# dumbfw-build container. Reuses leaven's pinned sources, boards and ramdisk tool.
 set -eu
 # A fixed version banner, so anyone's build can be checked against SHA256SUMS.
 export KBUILD_BUILD_TIMESTAMP=2026-01-01 KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=dumbfw KBUILD_BUILD_HOST=dumbfw
@@ -18,19 +18,9 @@ linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
 fix_hci_uart "$linux"
 drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"
-cp "$LEAVEN"/src/recovery/*.c "$LEAVEN"/src/recovery/*.h "$LEAVEN/src/recovery/Makefile" "$drivers/"
+# The reader drivers (device/drivers): leaven's, with dumbfw's changes.
+cp "$HERE"/drivers/*.c "$HERE"/drivers/*.h "$HERE/drivers/Makefile" "$drivers/"
 grep -q braille-unlocker "$linux/drivers/misc/Makefile" || echo 'obj-y += braille-unlocker/' >>"$linux/drivers/misc/Makefile"
-# Keypad: woken by its interrupt (device/dts/keypad-irq.dtsi), polled only while keys are in use.
-patch -s "$drivers/braille_keypad.c" "$HERE/keypad-irq.patch"
-# Keypad: also pass each raw controller event (scan code, bit 7 = pressed) as
-# MSC_SCAN. leaven maps only dot 8 and Enter; the firmware maps the rest itself.
-sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0x7f);|\1unsigned int code = bread_event_code(k->model, events[i] \& 0x7f);\n\1input_event(k->input, EV_MSC, MSC_SCAN, events[i]);|' \
-    "$drivers/braille_keypad.c"
-sed -i 's|^\(\s*\)input_set_capability(k->input, EV_KEY, KEY_UNKNOWN);|&\n\1input_set_capability(k->input, EV_MSC, MSC_SCAN);|' \
-    "$drivers/braille_keypad.c"
-[ "$(grep -c MSC_SCAN "$drivers/braille_keypad.c")" = 2 ] || { echo "keypad patch did not apply" >&2; exit 1; }
-# Display: cells_off, so the cells can sleep. leaven only turns them off at shutdown.
-patch -s "$drivers/braille_display.c" "$HERE/display-off.patch"
 for dts in "$LEAVEN"/src/boards/*.dts*; do
     cp "$dts" "$linux/arch/arm/boot/dts/microchip/"
 done
@@ -89,7 +79,7 @@ if [ ! -x "$WORK/fw_printenv" ]; then
 fi
 
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
-${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
+${CROSS}gcc $CFLAGS "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
 sh "$TOP/scripts/build-fw.sh"
 for program in bread-model fw_printenv dumbfw-arm keytest-arm bttest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
