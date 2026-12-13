@@ -40,6 +40,7 @@ const SHUNNED_TARGET: Duration = Duration::from_secs(1);
 /// An SDP channel that may make room for a newer one.
 const ASKER_QUIET: Duration = Duration::from_secs(1);
 
+#[derive(PartialEq)]
 pub struct Wanted {
     pub pairing: bool,
     /// Of all devices in a slot.
@@ -82,7 +83,7 @@ fn wake_pipe() -> Option<&'static (File, File)> {
     WAKE.get_or_init(|| sys::wake_pipe().map_err(|e| say!("bluetooth: keys will be slow: {e}")).ok()).as_ref()
 }
 
-/// There are reports to send. Other wishes are seen within a quarter of a second.
+/// There are reports to send, or `Reader::wanted` changed.
 pub fn wake() {
     if let Some((_, f)) = wake_pipe() {
         let _ = sys::raw_write(f, &[0]);
@@ -250,6 +251,12 @@ struct Outbox {
 /// How long a channel may take nothing before the device is dropped: time enough to renew
 /// encryption. And how much may wait for it.
 const STUCK: Duration = Duration::from_secs(1);
+/// While channels open, devices ask or output waits: how often the thread looks, as their
+/// own timers are not counted.
+const BUSY_WAIT: Duration = Duration::from_millis(250);
+/// Otherwise it sleeps until its next timer or something happens, but at least this often,
+/// in case something was missed.
+const IDLE_WAIT: Duration = Duration::from_secs(30);
 const WAITING: usize = 64;
 
 impl Outbox {
@@ -684,11 +691,34 @@ impl Session {
                 _ => {}
             }
         }
-        let timeout = if self.mgmt.has_events() { 0 } else { 250 };
+        let timeout = if self.mgmt.has_events() { 0 } else { self.until_next().as_millis() as libc::c_int };
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if let Some((f, _)) = wake_pipe().filter(|_| fds[0].revents & libc::POLLIN != 0) {
             let _ = sys::raw_read(f, &mut [0; 64]);
         }
+    }
+
+    /// How long nothing needs the thread: the nearest of its own timers. Changes from the
+    /// firmware come through `wake`.
+    fn until_next(&self) -> Duration {
+        let busy = !self.askers.is_empty()
+            || self.clients.iter().any(|c| !matches!(c.stage, Stage::Up(_)) || c.to_control.waiting() || c.to_interrupt.waiting());
+        if busy {
+            return BUSY_WAIT;
+        }
+        let now = Instant::now();
+        let looking = self.target.as_ref().is_some_and(|t| self.tries < TRIES && self.client(t).is_none());
+        let up = self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)));
+        wait_until(now, [
+            looking.then_some(self.next_try),
+            // No slots: calls refused after a while; a failed switch of that tried again.
+            self.nobody_since.filter(|_| !self.unreachable).map(|t| t + UNREACHABLE_AFTER),
+            Some(self.switch_again),
+            Some(self.accept_pause),
+            self.diagnosis.asked.map(|t| t + Duration::from_millis(500)),
+            self.diagnosis.next,
+            up.then_some(self.next_scan),
+        ])
     }
 
     fn send(&mut self) {
@@ -1160,8 +1190,23 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
     }])
 }
 
+/// Until the nearest deadline still ahead, at most `IDLE_WAIT`.
+fn wait_until(now: Instant, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
+    deadlines.into_iter().flatten().filter(|t| *t > now).map(|t| t - now).fold(IDLE_WAIT, Duration::min)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn waits_for_the_nearest_deadline_ahead() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(wait_until(now, []), IDLE_WAIT);
+        assert_eq!(wait_until(now, [None, Some(now + s(5)), Some(now + s(2))]), s(2));
+        // Passed deadlines don't make it spin; at most the idle wait.
+        assert_eq!(wait_until(now, [Some(now), Some(now + s(600))]), IDLE_WAIT);
+    }
 
     #[test]
     fn a_diagnosis_line_only_when_more_than_measurements_change() {

@@ -274,6 +274,7 @@ impl Shared {
         self.activity();
         self.message = Some((text.into(), until));
         self.refresh();
+        wake_main(); // for the time it ends
     }
 
     /// The connection in use and its device. The log doesn't get names of devices.
@@ -580,6 +581,7 @@ impl bthid::Reader for Bluetooth {
             return;
         }
         st.cue = Some(if connected { sound::Cue::Connected } else { sound::Cue::Disconnected });
+        wake_main();
         // A message stays its 3 s, and the last one when the reader stops.
         let message = st.message.take();
         st.show(false);
@@ -782,6 +784,20 @@ fn finish_up() {
 
 /// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
 static WATCHDOG: Mutex<Option<File>> = Mutex::new(None);
+
+/// The main loop sleeps up to a second when nothing is pending: other threads wake it for
+/// what it must do sooner.
+static MAIN_WAKE: OnceLock<Option<(File, File)>> = OnceLock::new();
+
+fn main_wake_pipe() -> Option<&'static (File, File)> {
+    MAIN_WAKE.get_or_init(|| sys::wake_pipe().map_err(|e| say!("main loop: no wake pipe: {e}")).ok()).as_ref()
+}
+
+fn wake_main() {
+    if let Some((_, f)) = main_wake_pipe() {
+        let _ = sys::raw_write(f, &[0]);
+    }
+}
 
 fn feed_watchdog() {
     if let Some(w) = WATCHDOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -1260,6 +1276,12 @@ fn main() {
         std::thread::spawn(|| emmc::boot_succeeded(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
     }
     let mut idle = dumbfw::idle::Idle::new(now());
+    let mut last_wanted: Option<Wanted> = None;
+    // The BI 40X's USB-C chip pulls PB15 low when its state changes, as in stock's DT: it is
+    // read then and each second. Other models, or without the line, on every pass.
+    let usbc_irq = tusb.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
+    say(if usbc_irq.is_some() { "USB-C: read on its interrupt" } else { "USB-C: read on every pass" });
+    let mut settling = false;
     loop {
         feed_watchdog();
         if boot_stats_due && now() >= 20.0 {
@@ -1270,10 +1292,22 @@ fn main() {
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&keypad), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: usbc_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
-        // Up to the next poll of the chips, so that the clock shows each second on time.
-        let wait = ((next_poll - now()) * 1000.0).ceil().clamp(0.0, 250.0);
+        // Up to the next poll of the chips, so that the clock shows each second on time, or
+        // the end of a message; a quarter of a second while keys, timers or USB need watching.
+        let busy = usbc_irq.is_none() || keys.busy() || power_down || confirm_down || settling;
+        let message_ends = fw().state.lock().unwrap().message.as_ref().map_or(f64::INFINITY, |m| m.1);
+        let wait = ((f64::min(next_poll, message_ends).min(role_check.due()) - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
+        if p[4].revents & libc::POLLIN != 0 {
+            let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 64]));
+        }
+        let usbc_changed = p[3].revents & libc::POLLIN != 0;
+        if let Some(line) = usbc_irq.as_ref().filter(|_| usbc_changed) {
+            line.take();
+        }
         if p[0].revents & libc::POLLIN != 0 {
             let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
             let n = raw_read(&ep0, &mut buf).unwrap_or(0);
@@ -1399,6 +1433,12 @@ fn main() {
                 st.cells_off();
             }
         }
+        // The Bluetooth thread sleeps until its own timers or until told that this changed.
+        let wanted = bthid::Reader::wanted(&Bluetooth);
+        if last_wanted.as_ref() != Some(&wanted) {
+            last_wanted = Some(wanted);
+            bthid::wake();
+        }
         let connected = fw().state.lock().unwrap().hosts.connected(Target::Usb);
         if connected && !usb_up && now() - usb_changed >= 0.5 {
             keys.set_usb(&mut Real, false, false);
@@ -1409,6 +1449,7 @@ fn main() {
                 let _ = b.send(if usb_up { sound::Cue::Connected } else { sound::Cue::Disconnected });
             }
         }
+        settling = (connected && !usb_up) || usb_up != beeped_up;
         if let (Some(b), Some(cue)) = (&beeper, fw().state.lock().unwrap().cue.take()) {
             let _ = b.send(cue);
         }
@@ -1431,9 +1472,14 @@ fn main() {
             sys::sync();
             sys::reboot();
         }
-        // On every pass, to notice a quick change of cables.
-        if is_reader {
+        // On every pass, to notice a quick change of cables; with its interrupt, when it
+        // fires, each second, and when the role check is due. Reading clears it, so that the
+        // next change pulls the line again.
+        if is_reader && (usbc_irq.is_none() || usbc_changed || now() >= next_poll || now() >= role_check.due()) {
             let a = tusb_attached(tusb.as_ref());
+            if let Some(t) = tusb.as_ref().filter(|_| usbc_irq.is_some()) {
+                let _ = sys::i2c_write_byte(t, 9, usbc::INTERRUPT_STATUS);
+            }
             if let Some(chip) = tusb.as_ref().filter(|_| role_check.step(now(), a, Path::new(usbc::HOST_PORT).exists())) {
                 // Twice with a pause, as stock does.
                 let reset = sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET)

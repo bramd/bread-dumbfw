@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The TUSB320's interrupt on PB15, with a pull-up as in stock's DT: the firmware waits for
+ * it through the GPIO character device (src/bin/dumbfw.rs). The UDC holds the pin setting,
+ * as the chip itself has no kernel driver here. */
+&pinctrl {
+	dumbfw {
+		dumbfw_usbc_irq: dumbfw-usbc-irq {
+			atmel,pins = <AT91_PIOB 15 AT91_PERIPH_GPIO (AT91_PINCTRL_PULL_UP | AT91_PINCTRL_DEGLITCH)>;
+		};
+	};
+};
+
+&usb0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dumbfw_usbc_irq>;
+};

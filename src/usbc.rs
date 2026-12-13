@@ -11,6 +11,8 @@ pub const HOST_PORT: &str = "/sys/bus/usb/devices/1-3";
 /// TUSB320 register 0x0A, bit 3: a reset of its logic, which then looks at the cable anew.
 pub const REG_CONTROL: u8 = 0x0a;
 pub const SOFT_RESET: u8 = 0x08;
+/// Register 9: set when the state changed, which holds the interrupt line low; writing it clears.
+pub const INTERRUPT_STATUS: u8 = 0x10;
 
 /// Seconds as host without a device before the chip chooses again.
 const WAIT: f64 = 1.0;
@@ -53,6 +55,15 @@ impl RoleCheck {
         false
     }
 
+    /// When the chip must choose again if nothing changes before then: the main loop
+    /// wakes for it, as no interrupt comes at that moment.
+    pub fn due(&self) -> f64 {
+        match self.host_since {
+            Some(since) if self.tries < TRIES => since + WAIT,
+            _ => f64::INFINITY,
+        }
+    }
+
     pub fn tries(&self) -> u32 {
         self.tries
     }
@@ -75,6 +86,22 @@ mod tests {
         assert_eq!(r.tries(), 2);
         assert!(!r.step(12.4, 2, false));
         assert_eq!(r.tries(), 0);
+    }
+
+    #[test]
+    fn due_when_the_wait_as_host_ends() {
+        let mut r = RoleCheck::default();
+        assert_eq!(r.due(), f64::INFINITY);
+        r.step(10.0, 1, false);
+        assert_eq!(r.due(), 10.0 + WAIT);
+        r.step(10.4, 2, false);
+        assert_eq!(r.due(), f64::INFINITY);
+        for i in 0..TRIES {
+            r.step(20.0 + i as f64 * 2.0, 1, false);
+            r.step(21.0 + i as f64 * 2.0, 1, false);
+        }
+        r.step(40.0, 1, false);
+        assert_eq!(r.due(), f64::INFINITY);
     }
 
     #[test]

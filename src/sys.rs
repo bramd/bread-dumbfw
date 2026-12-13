@@ -343,7 +343,9 @@ const _: () = assert!(size_of::<GpioV2LineValues>() == 16);
 const GPIO_GET_CHIPINFO_IOCTL: u32 = ioc(2, 0xb4, 0x01, size_of::<GpioChipInfo>());
 const GPIO_V2_GET_LINE_IOCTL: u32 = ioc(3, 0xb4, 0x07, size_of::<GpioV2LineRequest>());
 const GPIO_V2_LINE_SET_VALUES_IOCTL: u32 = ioc(3, 0xb4, 0x0f, size_of::<GpioV2LineValues>());
+const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
 const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
 const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
 
 /// One output line, held while this lives. The kernel keeps the last value set.
@@ -352,34 +354,60 @@ pub struct GpioOut(File);
 impl GpioOut {
     /// Requests line `line` of the chip labelled `chip` as an output at `value`.
     pub fn request(chip: &str, line: u32, value: bool) -> Option<GpioOut> {
-        for n in 0..16 {
-            let Ok(f) = File::open(format!("/dev/gpiochip{n}")) else { continue };
-            let mut info: GpioChipInfo = unsafe { std::mem::zeroed() };
-            if ioctl(&f, GPIO_GET_CHIPINFO_IOCTL, &mut info).is_err() {
-                continue;
-            }
-            let label = info.label.split(|&b| b == 0).next().unwrap_or(&[]);
-            if label != chip.as_bytes() {
-                continue;
-            }
-            let mut req: GpioV2LineRequest = unsafe { std::mem::zeroed() };
-            req.offsets[0] = line;
-            req.num_lines = 1;
-            req.consumer[..6].copy_from_slice(b"dumbfw");
+        gpio_line(chip, line, |req| {
             req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
             req.config.num_attrs = 1;
             req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
             req.config.attrs[0].attr.value = value as u64;
             req.config.attrs[0].mask = 1;
-            ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
-            return Some(GpioOut(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) }));
-        }
-        None
+        })
+        .map(GpioOut)
     }
 
     pub fn set(&self, value: bool) -> bool {
         let mut v = GpioV2LineValues { bits: value as u64, mask: 1 };
         ioctl(&self.0, GPIO_V2_LINE_SET_VALUES_IOCTL, &mut v).is_ok()
+    }
+}
+
+/// Line `line` of the chip labelled `chip`, set up by `config`.
+fn gpio_line(chip: &str, line: u32, config: impl Fn(&mut GpioV2LineRequest)) -> Option<File> {
+    for n in 0..16 {
+        let Ok(f) = File::open(format!("/dev/gpiochip{n}")) else { continue };
+        let mut info: GpioChipInfo = unsafe { std::mem::zeroed() };
+        if ioctl(&f, GPIO_GET_CHIPINFO_IOCTL, &mut info).is_err() {
+            continue;
+        }
+        let label = info.label.split(|&b| b == 0).next().unwrap_or(&[]);
+        if label != chip.as_bytes() {
+            continue;
+        }
+        let mut req: GpioV2LineRequest = unsafe { std::mem::zeroed() };
+        req.offsets[0] = line;
+        req.num_lines = 1;
+        req.consumer[..6].copy_from_slice(b"dumbfw");
+        config(&mut req);
+        ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
+        return Some(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) });
+    }
+    None
+}
+
+/// An input line whose falling edges wake a `poll`: its file is readable then.
+pub struct GpioFalling(File);
+
+impl GpioFalling {
+    pub fn request(chip: &str, line: u32) -> Option<GpioFalling> {
+        gpio_line(chip, line, |req| req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING).map(GpioFalling)
+    }
+
+    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// After `poll` said it is readable: takes the edges seen (struct gpio_v2_line_event).
+    pub fn take(&self) {
+        let _ = raw_read(&self.0, &mut [0; 48 * 16]);
     }
 }
 

@@ -162,6 +162,11 @@ impl Keys {
 
     /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
     /// the active slot. On USB there is nothing to pair.
+    /// Whether a key is down or a chord waits for its time: the main loop then looks often.
+    pub fn busy(&self) -> bool {
+        self.scan_down.contains(&true) || self.slot_key.is_some() || self.upgrade_chord.is_some() || self.bluetooth_chord.is_some()
+    }
+
     fn bluetooth_chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
         match self.bluetooth_chord.take() {
             Some(since) if time - since >= PAIRING_HOLD => {
@@ -453,6 +458,23 @@ mod tests {
         // Its own release doesn't reach the host a second time, nor choose again.
         key(&mut k, &mut fw, COMMAND1, false, 0.8);
         assert_eq!(fw.did.len(), 2);
+    }
+
+    #[test]
+    fn busy_while_a_key_is_down_or_a_chord_waits() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        assert!(!k.busy());
+        key(&mut k, &mut fw, DOT1, true, 0.0);
+        assert!(k.busy());
+        key(&mut k, &mut fw, DOT1, false, 0.1);
+        assert!(!k.busy());
+        // A slot chord stays busy while it waits for its time, even if a scan is forgotten.
+        key(&mut k, &mut fw, HOME, true, 1.0);
+        key(&mut k, &mut fw, COMMAND1, true, 1.1);
+        k.forget_scans(&[HOME, COMMAND1]);
+        assert!(k.slot_key.is_some() && k.busy());
+        k.slot_chord(&mut fw, 1.1 + PAIRING_HOLD);
+        assert!(!k.busy());
     }
 
     #[test]

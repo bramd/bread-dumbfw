@@ -46,6 +46,9 @@ for d in $DTBS; do
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# The BI 40X's USB-C chip's interrupt.
+cp "$HERE/dts/usbc-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "usbc-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
 # The BI 40X's WiFi/Bluetooth chip.
 cp "$HERE/radio/radio-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
 echo '#include "radio-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"

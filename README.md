@@ -123,7 +123,8 @@ into it, as with leaven and the boot-time tests.
 On the stick:
 - `dumbfw-keymap.txt` is the key map. Keep it: the firmware reads it from the stick.
 - `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the USB-C
-  switch state: TUSB320 registers, PIO A/B levels and `/sys/kernel/debug/gpio`.
+  switch state: TUSB320 registers, the pin registers of all five PIO banks (for the
+  unused-pin check) and `/sys/kernel/debug/gpio`.
   Its `chip ids` section tells hardware versions apart: SoC, cell type, USB-C
   controller, charger, fuel gauge, keypad firmware, codec and eMMC, without serial
   numbers. It is written before the first prompt.
@@ -526,6 +527,35 @@ Not chosen, for later:
   read the key map and write the log in the background. Not needed while the reader
   boots from its eMMC.
 - **Leaving out more of the kernel:** what's left gives size, not time.
+
+### Power while in use
+
+Once started, the CPU is busy only a few percent of the time, so what counts is how deeply
+it idles and how often it is woken. Suspend is a separate matter (#12).
+
+Chosen:
+- **cpuidle:** when idle the CPU stops (WFI), and for idles of 10 ms or more the DDR goes
+  into self-refresh too. The menu and teo governors are both built in; menu is the
+  default. The log has a line an hour with the share of time in each state.
+- **Runtime power management** (`CONFIG_PM`): the I2C, SPI and MMC drivers stop their
+  clocks between transfers, and USB suspends an empty stick port.
+- **The keypad on its interrupt** (PC3, as in stock's DT for all models) instead of a
+  read every 20 ms: 50 wakeups a second fewer.
+- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes, and each
+  second, instead of every quarter of a second. Other models keep reading it each pass.
+- **The main loop** sleeps until the next second, a message's end, or an event; a quarter
+  of a second only while a key is down, a chord or USB is settling.
+- **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
+  something else (a slot, pairing, a key press). It still looks every quarter of a
+  second while channels open or data waits.
+
+Not chosen, for later:
+- **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
+  clock that the peripherals' speeds come from would change with it. Deep idle gains
+  more.
+- **Pull-ups on unused pins:** stock's DT lists them but never applies them, and lists
+  PC2, the clock alarm, among them. Most pins already have their pull-up from reset; the
+  key tester's dump of all banks is to show which ones pull against an outside level.
 
 ## Booting from the reader's own storage (BI 40X)
 
