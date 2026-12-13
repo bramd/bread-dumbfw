@@ -19,6 +19,7 @@ pub mod settings;
 pub mod sleep;
 pub mod sound;
 pub mod status;
+pub mod suspend;
 pub mod sys;
 pub mod usbc;
 

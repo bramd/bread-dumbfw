@@ -143,8 +143,8 @@ impl Chip {
         Ok(())
     }
 
-    /// Off counts when the power is off, however the rest went.
-    fn unload(&mut self) -> Result<(), String> {
+    /// Off counts when the power is off, however the rest went. `start` loads the firmware again.
+    pub fn unload(&mut self) -> Result<(), String> {
         self.hci = None;
         if std::mem::take(&mut self.attached) {
             if let Err(e) = sys::bluetooth_detach(self.uart.file()) {
