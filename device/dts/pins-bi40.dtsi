@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* BI 40X pins whose pull fights a level set from outside, from the key tester's dump of
+ * all banks (2026-12-13). Without the pull they read the same, but don't leak. */
+#include <dt-bindings/gpio/gpio.h>
+
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dumbfw_quiet_pins>;
+
+	dumbfw {
+		dumbfw_quiet_pins: dumbfw-quiet-pins {
+			atmel,pins =
+				<AT91_PIOA 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* unused, held low */
+				 AT91_PIOB 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* USB-C otgCtrl, held low */
+				 AT91_PIOB 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* vibrator, driven low below */
+				 AT91_PIOC 21 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* codec data in, held low */
+				 AT91_PIOE 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* board revision, tied high */
+				 AT91_PIOE 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* board revision, tied high */
+				 AT91_PIOC 15 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;	/* unused, had no pull */
+		};
+	};
+};
+
+/* The vibrator's motor off for sure, as stock drives it. */
+&pioB {
+	vibrator-off {
+		gpio-hog;
+		gpios = <27 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "vibrator-off";
+	};
+};

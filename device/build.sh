@@ -49,6 +49,9 @@ printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { c
 # The BI 40X's USB-C chip's interrupt.
 cp "$HERE/dts/usbc-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
 echo '#include "usbc-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# BI 40X pins whose pull fought an outside level.
+cp "$HERE/dts/pins-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "pins-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
 # The BI 40X's WiFi/Bluetooth chip.
 cp "$HERE/radio/radio-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
 echo '#include "radio-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
