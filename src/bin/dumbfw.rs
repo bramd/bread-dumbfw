@@ -415,7 +415,7 @@ fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
     stop_service();
     let mut chip = CHIP.lock().unwrap();
     let result = match chip.as_mut() {
-        Some(chip) if on => chip.start(loading),
+        Some(chip) if on => chip.start(loading).and_then(|()| start_service(chip)),
         Some(chip) => chip.stop(),
         None => Err("no chip".into()),
     };
@@ -427,10 +427,22 @@ fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
             st.hosts.radio_off();
         }
     }
-    if let Some(number) = chip.as_ref().and_then(Chip::number).filter(|_| ok && on) {
-        *SERVICE.lock().unwrap() = Some(Service::start(number, fw().product, &Bluetooth));
-    }
     ok
+}
+
+/// Without it nothing can connect, so the chip goes off again when it fails.
+fn start_service(chip: &mut Chip) -> Result<(), String> {
+    let number = chip.number().ok_or("no chip number")?;
+    match Service::start(number, fw().product, &Bluetooth) {
+        Ok(service) => {
+            *SERVICE.lock().unwrap() = Some(service);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = chip.stop();
+            Err(format!("no hid: {e}"))
+        }
+    }
 }
 
 /// Bluetooth on because the user wants that; returns whether it worked. The caller replaces

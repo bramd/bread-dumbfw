@@ -95,28 +95,20 @@ pub struct Service {
 }
 
 impl Service {
-    /// For hci device `number`, whose radio is on. Returns once the session is set up (or
-    /// failed to be), so that the caller's busy message covers that too.
-    pub fn start(number: u16, product: &'static str, reader: &'static dyn Reader) -> Service {
+    /// For hci device `number`, whose radio is on. Sets up here and not in the thread, so that
+    /// the caller's busy message covers it and a failure is the caller's to show.
+    pub fn start(number: u16, product: &'static str, reader: &'static dyn Reader) -> Result<Service, String> {
+        let mut session = Session::new(number, product, reader)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let (set_up, wait) = std::sync::mpsc::channel::<()>();
-        let thread = std::thread::spawn(move || match Session::new(number, product, reader).inspect(|_| drop(set_up)) {
-            Ok(mut session) => {
-                let broken = !session.run(&stopped);
-                session.close();
-                if broken {
-                    reader.failed();
-                }
-            }
-            Err(e) => {
-                say!("bluetooth: no hid: {e}");
+        let thread = std::thread::spawn(move || {
+            let broken = !session.run(&stopped);
+            session.close();
+            if broken {
                 reader.failed();
             }
         });
-        // Dropped either way: the sender goes with the session set up, or with the thread.
-        let _ = wait.recv();
-        Service { stop, thread }
+        Ok(Service { stop, thread })
     }
 
     /// Before the radio goes off. Every device has been reported as gone by then.
@@ -507,11 +499,11 @@ impl Session {
         }
     }
 
-    /// False when it failed: that is logged.
+    /// False when it failed: that is logged, seldom because some are tried again and again.
     fn command(&mut self, what: &str, opcode: u16, params: &[u8]) -> bool {
         let result = self.mgmt.command(opcode, params);
         if let Err(e) = &result {
-            say!("bluetooth: {what}: {e}");
+            say_seldom!("bluetooth: {what}: {e}");
         }
         result.is_ok()
     }
