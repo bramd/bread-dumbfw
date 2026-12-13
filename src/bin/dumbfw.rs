@@ -23,7 +23,7 @@ use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -761,10 +761,39 @@ fn toggle_airplane() {
     });
 }
 
+/// Rd and Rp of the USB-C chip off (it lets go of the cable) or on again.
+fn usbc_termination(chip: &File, off: bool) -> io::Result<()> {
+    let t = sys::i2c_read_byte(chip, usbc::REG_TERMINATION).ok_or_else(|| io::Error::other("unreadable"))?;
+    let t = if off { t | usbc::DISABLE_RD_RP } else { t & !usbc::DISABLE_RD_RP };
+    sys::i2c_write_byte(chip, usbc::REG_TERMINATION, t)
+}
+
+/// The USB-C chip back to its PORT pin, as stock finds it after power-on: it keeps its
+/// mode until it loses power. With a cable in, it lets go of it for the write.
+fn usbc_back_to_port_pin() {
+    let Some(chip) = sys::i2c_open("i2c@f801c000", 0x60) else { return };
+    let Some(control) = sys::i2c_read_byte(&chip, usbc::REG_CONTROL).filter(|&c| usbc::is_device_only(c)) else { return };
+    let attached = tusb_attached(Some(&chip)) > 0;
+    if attached && usbc_termination(&chip, true).is_ok() {
+        for _ in 0..20 {
+            if tusb_attached(Some(&chip)) == 0 {
+                break;
+            }
+            msleep(50);
+        }
+    }
+    let r = sys::i2c_write_byte(&chip, usbc::REG_CONTROL, usbc::port_mode(control));
+    if attached {
+        let _ = usbc_termination(&chip, false);
+    }
+    say!("USB-C: back to its PORT pin: {r:?}");
+}
+
 /// Before a reboot or power-off.
 /// The watchdog is fed between the steps: together they can take longer than its 15 s.
 fn finish_up() {
     feed_watchdog();
+    within(2, "USB-C", usbc_back_to_port_pin);
     within(2, "disconnecting", || {
         stop_service();
         msleep(100);
@@ -1262,6 +1291,8 @@ fn main() {
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
     let mut role_check = usbc::RoleCheck::default();
+    // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
+    let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
     let mut cable_at_start = None;
     let mut next_poll = 0.0;
     // Once more when Bluetooth has started too.
@@ -1299,7 +1330,8 @@ fn main() {
         // the end of a message; a quarter of a second while keys, timers or USB need watching.
         let busy = usbc_irq.is_none() || keys.busy() || power_down || confirm_down || settling;
         let message_ends = fw().state.lock().unwrap().message.as_ref().map_or(f64::INFINITY, |m| m.1);
-        let wait = ((f64::min(next_poll, message_ends).min(role_check.due()) - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { 1000.0 });
+        let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
+        let wait = ((f64::min(next_poll, message_ends).min(usbc_due) - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         if p[4].revents & libc::POLLIN != 0 {
             let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 64]));
@@ -1473,14 +1505,24 @@ fn main() {
             sys::reboot();
         }
         // On every pass, to notice a quick change of cables; with its interrupt, when it
-        // fires, each second, and when the role check is due. Reading clears it, so that the
-        // next change pulls the line again.
-        if is_reader && (usbc_irq.is_none() || usbc_changed || now() >= next_poll || now() >= role_check.due()) {
+        // fires, each second, and while the port is made device only or the role check is
+        // due. Reading clears it, so that the next change pulls the line again.
+        if is_reader && (usbc_irq.is_none() || usbc_changed || now() >= next_poll || now() >= usbc_due) {
             let a = tusb_attached(tusb.as_ref());
             if let Some(t) = tusb.as_ref().filter(|_| usbc_irq.is_some()) {
                 let _ = sys::i2c_write_byte(t, 9, usbc::INTERRUPT_STATUS);
             }
-            if let Some(chip) = tusb.as_ref().filter(|_| role_check.step(now(), a, Path::new(usbc::HOST_PORT).exists())) {
+            if let (Some(d), Some(chip)) = (device_only.as_mut(), tusb.as_ref()) {
+                match d.step(now(), a, sys::i2c_read_byte(chip, usbc::REG_CONTROL)) {
+                    usbc::Step::Nothing => {}
+                    usbc::Step::SetMode(v) => say!("USB-C: device only: {:?}", sys::i2c_write_byte(chip, usbc::REG_CONTROL, v)),
+                    step @ (usbc::Step::LetGo | usbc::Step::Reconnect) => {
+                        let off = step == usbc::Step::LetGo;
+                        let r = usbc_termination(chip, off);
+                        say!("USB-C: host, {} the cable for the device-only mode: {r:?}", if off { "letting go of" } else { "taking back" });
+                    }
+                }
+            } else if let Some(chip) = tusb.as_ref().filter(|_| role_check.step(now(), a, Path::new(usbc::HOST_PORT).exists())) {
                 // Twice with a pause, as stock does.
                 let reset = sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET)
                     .and_then(|_| { msleep(5); sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET) });

@@ -149,9 +149,10 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
      names and gaps are shorter.
      - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
-       role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role should be rare: on the
-       BI 40X, host without a USB device for 1 s makes the USB-C chip choose again, up to
-       five times per cable (`USB-C: host without a device` in the log).
+       role, or `bt1` to `bt5` for a Bluetooth slot. On the BI 40X the USB-C port is
+       device only, so the wrong role shouldn't happen; on other models, host without a
+       USB device for 1 s makes the USB-C chip choose again, up to five times per cable
+       (`USB-C: host without a device` in the log).
      - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
        connected, ⣉ pairing.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
@@ -554,9 +555,14 @@ Chosen:
   PC3 low for as long as any key is down, and a second key doesn't change it (measured
   on the BI 40X), so the driver polls every 20 ms while keys are in use and turns the
   interrupt back on after 200 ms without events.
-- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes, each second,
-  and when the firmware must make it choose again (1 s as host without a device),
-  instead of every quarter of a second. Other models keep reading it each pass.
+- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes and each
+  second, instead of every quarter of a second. Other models keep reading it each pass.
+- **The BI 40X's USB-C port is device only** (TUSB320 register 0x0A, mode UFP): no more
+  role roulette with a PC's USB-C port, no retries, and the reader never powers that
+  port. Sticks go into the USB-A port, which is where U-Boot boots from and where the
+  log is saved and upgrades are read. The mode can only change with nothing attached:
+  as host, the chip lets go of the cable for a moment (Rd and Rp off). Before a reboot
+  or power-off it goes back to its PORT pin, as stock finds it after power-on.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
@@ -646,9 +652,9 @@ Still needed from a real reader:
    works on the BI 40X without touching them.
    Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
    reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
-   takes host the second time. dumbfw does the same from userspace until a device shows on
-   the USB-C host port, `1-3` in stock's PowerManager.xml (`1-2` is the USB-A port). Not yet
-   tried on a reader.
+   takes host the second time. On the BI 40X dumbfw makes the port device only instead;
+   other models do as stock until a device shows on the USB-C host port, `1-3` in stock's
+   PowerManager.xml (`1-2` is the USB-A port).
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
    - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,
