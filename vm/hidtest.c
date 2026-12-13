@@ -664,10 +664,16 @@ static void phone_test(void)
 
     phone("leave");
     check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device leaves");
+    tap(123, 50); /* Home may be on its way to another slot */
     sleep_ms(12000);
     check_shows(SLOT(BT1, "⣶", "⣮⣵"), "it is left alone");
     tap(41, 50);
     check(shows(PC, 20000), "a key connects again", NULL);
+    phone("leave");
+    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device leaves again");
+    home_command(1, 100);
+    sleep_ms(3500);
+    check(shows(PC, 20000), "its slot chosen again connects too", NULL);
     tap(123, 100);
     check_shows(SLOT(BT1, "⣿", "⣮⣵"), "status line again");
     tap(BLUETOOTH_KEY, 50);
