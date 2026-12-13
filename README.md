@@ -243,7 +243,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    doesn't count. Any key wakes them from that and does nothing else. So do new braille, a
    connection of the slot in use made or lost (also a device that takes over), and a
    charger plugged in or out; another slot's device connects without waking them. Either
-   way only the cells and their voltage are off; USB stays connected.
+   way only the cells and their voltage are off; USB stays connected. A stick plugged in
+   while they are off is only noticed once they are on again.
 
    **Three minutes after the cells, the reader goes into deep sleep**, as stock does, if
    nothing is plugged in (BI 40X only). Bluetooth goes off too, so then only power or a
@@ -382,7 +383,8 @@ resets the reader to stock.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth). `device/display-off.patch` adds
   `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
-  already uses at shutdown. On the BI 40X the pins then rise slowly without voltage; stock
+  already uses at shutdown. On the BI 40X it also turns off the cells' 5 V, unless a stick is
+  in: USB-A uses the same. With the 5 V on the pins rise slowly without voltage; stock
   instead sets them all up almost at once, so its sleep is not the sequence in leaven's
   notes on stock's driver. The next write turns them on. A wake-up by key swallows the
   whole chord; holding Home or power still works from sleep.

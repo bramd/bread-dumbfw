@@ -150,7 +150,7 @@ impl Shared {
     fn cells_off(&mut self) {
         self.message = None;
         say("cells: asleep");
-        if let Err(e) = dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), "1") {
+        if let Err(e) = cells_power_off() {
             // At least the pins down.
             say!("cells_off failed: {e}");
             if let Some(mut d) = fw().display.as_ref() {
@@ -1032,6 +1032,12 @@ fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) -> boo
     in_time
 }
 
+/// Pins down and the voltage off. The 5 V too, unless a stick is in: USB-A has the same.
+fn cells_power_off() -> std::io::Result<()> {
+    let what = if dumbfw::any_usb_disk() { "1" } else { "2" };
+    dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), what)
+}
+
 /// The chip without power, as stock has it in deep sleep; returns whether that worked.
 fn bluetooth_for_sleep() -> bool {
     {
@@ -1066,6 +1072,10 @@ fn deep_sleep(rtc: &File, gauge: Option<&File>) {
     };
     if !bluetooth_for_sleep() {
         return no_sleep();
+    }
+    // Again, for the 5 V: a stick may have been in when the cells went off.
+    if let Err(e) = cells_power_off() {
+        say!("cells_off failed: {e}");
     }
     // At least every hour, for the battery.
     let minutes = fw().state.lock().unwrap().sleep.off_in(now()).map_or(60, |s| (s / 60.0) as u32 + 1).min(60);
