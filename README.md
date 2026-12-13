@@ -115,7 +115,9 @@ into it, as with leaven and the boot-time tests.
 2. One prompt per key: dots, both space bars, `command1` … `command6`, the four thumb
    keys, Home, volume down (on the keypad only on the BI 40X) and the joystick.
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
-3. `routing left to right`: press every routing key once, from left to right.
+3. `routing left to right dot8 skips`: press every routing key once, from left to right.
+   Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
+   firmware doesn't read, so its built-in map stays in use.
 4. `other keys then wait`: press any key not asked for yet, including power, volume
    and OK (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.

@@ -41,6 +41,9 @@ struct Tester {
     dot8_scan: Option<usize>,
     events_dropped: u32,
     routing_recorded: usize,
+    /// Routing skipped with dot 8: the key map lacks those keys, so it gets a name that dumbfw
+    /// doesn't read, so that the built-in map stays in use.
+    routing_skipped: bool,
     /// Collected in RAM and written between prompts: per-event writes to a slow
     /// stick could let the evdev buffer overflow during a fast run over the routing keys.
     log: String,
@@ -155,12 +158,18 @@ impl Tester {
     }
 
     /// Routing keys: pressed left to right, one new scan code per cell, until all
-    /// cells are done or 20 s pass without a new key.
+    /// cells are done or 20 s pass without a new key. Dot 8 skips the whole run.
     fn ask_routing(&mut self) {
-        show("routing left to right");
+        show("routing left to right dot8 skips");
         let mut done = 0;
         while done < cells() {
             let Some(scan) = self.next_press(PROMPT_MS) else { break };
+            if Some(scan) == self.dot8_scan {
+                self.routing_skipped = true;
+                let _ = writeln!(self.log, "routing keys: skipped with dot 8 after {done}");
+                show_for("skipped", 600);
+                break;
+            }
             if self.code_of_scan[scan] != 0 {
                 continue;
             }
@@ -206,7 +215,8 @@ impl Tester {
                 let _ = writeln!(text, "# {s} unassigned {}", self.name_of_scan[s]);
             }
         }
-        let path = format!("{STICK}/dumbfw-keymap.txt");
+        let name = if self.routing_skipped { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" };
+        let path = format!("{STICK}/{name}");
         let _ = std::fs::remove_file(&path);
         if let Err(e) = dumbfw::append_file(&path, text.as_bytes()) {
             let _ = writeln!(self.log, "writing {path} failed: {e}");
@@ -380,6 +390,7 @@ fn main() {
                 dot8_scan: None,
                 events_dropped: 0,
                 routing_recorded: 0,
+                routing_skipped: false,
                 log,
             };
             // Dot 8 first: it is the only known key, and it skips prompts afterwards.
@@ -404,7 +415,7 @@ fn main() {
             t.free_run();
             t.write_keymap();
             let _ = writeln!(t.log, "prompts skipped with dot 8: {}", t.skipped_with_dot8);
-            if t.events_dropped > 0 || t.routing_recorded != cells() {
+            if t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
                 show_for("warning see log", 4000);
             }
             log = std::mem::take(&mut t.log);
