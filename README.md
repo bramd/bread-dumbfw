@@ -129,7 +129,8 @@ On the stick:
   unused-pin check) and `/sys/kernel/debug/gpio`.
   Its `chip ids` section tells hardware versions apart: SoC, cell type, USB-C
   controller, charger, fuel gauge, keypad firmware, codec and eMMC, without serial
-  numbers. It is written before the first prompt.
+  numbers, plus the memory type and the DDR controller's low-power setting as the
+  bootloader left it. It is written before the first prompt.
 
 ### 2. Firmware (`out/flash-dumbfw`)
 

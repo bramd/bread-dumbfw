@@ -137,6 +137,13 @@ pub fn read_soc_id() -> io::Result<(u32, u32)> {
     Ok((ids[0], ids[1]))
 }
 
+/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
+/// register (MD) and refresh timer register (RTR).
+pub fn read_ddrc() -> io::Result<(u32, u32, u32)> {
+    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
+    Ok((r[0], r[1], r[2]))
+}
+
 /// Reads 32-bit registers at the given offsets in one page of physical memory.
 fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
     let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;

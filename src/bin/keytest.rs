@@ -284,6 +284,23 @@ fn capture_chip_ids(log: &mut String) {
             let _ = writeln!(log, "soc: /dev/mem read failed: {e}");
         }
     }
+    // Which low-power mode the DDR controller uses outside cpuidle, as the bootloader left
+    // it: LPCB 0 none, 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
+    match sys::read_ddrc() {
+        Ok((lpr, md, rtr)) => {
+            let memory = match md & 7 { 3 => "LPDDR1", 6 => "DDR2", 7 => "LPDDR2", _ => "other" };
+            let _ = writeln!(
+                log,
+                "ddr: lpr {lpr:08x} (lpcb {}, timeout {}, apde {}), md {md:08x} ({memory}), rtr {rtr:08x}",
+                lpr & 3,
+                (lpr >> 12) & 3,
+                (lpr >> 16) & 1
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(log, "ddr: /dev/mem read failed: {e}");
+        }
+    }
 
     // Same paths as bread-model. Byte 68 is the cell type, also when bread-model refuses it.
     let eeprom = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"]
