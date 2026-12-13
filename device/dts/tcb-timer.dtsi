@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The system timer on the first TC block, as in stock's DT for all three models. Without
+ * it the kernel only has the PIT: a 10 ms tick that wakes the CPU 100 times a second,
+ * also when idle, and a clock too coarse to measure an idle period. The TC block's
+ * clockevent fires only when a timer is due, so the kernel goes tickless when idle. */
+&tcb0 {
+	timer@0 {
+		compatible = "atmel,tcb-timer";
+		reg = <0>;
+	};
+
+	timer@1 {
+		compatible = "atmel,tcb-timer";
+		reg = <1>;
+	};
+};

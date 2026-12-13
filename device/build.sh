@@ -43,6 +43,8 @@ for d in $DTBS; do
     printf '#include "buttons-%s.dtsi"\n' "$board" >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
     cp "$HERE/dts/keypad-irq.dtsi" "$linux/arch/arm/boot/dts/microchip/"
     echo '#include "keypad-irq.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    cp "$HERE/dts/tcb-timer.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    echo '#include "tcb-timer.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
@@ -67,7 +69,7 @@ for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISAB
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 # Power while in use (device.config's last lines).
-for option in PM ATMEL_PM CPU_IDLE ARM_AT91_CPUIDLE CPU_IDLE_GOV_MENU; do
+for option in PM ATMEL_PM CPU_IDLE ARM_AT91_CPUIDLE CPU_IDLE_GOV_MENU ATMEL_CLOCKSOURCE_TCB NO_HZ_IDLE HIGH_RES_TIMERS; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 codecs="rl6231 rt5640"

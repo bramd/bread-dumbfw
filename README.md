@@ -537,6 +537,10 @@ Chosen:
 - **cpuidle:** when idle the CPU stops (WFI), and for idles of 10 ms or more the DDR goes
   into self-refresh too. The menu and teo governors are both built in; menu is the
   default. The log has a line an hour with the share of time in each state.
+- **The system timer on a TC block**, as in stock's DT, instead of the PIT alone. The PIT
+  only ticks every 10 ms: it woke the CPU 100 times a second, also when idle, and its
+  clock was too coarse to measure an idle period. The TC block fires only when a timer
+  is due, so the kernel goes tickless when idle (`NO_HZ_IDLE`).
 - **Runtime power management** (`CONFIG_PM`): the I2C, SPI and MMC drivers stop their
   clocks between transfers, and USB suspends an empty stick port.
 - **The keypad on its interrupt** (PC3, as in stock's DT for all models) instead of a
