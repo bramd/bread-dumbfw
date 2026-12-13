@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* The keypad controller pulls PC3 low while any key is down (measured on the BI 40X),
+ * as in stock's DT for all three models: it wakes the driver, which polls only while
+ * keys are in use instead of every 20 ms. */
+&pinctrl {
+	dumbfw {
+		dumbfw_keypad_irq: dumbfw-keypad-irq {
+			atmel,pins = <AT91_PIOC 3 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
+		};
+	};
+};
+
+&i2c2 {
+	keypad@8 {
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_keypad_irq>;
+		interrupt-parent = <&pioC>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+	};
+};

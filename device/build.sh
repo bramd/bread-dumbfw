@@ -20,6 +20,8 @@ drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"
 cp "$LEAVEN"/src/recovery/*.c "$LEAVEN"/src/recovery/*.h "$LEAVEN/src/recovery/Makefile" "$drivers/"
 grep -q braille-unlocker "$linux/drivers/misc/Makefile" || echo 'obj-y += braille-unlocker/' >>"$linux/drivers/misc/Makefile"
+# Keypad: woken by its interrupt (device/dts/keypad-irq.dtsi), polled only while keys are in use.
+patch -s "$drivers/braille_keypad.c" "$HERE/keypad-irq.patch"
 # Keypad: also pass each raw controller event (scan code, bit 7 = pressed) as
 # MSC_SCAN. leaven maps only dot 8 and Enter; the firmware maps the rest itself.
 sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0x7f);|\1unsigned int code = bread_event_code(k->model, events[i] \& 0x7f);\n\1input_event(k->input, EV_MSC, MSC_SCAN, events[i]);|' \
@@ -39,6 +41,8 @@ for d in $DTBS; do
     board=${d#bread-sama5d3_}
     cp "$HERE/dts/buttons-$board.dtsi" "$linux/arch/arm/boot/dts/microchip/"
     printf '#include "buttons-%s.dtsi"\n' "$board" >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    cp "$HERE/dts/keypad-irq.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    echo '#include "keypad-irq.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
