@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <dt-bindings/input/input.h>
+/* The BI 40X has no Ethernet, but without this (disabled) node the kernel silently
+ * suspends to "standby" instead of the deeper "ulp0". Stock's DT has it too. */
+#include "sama5d3_emac.dtsi"
 /* BI 40X buttons, as in the stock DT: power (PA8) and volume up (PB14), active low,
  * with glitch filtering. dumbfw finds them by the label. */
 &pinctrl {
