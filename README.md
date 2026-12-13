@@ -537,19 +537,31 @@ Once started, the CPU is busy only a few percent of the time, so what counts is 
 it idles and how often it is woken. Suspend is a separate matter (#12).
 
 Chosen:
-- **cpuidle:** when idle the CPU stops (WFI), and for idles of 10 ms or more the DDR goes
-  into self-refresh too. The menu and teo governors are both built in; menu is the
-  default. The log has a line an hour with the share of time in each state.
+- **cpuidle:** when idle the CPU stops (WFI), and for longer idles the DDR goes into
+  power-down too. The state is called RAM_SR, but on the SAMA5D3 the kernel uses
+  power-down: automatic self-refresh is broken there while running (erratum 59.4.3 in
+  the datasheet). The menu governor: in 180 s windows on the BI 40X it kept the DDR in
+  power-down 97-99% of the time, teo 91-96%, with the CPU awake 0.3-1%. The log has a
+  line an hour with the share of time in each state.
 - **The system timer on a TC block**, as in stock's DT, instead of the PIT alone. The PIT
   only ticks every 10 ms: it woke the CPU 100 times a second, also when idle, and its
   clock was too coarse to measure an idle period. The TC block fires only when a timer
   is due, so the kernel goes tickless when idle (`NO_HZ_IDLE`).
 - **Runtime power management** (`CONFIG_PM`): the I2C, SPI and MMC drivers stop their
   clocks between transfers, and USB suspends an empty stick port.
-- **The keypad on its interrupt** (PC3, as in stock's DT for all models) instead of a
-  read every 20 ms: 50 wakeups a second fewer.
-- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes, and each
-  second, instead of every quarter of a second. Other models keep reading it each pass.
+- **The keypad woken by its interrupt** (PC3, as in stock's DT for all models) instead of
+  a read every 20 ms: 50 wakeups a second fewer while no key is used. The controller holds
+  PC3 low for as long as any key is down, and a second key doesn't change it (measured
+  on the BI 40X), so the driver polls every 20 ms while keys are in use and turns the
+  interrupt back on after 200 ms without events.
+- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes, each second,
+  and when the firmware must make it choose again (1 s as host without a device),
+  instead of every quarter of a second. Other models keep reading it each pass.
+- **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
+  the key tester's dump of all five banks: no pull where it worked against a level set
+  from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
+  vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
+  floated, pulled up.
 - **The main loop** sleeps until the next second, a message's end, or an event; a quarter
   of a second only while a key is down, a chord or USB is settling.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
@@ -560,9 +572,14 @@ Not chosen, for later:
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
   clock that the peripherals' speeds come from would change with it. Deep idle gains
   more.
-- **Pull-ups on unused pins:** stock's DT lists them but never applies them, and lists
-  PC2, the clock alarm, among them. Most pins already have their pull-up from reset; the
-  key tester's dump of all banks is to show which ones pull against an outside level.
+- **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and
+  lists PC2, the clock alarm, among them. Most pins already have their pull-up from reset.
+- **More DDR power-down:** power-down outside cpuidle too, a shorter target residency for
+  RAM_SR, or the fast power-down exit. The DDR is already in power-down 97-99% of the
+  time, so less than a milliwatt is left, not worth changing kernel defaults.
+- **The cells, for later:** their SPI has no DMA (as in stock's DT), so each 40-cell
+  frame is about 40 interrupts, now the largest source.
+- **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)
 
