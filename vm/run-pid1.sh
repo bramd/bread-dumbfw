@@ -133,9 +133,11 @@ was=$(features "$profile")
 make_stick
 run switches $with_profile
 [ "$(grep -c 'dumbfw: settings: saved' "$log")" = 10 ] || bad "not 10 settings saved"
-# At boot, and after the crash.
-[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 2 ] || bad "the firmware was not loaded twice"
-[ "$(grep -c 'dumbfw: bluetooth: on again after' "$log")" = 2 ] || bad "bluetooth did not go on twice without loading"
+# Off cuts the chip's power, so every on loads the firmware; the one
+# after the crash takes two attempts.
+loads=$(grep -c 'fakechip: bluetooth runs' "$log")
+offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
+[ "$offs" -ge 3 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
 [ "$(grep 'fakechip: power' "$log" | tail -1 | tr -d '\r')" = 'fakechip: power off' ] || bad "the chip was left on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 [ "$(features "$profile")" = "$was" ] || bad "other file system features: $(features "$profile"), was $was"
@@ -160,11 +162,15 @@ printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 ph
 # second is in use.
 want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
+want 'dumbfw: bluetooth: no slots: not connectable' "$log"
 want 'dumbfw: bt3: VoiceOver on iOS' "$log"
 want 'dumbfw: bt3: the host speaks the standard braille protocol' "$log"
 want 'dumbfw: bt1: the host speaks HumanWare' "$log"
 if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
-[ "$(grep -c 'fakechip: bluetooth runs' "$log")" = 1 ] || bad "the firmware was not loaded once"
+# Off at boot; each on loads the firmware, and it ends on.
+loads=$(grep -c 'fakechip: bluetooth runs' "$log")
+offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
+[ "$offs" -ge 40 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
 compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 ;;

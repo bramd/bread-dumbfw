@@ -17,7 +17,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS};
+use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
@@ -34,6 +34,8 @@ mod usb;
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
 const OK_SCAN: usize = 127;
+/// Volume up as a keypad scan too, so that it goes through the same chords as volume down.
+const VOLUME_UP_SCAN: usize = 126;
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -409,11 +411,11 @@ fn stop_service() {
 }
 
 /// Starts or stops the chip itself; returns whether that worked.
-fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
+fn switch_chip(on: bool) -> bool {
     stop_service();
     let mut chip = CHIP.lock().unwrap();
     let result = match chip.as_mut() {
-        Some(chip) if on => chip.start(loading),
+        Some(chip) if on => chip.start().and_then(|()| start_service(chip)),
         Some(chip) => chip.stop(),
         None => Err("no chip".into()),
     };
@@ -425,16 +427,29 @@ fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
             st.hosts.radio_off();
         }
     }
-    if let Some(number) = chip.as_ref().and_then(Chip::number).filter(|_| ok && on) {
-        *SERVICE.lock().unwrap() = Some(Service::start(number, fw().product, &Bluetooth));
-    }
     ok
+}
+
+/// Without it nothing can connect, so the chip goes off again when it fails.
+fn start_service(chip: &mut Chip) -> Result<(), String> {
+    let number = chip.number().ok_or("no chip number")?;
+    match Service::start(number, fw().product, &Bluetooth) {
+        Ok(service) => {
+            *SERVICE.lock().unwrap() = Some(service);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = chip.stop();
+            Err(format!("no hid: {e}"))
+        }
+    }
 }
 
 /// Bluetooth on because the user wants that; returns whether it worked. The caller replaces
 /// the message about starting, and saves the setting.
 fn turn_on_bluetooth() -> bool {
-    if !switch_chip(true, || message(STARTING_TEXT, now() + 60.0)) {
+    message(STARTING_TEXT, now() + 60.0);
+    if !switch_chip(true) {
         notice("bluetooth failed");
         return false;
     }
@@ -466,7 +481,7 @@ fn set_up_bluetooth() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
         }
-        if on && !switch_chip(true, || ()) {
+        if on && !switch_chip(true) {
             notice("bluetooth failed");
         }
     });
@@ -486,10 +501,11 @@ fn toggle_bluetooth() {
         });
     }
     with_chip(&mut st, "bluetooth stopping", || {
-        if !switch_chip(false, || ()) {
+        if !switch_chip(false) {
             return notice("bluetooth failed");
         }
         fw().state.lock().unwrap().settings.bluetooth = false;
+        to_usb();
         notice("bluetooth off");
         save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth off");
     });
@@ -633,6 +649,13 @@ fn select(target: Target, look_after: f64) {
     }
 }
 
+/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
+fn to_usb() {
+    if fw().state.lock().unwrap().hosts.active() != Target::Usb {
+        select(Target::Usb, 0.0);
+    }
+}
+
 /// Empties the slot and waits for a device to pair with it. Bluetooth must be on.
 fn pair(slot: usize) {
     let mut st = fw().state.lock().unwrap();
@@ -709,10 +732,13 @@ fn toggle_airplane() {
     let chip_on = st.bluetooth == Some(true);
     let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
     with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, move || {
-        if on && chip_on && !switch_chip(false, || ()) {
+        if on && chip_on && !switch_chip(false) {
             return notice("airplane mode failed");
         }
         fw().state.lock().unwrap().settings.airplane = on;
+        if on {
+            to_usb();
+        }
         let text = if on { "airplane mode on" } else { "airplane mode off" };
         notice(text);
         let shown_until = now() + 3.0;
@@ -720,7 +746,7 @@ fn toggle_airplane() {
         if !restart {
             return;
         }
-        if !switch_chip(true, || ()) {
+        if !switch_chip(true) {
             return notice("bluetooth failed");
         }
         // After the message about airplane mode, and without keeping the chip busy.
@@ -826,9 +852,9 @@ fn mark_keys_dirty() {
 struct Real;
 
 impl Firmware for Real {
-    fn key_down(&mut self) -> (bool, bool) {
+    fn key_down(&mut self, calls: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        st.presses = st.presses.wrapping_add(1);
+        st.presses = st.presses.wrapping_add(calls as u32);
         (st.sleep.asleep(), st.activity())
     }
 
@@ -1148,6 +1174,7 @@ fn main() {
     if ok_is_home {
         keys.map[OK_SCAN] = HOME_CODE;
     }
+    keys.map[VOLUME_UP_SCAN] = VOLUME_UP_CODE;
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up, only for connections.
     let beeper = route.map(sound::start);
@@ -1279,12 +1306,20 @@ fn main() {
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                     (power_down, keys.woke_button) = (false, None);
+                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
                 }
                 if ev.kind != EV_KEY {
                     continue;
                 }
-                if ok_is_home && ev.code == KEY_OK {
-                    keys.handle_scan(&mut Real, OK_SCAN as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                let as_scan = match ev.code {
+                    KEY_OK if ok_is_home => Some(OK_SCAN),
+                    KEY_VOLUMEUP => Some(VOLUME_UP_SCAN),
+                    _ => None,
+                };
+                if let Some(scan) = as_scan {
+                    if ev.value != 2 {
+                        keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                    }
                     continue;
                 }
                 if ev.value == 1 {
@@ -1300,13 +1335,8 @@ fn main() {
                     keys.home_alone = false;
                 }
                 let woke = keys.woke_button == Some(ev.code);
-                if ev.code == KEY_VOLUMEUP && ev.value != 2 {
-                    // With Home it is the upgrade chord, and no slot step.
-                    keys.upgrade_chord = (ev.value == 1 && keys.home_down && !woke).then_some(ev.time);
-                    keys.home_used |= keys.upgrade_chord.is_some();
-                }
-                if matches!(ev.code, KEY_VOLUMEUP | KEY_VOLUMEDOWN) && ev.value == 1 && !woke && keys.upgrade_chord.is_none() {
-                    keys.volume(&mut Real, ev.code == KEY_VOLUMEUP);
+                if ev.code == KEY_VOLUMEDOWN && ev.value == 1 && !woke {
+                    keys.volume(&mut Real, false);
                 }
                 if woke && ev.value == 0 {
                     keys.woke_button = None;
@@ -1343,9 +1373,6 @@ fn main() {
         }
         if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
             keys.slot_chord(&mut Real, now());
-        }
-        if !keys.home_down {
-            keys.upgrade_chord = None;
         }
         if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
             keys.upgrade_chord = None;
@@ -1458,6 +1485,7 @@ fn main() {
             if buttons.is_some() {
                 say("buttons opened");
                 (power_down, keys.woke_button) = (false, None);
+                keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
             }
         }
         let charge = battery(gauge.as_ref());

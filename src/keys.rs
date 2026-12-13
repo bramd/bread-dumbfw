@@ -11,6 +11,8 @@ use crate::{say, sys};
 pub const HOME_CODE: u8 = 255;
 /// Not a HumanWare key either: the BI 40X has volume down on the keypad, not on a GPIO.
 pub const VOLUME_DOWN_CODE: u8 = 254;
+/// Nor is volume up, a GPIO button: through here, so that it chords with Home like volume down.
+pub const VOLUME_UP_CODE: u8 = 253;
 /// HumanWare's Space. Both space bars have it.
 pub const SPACE_CODE: u8 = 10;
 /// HumanWare codes of dots 1 to 8.
@@ -39,7 +41,8 @@ pub enum Press {
 /// What the keys ask of the firmware. Each call is one step it takes at once.
 pub trait Firmware {
     /// A key went down, which counts as use: whether the cells were off, and whether the view changed.
-    fn key_down(&mut self) -> (bool, bool);
+    /// `calls`: the active slot's device may be called again for it.
+    fn key_down(&mut self, calls: bool) -> (bool, bool);
     /// Whether a pairing was going on; it isn't any more.
     fn stop_pairing(&mut self) -> bool;
     /// No host has a key down any more. Unless `always`, only if one had.
@@ -78,6 +81,7 @@ pub struct Keys {
     pub home_used: bool,  // in a chord since its last press, so it does nothing by itself
     space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
     volume_down: bool,  // held, and not with Home: it works when released
+    volume_up: bool,    // the same
     bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
     pub upgrade_chord: Option<f64>, // Home with volume up, since when: held, upgrades from the stick
     pub slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
@@ -100,6 +104,7 @@ impl Default for Keys {
             home_used: false,
             space_chord: None,
             volume_down: false,
+            volume_up: false,
             bluetooth_chord: None,
             upgrade_chord: None,
             slot_key: None,
@@ -174,7 +179,24 @@ impl Keys {
     pub fn release_all(&mut self, fw: &mut dyn Firmware) {
         (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
         (self.space_chord, self.slot_key, self.volume_down, self.bluetooth_chord) = (None, None, false, None);
+        (self.volume_up, self.upgrade_chord) = (false, None);
         fw.release_host_keys(true);
+    }
+
+    /// Button events were lost, or the buttons were opened again: the buttons routed as these
+    /// scan codes count as up, without doing anything, and mute no other key.
+    pub fn forget_scans(&mut self, scans: &[usize]) {
+        for &scan in scans {
+            (self.scan_down[scan], self.muted[scan]) = (false, false);
+            match self.map[scan] {
+                VOLUME_UP_CODE => (self.volume_up, self.upgrade_chord) = (false, None),
+                // Unless the keypad's Home is still down.
+                HOME_CODE if !(0..128).any(|s| self.map[s] == HOME_CODE && self.scan_down[s]) => {
+                    (self.home_down, self.upgrade_chord, self.bluetooth_chord) = (false, None, None)
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `time` is when it happened: a busy main loop may see it later.
@@ -183,7 +205,8 @@ impl Keys {
         let down = raw & 0x80 != 0;
         let code = self.map[scan];
         let asleep = down && {
-            let (asleep, view_changed) = fw.key_down();
+            // Volume leaves the slot: its device must not wake for that.
+            let (asleep, view_changed) = fw.key_down(!matches!(code, VOLUME_UP_CODE | VOLUME_DOWN_CODE));
             self.view_changed |= view_changed;
             asleep
         };
@@ -220,6 +243,9 @@ impl Keys {
             if !muted && self.volume_down && chord.iter().any(|&s| self.map[s] == VOLUME_DOWN_CODE) {
                 (self.home_used, self.volume_down, self.bluetooth_chord) = (true, false, Some(time));
             }
+            if !muted && self.volume_up && chord.iter().any(|&s| self.map[s] == VOLUME_UP_CODE) {
+                (self.home_used, self.volume_up, self.upgrade_chord) = (true, false, Some(time));
+            }
         }
         // Home with one space bar, pressed shortly, switches the braille keyboard, with both
         // airplane mode. Home then does nothing else.
@@ -255,6 +281,9 @@ impl Keys {
                 let host_view = fw.host_view();
                 self.show(fw, host_view);
             }
+            if !down {
+                self.upgrade_chord = None;
+            }
             self.home_down = down;
             self.home_since = time;
             return;
@@ -270,6 +299,23 @@ impl Keys {
                 }
             } else if std::mem::take(&mut self.volume_down) {
                 self.volume(fw, false);
+            }
+            return;
+        }
+        if code == VOLUME_UP_CODE {
+            if down {
+                say!("button {}", sys::key_name(sys::KEY_VOLUMEUP));
+                // With Home, in either order, it is the upgrade chord: held, the main loop upgrades.
+                if !muted && self.home_down {
+                    (self.home_used, self.upgrade_chord) = (true, Some(time));
+                } else {
+                    self.volume_up = !muted;
+                }
+            } else {
+                self.upgrade_chord = None;
+                if std::mem::take(&mut self.volume_up) {
+                    self.volume(fw, true);
+                }
             }
             return;
         }
@@ -303,10 +349,12 @@ mod tests {
     const SPACE: usize = 3;
     const COMMAND1: usize = 4;
     const HOME: usize = 5;
+    const VOLUME_UP: usize = 6;
 
     /// Records what the keys asked for; keys pressed go to the host.
     #[derive(Default)]
     struct Fake {
+        calls: u32,
         asleep: bool,
         pairing: bool,
         host: Vec<u8>, // keys the host has down
@@ -314,7 +362,8 @@ mod tests {
     }
 
     impl Firmware for Fake {
-        fn key_down(&mut self) -> (bool, bool) {
+        fn key_down(&mut self, calls: bool) -> (bool, bool) {
+            self.calls += calls as u32;
             (std::mem::take(&mut self.asleep), false)
         }
         fn stop_pairing(&mut self) -> bool {
@@ -369,7 +418,7 @@ mod tests {
     fn keys() -> Keys {
         let mut k = Keys::default();
         (k.map[DOT1], k.map[DOT2], k.map[SPACE]) = (1, 2, SPACE_CODE);
-        (k.map[COMMAND1], k.map[HOME]) = (*COMMAND_KEYS.start(), HOME_CODE);
+        (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
         k
     }
 
@@ -433,6 +482,30 @@ mod tests {
     }
 
     #[test]
+    fn volume_up_steps_when_released_and_with_home_in_either_order_is_the_upgrade_chord() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        key(&mut k, &mut fw, VOLUME_UP, true, 0.0);
+        assert!(fw.did.is_empty());
+        key(&mut k, &mut fw, VOLUME_UP, false, 0.1);
+        assert_eq!(fw.did, ["select usb true"]);
+        assert_eq!(fw.calls, 0, "the slot left behind is not called");
+        fw.did.clear();
+        for (first, second) in [(HOME, VOLUME_UP), (VOLUME_UP, HOME)] {
+            key(&mut k, &mut fw, first, true, 1.0);
+            key(&mut k, &mut fw, second, true, 1.3);
+            assert_eq!(k.upgrade_chord, Some(1.3));
+            key(&mut k, &mut fw, VOLUME_UP, false, 1.5);
+            assert_eq!(k.upgrade_chord, None);
+            key(&mut k, &mut fw, HOME, false, 1.6);
+            assert!(fw.did.is_empty(), "no step, no status: {:?}", fw.did);
+        }
+        key(&mut k, &mut fw, HOME, true, 2.0);
+        key(&mut k, &mut fw, VOLUME_UP, true, 2.1);
+        key(&mut k, &mut fw, HOME, false, 2.2);
+        assert_eq!(k.upgrade_chord, None);
+    }
+
+    #[test]
     fn a_key_that_stops_pairing_does_nothing_else() {
         let (mut k, mut fw) = (keys(), Fake { pairing: true, ..Fake::default() });
         key(&mut k, &mut fw, DOT1, true, 0.0);
@@ -449,5 +522,23 @@ mod tests {
         key(&mut k, &mut fw, DOT2, true, 0.5);
         assert_eq!(fw.host, [2]);
         assert_eq!(fw.did, ["release all"]);
+    }
+
+    #[test]
+    fn a_forgotten_button_mutes_nothing_and_ends_its_chord() {
+        let (mut k, mut fw) = (keys(), Fake { asleep: true, ..Fake::default() });
+        key(&mut k, &mut fw, VOLUME_UP, true, 0.0); // wakes, muted; its release gets lost
+        k.forget_scans(&[VOLUME_UP]);
+        fw.asleep = false;
+        key(&mut k, &mut fw, DOT2, true, 0.5);
+        assert_eq!(fw.host, [2]);
+        key(&mut k, &mut fw, DOT2, false, 0.6);
+        key(&mut k, &mut fw, HOME, true, 1.0);
+        key(&mut k, &mut fw, VOLUME_UP, true, 1.1);
+        assert_eq!(k.upgrade_chord, Some(1.1));
+        k.forget_scans(&[VOLUME_UP]);
+        assert_eq!(k.upgrade_chord, None);
+        assert!(k.home_down, "the keypad's Home is still down");
+        assert!(!fw.did.iter().any(|d| d.starts_with("select")), "no step: {:?}", fw.did);
     }
 }

@@ -95,24 +95,20 @@ pub struct Service {
 }
 
 impl Service {
-    /// For hci device `number`, whose radio is on.
-    pub fn start(number: u16, product: &'static str, reader: &'static dyn Reader) -> Service {
+    /// For hci device `number`, whose radio is on. Sets up here and not in the thread, so that
+    /// the caller's busy message covers it and a failure is the caller's to show.
+    pub fn start(number: u16, product: &'static str, reader: &'static dyn Reader) -> Result<Service, String> {
+        let mut session = Session::new(number, product, reader)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        let thread = std::thread::spawn(move || match Session::new(number, product, reader) {
-            Ok(mut session) => {
-                let broken = !session.run(&stopped);
-                session.close();
-                if broken {
-                    reader.failed();
-                }
-            }
-            Err(e) => {
-                say!("bluetooth: no hid: {e}");
+        let thread = std::thread::spawn(move || {
+            let broken = !session.run(&stopped);
+            session.close();
+            if broken {
                 reader.failed();
             }
         });
-        Service { stop, thread }
+        Ok(Service { stop, thread })
     }
 
     /// Before the radio goes off. Every device has been reported as gone by then.
@@ -338,7 +334,17 @@ struct Session {
     tries: u32,
     next_try: Instant,
     presses: u32,
+    /// Since when nobody could connect, and whether calls are refused for that.
+    nobody_since: Option<Instant>,
+    unreachable: bool,
+    /// After a failed switch of that, when to try again.
+    switch_again: Instant,
 }
+
+/// Calls are refused once nobody could connect for this long.
+const UNREACHABLE_AFTER: Duration = Duration::from_secs(2);
+/// A switch of that which failed is tried again after this.
+const SWITCH_AGAIN: Duration = Duration::from_millis(500);
 
 fn peer(address: &str) -> Vec<u8> {
     let mut p = bluez::address_bytes(address).to_vec();
@@ -437,6 +443,9 @@ impl Session {
             tries: 0,
             next_try: Instant::now(),
             presses: wanted.presses,
+            nobody_since: None,
+            unreachable: false,
+            switch_again: Instant::now(),
         })
     }
 
@@ -489,10 +498,13 @@ impl Session {
         }
     }
 
-    fn command(&mut self, what: &str, opcode: u16, params: &[u8]) {
-        if let Err(e) = self.mgmt.command(opcode, params) {
-            say!("bluetooth: {what}: {e}");
+    /// False when it failed: that is logged, seldom because some are tried again and again.
+    fn command(&mut self, what: &str, opcode: u16, params: &[u8]) -> bool {
+        let result = self.mgmt.command(opcode, params);
+        if let Err(e) = &result {
+            say_seldom!("bluetooth: {what}: {e}");
         }
+        result.is_ok()
     }
 
     /// Without waiting for the device.
@@ -538,12 +550,14 @@ impl Session {
 
     fn follow(&mut self) {
         let wanted = self.reader.wanted();
+        self.refuse_calls(wanted.keys.is_empty() && !wanted.pairing);
         let gone: Vec<String> = self.keys.iter().map(|k| &k.0).filter(|a| !wanted.keys.iter().any(|k| k.0 == **a)).cloned().collect();
         self.keys = wanted.keys;
         for address in gone {
             self.unpair(&address);
         }
-        if wanted.pairing != self.pairing {
+        // Only once the chip takes calls again: it can't be visible otherwise.
+        if wanted.pairing != self.pairing && !(wanted.pairing && self.unreachable) {
             self.pairing = wanted.pairing;
             self.command("pairing", op::SET_BONDABLE, &[self.pairing as u8]);
             self.command("visible", op::SET_DISCOVERABLE, &[self.pairing as u8, 0, 0]);
@@ -567,6 +581,41 @@ impl Session {
             Ok(control) => self.clients.push(Client::new(address, control, Stage::OpeningControl)),
             Err(e) => self.not_reached(&address, &e.to_string()),
         }
+    }
+
+    /// With no slots filled and not pairing, no device may connect: the chip stops listening
+    /// for calls, until that changes.
+    fn refuse_calls(&mut self, nobody: bool) {
+        let idle = nobody && self.links.is_some() && self.clients.is_empty() && self.askers.is_empty() && self.known_links.is_empty();
+        if !idle {
+            self.nobody_since = None;
+            self.reachable();
+            return;
+        }
+        let since = *self.nobody_since.get_or_insert_with(Instant::now);
+        if !self.unreachable && since.elapsed() >= UNREACHABLE_AFTER && self.switch_connectable(false) {
+            say("bluetooth: no slots: not connectable");
+        }
+    }
+
+    fn reachable(&mut self) {
+        if self.unreachable && self.switch_connectable(true) {
+            say_seldom!("bluetooth: connectable again");
+        }
+    }
+
+    /// Whether it worked; on is tried again a little later when it failed.
+    fn switch_connectable(&mut self, on: bool) -> bool {
+        if Instant::now() < self.switch_again {
+            return false;
+        }
+        let done = self.command(if on { "connectable" } else { "not connectable" }, op::SET_CONNECTABLE, &[on as u8]);
+        // Off counts even when it failed: it may have worked after all, its answer lost.
+        self.unreachable = !(on && done);
+        if !done {
+            self.switch_again = Instant::now() + SWITCH_AGAIN;
+        }
+        done
     }
 
     /// Once for each series of attempts: the log has no room for more.
@@ -878,8 +927,12 @@ impl Session {
                     self.refuse_key(&address);
                 }
             }
-            ev::CONFIRM_REQUEST => self.command("confirm", if self.pairing { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer),
-            ev::PIN_REQUEST => self.command("pin", op::PIN_REFUSE, peer),
+            ev::CONFIRM_REQUEST => {
+                self.command("confirm", if self.pairing { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer);
+            }
+            ev::PIN_REQUEST => {
+                self.command("pin", op::PIN_REFUSE, peer);
+            }
             ev::PAIRING_FAILED => say_seldom!("bluetooth: pairing with {} failed, status {detail:02x}", self.reader.label(&address)),
             ev::DISCONNECTED => {
                 self.names.retain(|n| n.0 != address);

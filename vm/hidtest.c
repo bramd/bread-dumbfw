@@ -383,7 +383,7 @@ static void switch_test(void)
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⠤", "⣮⣵"), "bluetooth off after the message");
-    tap(BLUETOOTH_KEY, 50); /* the firmware is still there: no waiting */
+    tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again: quick here */
     check_says("bluetooth on", 2000);
     sleep_ms(3000);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
@@ -457,6 +457,14 @@ static void command_home(int n, long ms)
     sleep_ms(ms);
     scan(123, 0);
     scan(50 + n, 0);
+}
+
+/* Home with volume down, briefly: Bluetooth on or off, in either view. */
+static void bluetooth_chord(void)
+{
+    scan(123, 1);
+    tap(124, 50);
+    scan(123, 0);
 }
 
 static void volume_up(int buttons)
@@ -665,9 +673,12 @@ static void phone_test(void)
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⠤", "⣮⣵"), "bluetooth off: disconnected");
-    tap(BLUETOOTH_KEY, 50);
-    check(shows(PC, 20000), "bluetooth on: connects by itself", NULL);
+    check_shows(BRAILLE_DISPLAY, "bluetooth off: disconnected, usb in use");
+    bluetooth_chord();
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+    home_command(1, 100);
+    check(shows(PC, 20000), "bluetooth on, slot 1: connects by itself", NULL);
 
     home_command(6, 100);
     check_says("usb", 2000);
@@ -760,17 +771,18 @@ static void slots_test(int buttons)
     braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠝");
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
+    /* With Home and volume down: off goes to usb, whose PC has the routing keys. */
     for (int i = 0; i < 40; i++) {
-        tap(BLUETOOTH_KEY, 20); /* the last message away */
-        tap(BLUETOOTH_KEY, 20);
+        bluetooth_chord();
         switched += display_matches(off, 3000);
         sleep_ms(200); /* saving */
-        tap(BLUETOOTH_KEY, 20);
-        tap(BLUETOOTH_KEY, 20);
+        bluetooth_chord();
         switched += display_matches(on, 3000);
         sleep_ms(200);
     }
     check(switched == 80, "bluetooth off and on 40 times", NULL);
+    home_command(4, 100);
+    sleep_ms(3500);
 
     volume_up(buttons);
     check_shows(SAYS(BT5, EMPTY), "volume up: slot 5");
@@ -795,12 +807,10 @@ static void slots_test(int buttons)
     check_shows(SAYS(BT5, EMPTY), "volume down: round to slot 5");
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
-    scan(123, 1);
-    tap(124, 50);
-    scan(123, 0);
+    bluetooth_chord();
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⠤", "⣮⣵"), "home and volume down: bluetooth off, still slot 4");
+    check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
@@ -809,7 +819,7 @@ static void slots_test(int buttons)
     scan(123, 0);
     check_says("bluetooth on", 5000); /* on release: held longer it pairs */
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "volume down before home: on, and no reboot");
+    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb, and no reboot");
 
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
@@ -888,6 +898,15 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home and volume up held: no firmware on the stick, no reboot");
+    /* The same with volume up first. */
+    volume_up_is(buttons, 1);
+    sleep_ms(300);
+    scan(123, 1);
+    check_says("no firmware", 5000);
+    scan(123, 0);
+    volume_up_is(buttons, 0);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
 
     set_authorized(0);
     sleep_ms(1500);

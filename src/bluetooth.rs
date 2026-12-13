@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Switches the BI 40X's Bluetooth on and off for real. The first time the chip gets power
-//! and its firmware over SDIO, which takes 3 s, 2 of which the firmware needs to start. Then
-//! the kernel's Bluetooth stack takes over on the serial port, and on and off are only its
-//! commands to the radio. `bthid` does the connections.
+//! Switches the BI 40X's Bluetooth on and off for real. On, the chip gets power and its
+//! firmware over SDIO, which takes 3 s, 2 of which the firmware needs to start. Then the
+//! kernel's Bluetooth stack takes over on the serial port. Off, the chip loses its power
+//! again: an idle chip with firmware still draws current. `bthid` does the connections.
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 
@@ -78,21 +78,8 @@ impl Chip {
         Mgmt::open(number).map_err(|e| e.to_string())?.command(op::SET_POWERED, &[on as u8]).map(|_| ())
     }
 
-    /// Loads the firmware only if the chip doesn't have it yet, or no longer answers.
-    /// `loading` is called first in that case, because it takes a while.
-    pub fn start(&mut self, loading: impl FnOnce()) -> Result<(), String> {
-        let begin = Instant::now();
-        if let Some(number) = self.hci {
-            match Self::set_radio(number, true) {
-                Ok(()) => {
-                    say!("bluetooth: on again after {} ms", begin.elapsed().as_millis());
-                    return Ok(());
-                }
-                Err(e) => say!("bluetooth: on again: {e}"),
-            }
-            self.unload()?;
-        }
-        loading();
+    /// Loads the firmware, which takes a while: off took the chip's power.
+    pub fn start(&mut self) -> Result<(), String> {
         let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         let mut result = Ok(());
         for attempt in 1..=2 {
@@ -143,19 +130,17 @@ impl Chip {
         Ok(())
     }
 
-    /// The radio goes off, the chip keeps its firmware. If it doesn't listen, its power goes off.
+    /// Off as if it never was on: links end properly, then the chip loses its power and
+    /// firmware. On again loads it again.
     pub fn stop(&mut self) -> Result<(), String> {
-        let Some(number) = self.hci else { return self.unload() };
-        match Self::set_radio(number, false) {
-            Ok(()) => {
-                say("bluetooth: off, firmware stays loaded");
-                Ok(())
-            }
-            Err(e) => {
+        if let Some(number) = self.hci {
+            if let Err(e) = Self::set_radio(number, false) {
                 say!("bluetooth: off: {e}");
-                self.unload()
             }
         }
+        self.unload()?;
+        say("bluetooth: off, chip off");
+        Ok(())
     }
 
     /// Off counts when the power is off, however the rest went.

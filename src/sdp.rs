@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Service discovery: tells a Bluetooth host that this is a HID braille display. The records
-//! have what stock's have, so that a host sees the same device under either firmware.
+//! have what stock's have, so that a host sees the same device under either firmware, and
+//! one more: that it runs on a battery.
 
 use crate::hid;
 
@@ -91,6 +92,7 @@ impl Services {
             (0x0205, Bool(true)), // the reader connects again by itself
             (0x0206, List(vec![List(vec![U8(0x22), Text(hid::report_descriptor(cells))])])),
             (0x0207, List(vec![List(vec![U16(0x0409), U16(0x0100)])])),
+            (0x0209, Bool(true)), // runs on a battery: hosts may save its power (not in stock)
             (0x020b, U16(0x0100)),
             (0x020c, U16(0x0c80)),
             (0x020d, Bool(true)), // a host can connect too
