@@ -238,7 +238,8 @@ fn capture_usb_state(log: &mut String, label: &str) {
         ("PDSR(pin level)", 0x3c), ("PUSR(pullup off)", 0x68), ("PPDSR(pulldown off)", 0x98),
     ];
     let offsets = REGS.map(|r| r.1);
-    for bank in 0..2 {
+    // All five banks: which unused pins float, or pull against a level set from outside.
+    for bank in 0..5 {
         match sys::read_pio(bank, &offsets) {
             Err(e) => {
                 let _ = writeln!(log, "/dev/mem PIO read failed: {e}");
