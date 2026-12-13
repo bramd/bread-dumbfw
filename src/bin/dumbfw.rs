@@ -1259,6 +1259,7 @@ fn main() {
     if from_emmc {
         std::thread::spawn(|| emmc::boot_succeeded(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
     }
+    let mut idle = dumbfw::idle::Idle::new(now());
     loop {
         feed_watchdog();
         if boot_stats_due && now() >= 20.0 {
@@ -1488,6 +1489,7 @@ fn main() {
                 keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
             }
         }
+        idle.step(now());
         let charge = battery(gauge.as_ref());
         if let Some(b) = charge {
             if last_battery != Some(b) {
