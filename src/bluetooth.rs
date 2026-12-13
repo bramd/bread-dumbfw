@@ -78,14 +78,8 @@ impl Chip {
         Mgmt::open(number).map_err(|e| e.to_string())?.command(op::SET_POWERED, &[on as u8]).map(|_| ())
     }
 
-    /// Loads the firmware: off took the chip's power. `loading` is called first, because it
-    /// takes a while.
-    pub fn start(&mut self, loading: impl FnOnce()) -> Result<(), String> {
-        if self.hci.is_some() {
-            // Still on, as after a crash of ours: start afresh.
-            self.unload()?;
-        }
-        loading();
+    /// Loads the firmware, which takes a while: off took the chip's power.
+    pub fn start(&mut self) -> Result<(), String> {
         let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         let mut result = Ok(());
         for attempt in 1..=2 {

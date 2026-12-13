@@ -41,7 +41,8 @@ pub enum Press {
 /// What the keys ask of the firmware. Each call is one step it takes at once.
 pub trait Firmware {
     /// A key went down, which counts as use: whether the cells were off, and whether the view changed.
-    fn key_down(&mut self) -> (bool, bool);
+    /// `calls`: the active slot's device may be called again for it.
+    fn key_down(&mut self, calls: bool) -> (bool, bool);
     /// Whether a pairing was going on; it isn't any more.
     fn stop_pairing(&mut self) -> bool;
     /// No host has a key down any more. Unless `always`, only if one had.
@@ -204,7 +205,8 @@ impl Keys {
         let down = raw & 0x80 != 0;
         let code = self.map[scan];
         let asleep = down && {
-            let (asleep, view_changed) = fw.key_down();
+            // Volume leaves the slot: its device must not wake for that.
+            let (asleep, view_changed) = fw.key_down(!matches!(code, VOLUME_UP_CODE | VOLUME_DOWN_CODE));
             self.view_changed |= view_changed;
             asleep
         };
@@ -279,6 +281,9 @@ impl Keys {
                 let host_view = fw.host_view();
                 self.show(fw, host_view);
             }
+            if !down {
+                self.upgrade_chord = None;
+            }
             self.home_down = down;
             self.home_since = time;
             return;
@@ -349,6 +354,7 @@ mod tests {
     /// Records what the keys asked for; keys pressed go to the host.
     #[derive(Default)]
     struct Fake {
+        calls: u32,
         asleep: bool,
         pairing: bool,
         host: Vec<u8>, // keys the host has down
@@ -356,7 +362,8 @@ mod tests {
     }
 
     impl Firmware for Fake {
-        fn key_down(&mut self) -> (bool, bool) {
+        fn key_down(&mut self, calls: bool) -> (bool, bool) {
+            self.calls += calls as u32;
             (std::mem::take(&mut self.asleep), false)
         }
         fn stop_pairing(&mut self) -> bool {
@@ -481,6 +488,7 @@ mod tests {
         assert!(fw.did.is_empty());
         key(&mut k, &mut fw, VOLUME_UP, false, 0.1);
         assert_eq!(fw.did, ["select usb true"]);
+        assert_eq!(fw.calls, 0, "the slot left behind is not called");
         fw.did.clear();
         for (first, second) in [(HOME, VOLUME_UP), (VOLUME_UP, HOME)] {
             key(&mut k, &mut fw, first, true, 1.0);
@@ -491,6 +499,10 @@ mod tests {
             key(&mut k, &mut fw, HOME, false, 1.6);
             assert!(fw.did.is_empty(), "no step, no status: {:?}", fw.did);
         }
+        key(&mut k, &mut fw, HOME, true, 2.0);
+        key(&mut k, &mut fw, VOLUME_UP, true, 2.1);
+        key(&mut k, &mut fw, HOME, false, 2.2);
+        assert_eq!(k.upgrade_chord, None);
     }
 
     #[test]

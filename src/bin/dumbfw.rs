@@ -411,11 +411,11 @@ fn stop_service() {
 }
 
 /// Starts or stops the chip itself; returns whether that worked.
-fn switch_chip(on: bool, loading: impl FnOnce()) -> bool {
+fn switch_chip(on: bool) -> bool {
     stop_service();
     let mut chip = CHIP.lock().unwrap();
     let result = match chip.as_mut() {
-        Some(chip) if on => chip.start(loading).and_then(|()| start_service(chip)),
+        Some(chip) if on => chip.start().and_then(|()| start_service(chip)),
         Some(chip) => chip.stop(),
         None => Err("no chip".into()),
     };
@@ -448,7 +448,8 @@ fn start_service(chip: &mut Chip) -> Result<(), String> {
 /// Bluetooth on because the user wants that; returns whether it worked. The caller replaces
 /// the message about starting, and saves the setting.
 fn turn_on_bluetooth() -> bool {
-    if !switch_chip(true, || message(STARTING_TEXT, now() + 60.0)) {
+    message(STARTING_TEXT, now() + 60.0);
+    if !switch_chip(true) {
         notice("bluetooth failed");
         return false;
     }
@@ -480,7 +481,7 @@ fn set_up_bluetooth() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
         }
-        if on && !switch_chip(true, || ()) {
+        if on && !switch_chip(true) {
             notice("bluetooth failed");
         }
     });
@@ -500,7 +501,7 @@ fn toggle_bluetooth() {
         });
     }
     with_chip(&mut st, "bluetooth stopping", || {
-        if !switch_chip(false, || ()) {
+        if !switch_chip(false) {
             return notice("bluetooth failed");
         }
         fw().state.lock().unwrap().settings.bluetooth = false;
@@ -731,7 +732,7 @@ fn toggle_airplane() {
     let chip_on = st.bluetooth == Some(true);
     let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
     with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, move || {
-        if on && chip_on && !switch_chip(false, || ()) {
+        if on && chip_on && !switch_chip(false) {
             return notice("airplane mode failed");
         }
         fw().state.lock().unwrap().settings.airplane = on;
@@ -745,7 +746,7 @@ fn toggle_airplane() {
         if !restart {
             return;
         }
-        if !switch_chip(true, || ()) {
+        if !switch_chip(true) {
             return notice("bluetooth failed");
         }
         // After the message about airplane mode, and without keeping the chip busy.
@@ -851,9 +852,9 @@ fn mark_keys_dirty() {
 struct Real;
 
 impl Firmware for Real {
-    fn key_down(&mut self) -> (bool, bool) {
+    fn key_down(&mut self, calls: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        st.presses = st.presses.wrapping_add(1);
+        st.presses = st.presses.wrapping_add(calls as u32);
         (st.sleep.asleep(), st.activity())
     }
 
@@ -1372,9 +1373,6 @@ fn main() {
         }
         if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
             keys.slot_chord(&mut Real, now());
-        }
-        if !keys.home_down {
-            keys.upgrade_chord = None;
         }
         if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
             keys.upgrade_chord = None;

@@ -133,7 +133,8 @@ was=$(features "$profile")
 make_stick
 run switches $with_profile
 [ "$(grep -c 'dumbfw: settings: saved' "$log")" = 10 ] || bad "not 10 settings saved"
-# Off cuts the chip's power, so every on loads the firmware: at boot and after each off.
+# Off cuts the chip's power, so every on loads the firmware; the one
+# after the crash takes two attempts.
 loads=$(grep -c 'fakechip: bluetooth runs' "$log")
 offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
 [ "$offs" -ge 3 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
@@ -161,6 +162,7 @@ printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 ph
 # second is in use.
 want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
+want 'dumbfw: bluetooth: no slots: not connectable' "$log"
 want 'dumbfw: bt3: VoiceOver on iOS' "$log"
 want 'dumbfw: bt3: the host speaks the standard braille protocol' "$log"
 want 'dumbfw: bt1: the host speaks HumanWare' "$log"

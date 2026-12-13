@@ -490,7 +490,6 @@ impl Session {
 
     /// The radio goes off.
     fn close(&mut self) {
-        self.reachable();
         while !self.clients.is_empty() {
             self.remove(0);
         }
@@ -605,15 +604,15 @@ impl Session {
         }
     }
 
-    /// Whether it worked; a failed switch is tried again a little later, so it is not lost.
+    /// Whether it worked; on is tried again a little later when it failed.
     fn switch_connectable(&mut self, on: bool) -> bool {
         if Instant::now() < self.switch_again {
             return false;
         }
         let done = self.command(if on { "connectable" } else { "not connectable" }, op::SET_CONNECTABLE, &[on as u8]);
-        if done {
-            self.unreachable = !on;
-        } else {
+        // Off counts even when it failed: it may have worked after all, its answer lost.
+        self.unreachable = !(on && done);
+        if !done {
             self.switch_again = Instant::now() + SWITCH_AGAIN;
         }
         done
