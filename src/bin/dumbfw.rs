@@ -1293,6 +1293,7 @@ fn main() {
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                     (power_down, keys.woke_button) = (false, None);
+                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
                 }
                 if ev.kind != EV_KEY {
                     continue;
@@ -1474,6 +1475,7 @@ fn main() {
             if buttons.is_some() {
                 say("buttons opened");
                 (power_down, keys.woke_button) = (false, None);
+                keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
             }
         }
         let charge = battery(gauge.as_ref());

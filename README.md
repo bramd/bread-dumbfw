@@ -160,7 +160,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      power, as if Bluetooth was never on, and a Bluetooth slot in use goes to `usb`; on
      again, it needs 3 s, with `bluetooth starting` meanwhile. After `bluetooth failed`
      nothing is saved. In airplane mode it stays off: `airplane mode is on`.
-     Home with volume down does the same in both views, when released within 3 s.
+     Home with volume down does the same in both views, when released within 3 s. While
+     Bluetooth is still starting or stopping, also just after the reader starts, it only
+     gets a message such as `bluetooth starting` or `bluetooth stopping`.
 
    `unsaved` after a message means that it works until the reader restarts.
 

@@ -182,6 +182,22 @@ impl Keys {
         fw.release_host_keys(true);
     }
 
+    /// Button events were lost, or the buttons were opened again: the buttons routed as these
+    /// scan codes count as up, without doing anything, and mute no other key.
+    pub fn forget_scans(&mut self, scans: &[usize]) {
+        for &scan in scans {
+            (self.scan_down[scan], self.muted[scan]) = (false, false);
+            match self.map[scan] {
+                VOLUME_UP_CODE => (self.volume_up, self.upgrade_chord) = (false, None),
+                // Unless the keypad's Home is still down.
+                HOME_CODE if !(0..128).any(|s| self.map[s] == HOME_CODE && self.scan_down[s]) => {
+                    (self.home_down, self.upgrade_chord, self.bluetooth_chord) = (false, None, None)
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `time` is when it happened: a busy main loop may see it later.
     pub fn handle_scan(&mut self, fw: &mut dyn Firmware, raw: i32, time: f64) {
         let scan = (raw & 0x7f) as usize;
@@ -494,5 +510,23 @@ mod tests {
         key(&mut k, &mut fw, DOT2, true, 0.5);
         assert_eq!(fw.host, [2]);
         assert_eq!(fw.did, ["release all"]);
+    }
+
+    #[test]
+    fn a_forgotten_button_mutes_nothing_and_ends_its_chord() {
+        let (mut k, mut fw) = (keys(), Fake { asleep: true, ..Fake::default() });
+        key(&mut k, &mut fw, VOLUME_UP, true, 0.0); // wakes, muted; its release gets lost
+        k.forget_scans(&[VOLUME_UP]);
+        fw.asleep = false;
+        key(&mut k, &mut fw, DOT2, true, 0.5);
+        assert_eq!(fw.host, [2]);
+        key(&mut k, &mut fw, DOT2, false, 0.6);
+        key(&mut k, &mut fw, HOME, true, 1.0);
+        key(&mut k, &mut fw, VOLUME_UP, true, 1.1);
+        assert_eq!(k.upgrade_chord, Some(1.1));
+        k.forget_scans(&[VOLUME_UP]);
+        assert_eq!(k.upgrade_chord, None);
+        assert!(k.home_down, "the keypad's Home is still down");
+        assert!(!fw.did.iter().any(|d| d.starts_with("select")), "no step: {:?}", fw.did);
     }
 }
