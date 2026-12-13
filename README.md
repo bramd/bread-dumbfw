@@ -124,9 +124,11 @@ into it, as with leaven and the boot-time tests.
 
 On the stick:
 - `dumbfw-keymap.txt` is the key map. Keep it: the firmware reads it from the stick.
-- `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the USB-C
-  switch state: TUSB320 registers, the pin registers of all five PIO banks (for the
-  unused-pin check) and `/sys/kernel/debug/gpio`.
+- `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the hardware:
+  the TUSB320 registers (USB-C switch state), the pin registers of all five PIO banks (for the
+  unused-pin check), `/sys/kernel/debug/gpio`, the kernel's clocks (`clk_summary`) and
+  supplies (`regulator_summary`), and `/proc/interrupts`: what still uses power with
+  nothing to do.
   Its `chip ids` section tells hardware versions apart: SoC, cell type, USB-C
   controller, charger, fuel gauge, keypad firmware, codec and eMMC, without serial
   numbers, plus the memory type and the DDR controller's low-power setting as the

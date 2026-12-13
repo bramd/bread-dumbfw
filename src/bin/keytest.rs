@@ -263,8 +263,17 @@ fn capture_usb_state(log: &mut String, label: &str) {
         }
     }
     log.push_str("(TUSB320 ID = PA0, IRQ = PB15, usbCtrl = PB1, otgCtrl = PB2 in the stock DT)\n");
-    if let Ok(gpio) = std::fs::read_to_string("/sys/kernel/debug/gpio") {
-        let _ = write!(log, "--- /sys/kernel/debug/gpio\n{gpio}");
+    // Which clocks and supplies are on, and who raises interrupts: what still uses power
+    // with nothing to do.
+    for path in ["/sys/kernel/debug/gpio", "/sys/kernel/debug/clk/clk_summary", "/sys/kernel/debug/regulator/regulator_summary", "/proc/interrupts"] {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let _ = write!(log, "--- {path}\n{text}");
+            }
+            Err(e) => {
+                let _ = writeln!(log, "--- {path}: {e}");
+            }
+        }
     }
 }
 
