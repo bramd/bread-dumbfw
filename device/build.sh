@@ -56,6 +56,10 @@ for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISAB
     PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
+# Power while in use (device.config's last lines).
+for option in PM ATMEL_PM CPU_IDLE ARM_AT91_CPUIDLE CPU_IDLE_GOV_MENU; do
+    grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
+done
 codecs="rl6231 rt5640"
 for codec in $codecs; do
     grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
