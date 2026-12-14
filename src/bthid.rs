@@ -128,7 +128,10 @@ enum Stage {
     Up(File),
 }
 
-const DIAGNOSIS_EVERY: Duration = Duration::from_secs(10);
+/// Asking the chip is all the traffic on its serial line while links are quiet: soon after
+/// a new link, then hourly.
+const DIAGNOSIS_EVERY: Duration = Duration::from_secs(3600);
+const DIAGNOSIS_NEW: Duration = Duration::from_secs(2);
 /// The kernel may set page scan back: ours again this often while connected.
 const SCAN_AGAIN: Duration = Duration::from_secs(10);
 
@@ -841,14 +844,13 @@ impl Session {
         self.tuned = handles;
     }
 
-    /// Every so often while connected: asks the chip about every link and itself, and logs
-    /// the answers, the packets sent and how busy we were.
+    /// Soon after a new link and hourly while connected: asks the chip about every link and
+    /// itself, and logs the answers, the packets sent and how busy we were.
     fn diagnose(&mut self) {
         let now = Instant::now();
         if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
             self.diagnosis.asked = None;
-            // Only what changed, measurements aside: with two devices a line per 10 s
-            // would fill the log in minutes.
+            // Only what changed, measurements aside: a line each time would fill the log.
             for (who, mut parts) in std::mem::take(&mut self.diagnosis.lines) {
                 // Answers come in any order: logged in one, the link's own part first.
                 parts.sort_unstable_by(|a, b| (!a.starts_with("link "), a).cmp(&(!b.starts_with("link "), b)));
@@ -874,7 +876,12 @@ impl Session {
             self.diagnosis.next = None;
             return;
         }
-        let next = *self.diagnosis.next.get_or_insert(now + Duration::from_secs(2));
+        let new = handles.iter().any(|h| !self.diagnosis.known.contains(h));
+        let mut next = *self.diagnosis.next.get_or_insert(now + DIAGNOSIS_NEW);
+        if new && next > now + DIAGNOSIS_NEW {
+            next = now + DIAGNOSIS_NEW;
+            self.diagnosis.next = Some(next);
+        }
         if now < next {
             return;
         }

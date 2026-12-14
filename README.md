@@ -442,8 +442,9 @@ resets the reader to stock.
     specification, best effort), uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1;
     a report is under 54 bytes), and page scan runs every 2.56 s instead of 1.28 s.
   - For finding out such things, the log says per connection who leads and who called,
-    what the chip reports of the link (mode, packets, QoS, quality, channels) every
-    10 s, how much went in and out per service, and every channel request. Saving the
+    what the chip reports of the link (mode, packets, QoS, quality, channels) soon after
+    it comes and then hourly (each 10 s, it was all the traffic to the chip while links
+    were quiet), how much went in and out per service, and every channel request. Saving the
     log also writes `dumbfw-hci.btsnoop`, every Bluetooth packet of the session for
     Wireshark: device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing
