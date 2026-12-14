@@ -7,14 +7,15 @@
 # 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
-# 7. The unattended power test, with steps of 1 or 2 s instead of a minute.
+# 7. Switching off after a while without activity, with a PC connected.
+# 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts or power; without one, all in turn. Each case has a folder of its own, so they can run
+# powercuts, autooff or power; without one, all in turn. Each case has a folder of its own, so they can run
 # side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts power; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots failures powercuts autooff power; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -82,6 +83,7 @@ cat >"$config" <<'XML'
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
 	<Setting name="SecondKeyboardLayout"/>
 	<Setting name="SleepTimeout">10</Setting>
+	<Setting name="AutoPowerOffTimeout">30</Setting>
 </BrailleReaderProfile>
 XML
 # Stock's own oddity kept: an offset that isn't a whole hour.
@@ -119,7 +121,7 @@ before=$(sha256sum <"$profile")
 make_stick
 run '' $with_profile
 want 'settings: perkins off' "$saved"
-want 'settings: sleep after 10 min' "$saved"
+want 'settings: sleep after 10 min, off 30 min later' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;
@@ -230,6 +232,17 @@ want '^\[.*power test: done' "$saved"
 want 'dumbfw: shown: power test done' "$log"
 mdir -b -i "$stick" :: | grep -q dumbfw-hardware.txt || bad "no hardware state"
 if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
+;;
+
+autooff)
+echo "== switching off by itself"
+make_stick
+(vm autooff) | tee "$log" || true
+want 'dumbfw: usb connected' "$log"
+want 'dumbfw: shown: power off' "$log"
+asleep=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: cells: asleep.*/\1/p' "$log" | tail -1)
+off=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: no activity since.*/\1/p' "$log" | head -1)
+[ -n "$asleep" ] && [ -n "$off" ] && [ $((off - asleep)) -ge 19 ] && [ $((off - asleep)) -le 22 ] || bad "off at $off s, asleep at $asleep s"
 ;;
 *) echo "unknown case $CASE"; exit 2 ;;
 esac

@@ -220,8 +220,8 @@ pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
     i2c_open_with(I2C_SLAVE, node, addr)
 }
 
-/// Like `i2c_open`, also for a chip a kernel driver is using. Only for reading
-/// registers without side effects.
+/// Like `i2c_open`, also for a chip a kernel driver is using. Only for registers that
+/// driver doesn't need.
 pub fn i2c_open_shared(node: &str, addr: u32) -> Option<File> {
     i2c_open_with(I2C_SLAVE_FORCE, node, addr)
 }

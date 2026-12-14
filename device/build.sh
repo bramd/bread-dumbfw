@@ -53,7 +53,7 @@ cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kerne
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
 for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
-    BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
+    PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 codecs="rl6231 rt5640"
@@ -61,6 +61,7 @@ for codec in $codecs; do
     grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+grep -q sama5d3-macb "$WORK/dev-kernel/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dtb" || { echo "no Ethernet node: deep sleep would only be standby" >&2; exit 1; }
 for codec in $codecs; do
     ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
 done

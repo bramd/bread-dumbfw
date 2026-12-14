@@ -27,11 +27,13 @@ pub struct Settings {
     pub utc_offset: Option<i64>,
     /// Minutes without activity until the cells go off; 0 is never.
     pub sleep_minutes: u32,
+    /// Minutes asleep until the reader switches off; 0 is never.
+    pub off_minutes: u32,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { disable_perkins: false, bluetooth: false, airplane: false, utc_offset: None, sleep_minutes: 5 }
+        Settings { disable_perkins: false, bluetooth: false, airplane: false, utc_offset: None, sleep_minutes: 5, off_minutes: 180 }
     }
 }
 
@@ -46,6 +48,7 @@ impl Settings {
             airplane: bool_value(config, AIRPLANE).unwrap_or(default.airplane),
             utc_offset: user_time.map_or(Some(0), utc_offset),
             sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
+            off_minutes: value(config, "AutoPowerOffTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.off_minutes),
         }
     }
 
@@ -188,7 +191,7 @@ pub fn load() -> Settings {
     say!("settings: {}", settings.perkins_text());
     let on_off = |on| if on { "on" } else { "off" };
     say!("settings: bluetooth {}, airplane mode {}", on_off(settings.bluetooth), on_off(settings.airplane));
-    say!("settings: sleep after {} min (0 is never)", settings.sleep_minutes);
+    say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
         None => say("settings: no usable time offset, so no clock"),
@@ -282,6 +285,9 @@ mod tests {
         assert_eq!((minutes("30"), minutes("0")), (30, 0));
         assert_eq!((minutes(""), minutes("-1"), minutes("x")), (5, 5, 5));
         assert_eq!(Settings::from_xml("", Some("")).sleep_minutes, 5);
+        let off = |v: &str| Settings::from_xml(&format!("<Setting name=\"AutoPowerOffTimeout\">{v}</Setting>"), Some("")).off_minutes;
+        assert_eq!((off("30"), off("0"), off("x")), (30, 0, 180));
+        assert_eq!(Settings::from_xml("", Some("")).off_minutes, 180);
     }
 
     #[test]
