@@ -13,8 +13,10 @@ const FIRST: f64 = 600.0;
 const EVERY: f64 = 3600.0;
 const LINES: u32 = 24;
 
-/// Per state: name, times entered, microseconds in it.
-type Sample = (f64, Vec<(String, u64, u64)>);
+/// When (seconds running, without deep sleep, and since boot), then per state: name, times
+/// entered, microseconds in it. The states' counters stand still in deep sleep, so the
+/// shares are of the time running; the time in deep sleep is said apart.
+type Sample = ((f64, f64), Vec<(String, u64, u64)>);
 
 pub struct Idle {
     last: Option<Sample>,
@@ -56,12 +58,22 @@ fn read(now: f64) -> Option<Sample> {
             Some((read_file(&format!("{dir}/name"))?, number("usage")?, number("time")?))
         })
         .collect();
-    (!states.is_empty()).then_some((now, states))
+    (!states.is_empty()).then_some(((running(), now), states))
 }
 
-/// E.g. "menu, over 600 s: WFI 12.0% 8.0/s, RAM_SR 85.0% 1.0/s, awake 3.0%".
+/// Seconds since boot, without the time in deep sleep (CLOCK_MONOTONIC).
+fn running() -> f64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+}
+
+/// E.g. "menu, over 600 s: WFI 12.0% 8.0/s, RAM_SR 85.0% 1.0/s, awake 3.0%", and
+/// "; besides 3358 s in deep sleep" after one.
 fn report(governor: &str, last: &Sample, now: &Sample) -> String {
-    let seconds = now.0 - last.0;
+    let seconds = now.0 .0 - last.0 .0;
+    let slept = (now.0 .1 - last.0 .1) - seconds;
+    let besides = if slept >= 1.0 { format!("; besides {slept:.0} s in deep sleep") } else { String::new() };
     if seconds <= 0.0 || last.1.len() != now.1.len() {
         return format!("{governor}, no comparison");
     }
@@ -72,7 +84,7 @@ fn report(governor: &str, last: &Sample, now: &Sample) -> String {
         idle += share;
         parts.push(format!("{name} {share:.1}% {:.1}/s", usage.saturating_sub(*usage0) as f64 / seconds));
     }
-    format!("{governor}, over {seconds:.0} s: {}, awake {:.1}%", parts.join(", "), (100.0 - idle).max(0.0))
+    format!("{governor}, over {seconds:.0} s: {}, awake {:.1}%{besides}", parts.join(", "), (100.0 - idle).max(0.0))
 }
 
 #[cfg(test)]
@@ -80,13 +92,21 @@ mod tests {
     use super::*;
 
     fn sample(at: f64, wfi: (u64, u64), sr: (u64, u64)) -> Sample {
-        (at, vec![("WFI".into(), wfi.0, wfi.1), ("RAM_SR".into(), sr.0, sr.1)])
+        ((at, at), vec![("WFI".into(), wfi.0, wfi.1), ("RAM_SR".into(), sr.0, sr.1)])
     }
 
     #[test]
     fn shares_and_rates() {
         let (a, b) = (sample(10.0, (100, 1_000_000), (5, 0)), sample(610.0, (4900, 73_000_000), (605, 510_000_000)));
         assert_eq!(report("menu", &a, &b), "menu, over 600 s: WFI 12.0% 8.0/s, RAM_SR 85.0% 1.0/s, awake 3.0%");
+    }
+
+    #[test]
+    fn deep_sleep_is_left_out() {
+        let a = sample(10.0, (100, 1_000_000), (5, 0));
+        let mut b = sample(610.0, (4900, 73_000_000), (605, 510_000_000));
+        b.0 .1 += 3358.4;
+        assert_eq!(report("menu", &a, &b), "menu, over 600 s: WFI 12.0% 8.0/s, RAM_SR 85.0% 1.0/s, awake 3.0%; besides 3358 s in deep sleep");
     }
 
     #[test]

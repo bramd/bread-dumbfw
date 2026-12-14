@@ -576,7 +576,8 @@ Chosen:
   power-down: automatic self-refresh is broken there while running (erratum 59.4.3 in
   the datasheet). The menu governor: in 180 s windows on the BI 40X it kept the DDR in
   power-down 97-99% of the time, teo 91-96%, with the CPU awake 0.3-1%. The log has a
-  line an hour with the share of time in each state.
+  line an hour with the share of time in each state, of the time running: deep sleep is
+  said apart.
 - **The system timer on a TC block**, as in stock's DT, instead of the PIT alone. The PIT
   only ticks every 10 ms: it woke the CPU 100 times a second, also when idle, and its
   clock was too coarse to measure an idle period. The TC block fires only when a timer
