@@ -136,7 +136,7 @@ fn describe(r: &[Option<u8>]) -> String {
     let mut parts = Vec::new();
     if let Some(s) = get(REG_STATUS) {
         const CHARGE: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
-        parts.push(format!("{}, {}", source_name(s), CHARGE[(s >> 3 & 3) as usize]));
+        parts.push(format!("{}, {}", source_name(s), CHARGE[((s >> 3) & 3) as usize]));
     }
     if let Some(v) = get(REG_INPUT) {
         parts.push(format!("input limit {} mA", input_ma(v)));
@@ -245,10 +245,11 @@ impl Charger {
             let mut regs: Vec<Option<u8>> = REPORTED.map(|i| chip.read(i)).collect();
             regs[REG_FAULT as usize] = fault; // read again, it is already cleared
             log.push(format!("charger: {}", describe(&regs)));
-        } else if self.report_at.is_none() && (changed || (minute && status.is_some_and(|s| s & POWER_GOOD != 0))) {
-            if set_bits(chip, REG_ADC, ADC_START, ADC_START) == Some(true) {
-                self.report_at = Some(now + ADC_TIME);
-            }
+        } else if self.report_at.is_none()
+            && (changed || (minute && status.is_some_and(|s| s & POWER_GOOD != 0)))
+            && set_bits(chip, REG_ADC, ADC_START, ADC_START) == Some(true)
+        {
+            self.report_at = Some(now + ADC_TIME);
         }
         log
     }
@@ -336,11 +337,11 @@ impl Charger {
         let Some(part) = chip.read(REG_PART) else {
             return self.fail(log, "charger: no answer from the charger chip".into());
         };
-        if part >> 3 & 7 != 7 {
+        if (part >> 3) & 7 != 7 {
             // A garbled read is not a verdict: only a few steps in a row are.
             self.odd_part += 1;
             if self.odd_part >= ODD_PART_STEPS {
-                log.push(format!("charger: not the BQ25895 we know (part number {}, register 0x14 is 0x{part:02x}): left alone", part >> 3 & 7));
+                log.push(format!("charger: not the BQ25895 we know (part number {}, register 0x14 is 0x{part:02x}): left alone", (part >> 3) & 7));
                 self.unknown = true;
             }
             return;
@@ -704,7 +705,7 @@ mod tests {
         assert_eq!(r[0x04] & 0x7f, 31, "1984 mA");
         assert_eq!(3840 + 16 * (r[0x06] >> 2) as u32, 4096, "mV");
         assert_eq!(r[0x05], 0x01, "64 mA pre-charge, 128 mA termination");
-        assert_eq!(3000 + 100 * (r[0x03] >> 1 & 7) as u32, 3300, "mV");
+        assert_eq!(3000 + 100 * ((r[0x03] >> 1) & 7) as u32, 3300, "mV");
         assert_eq!(r[0x03] & 0x31, 0x30, "OTG and charging left on, reserved bit 0");
         assert_eq!(r[0x08] & 3, 3, "120 C");
         assert_eq!(4550 + 64 * (r[0x0a] >> 4) as u32, 4998, "mV");

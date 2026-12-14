@@ -173,7 +173,7 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
         0x13 if len >= 1 => {
             // Handle and count per link, as the kernel reads them (hci_comp_pkts_info).
             let n = p[0] as usize;
-            (n >= 1 && len >= 1 + 4 * n).then_some(())?;
+            (n >= 1 && len > 4 * n).then_some(())?;
             Some(Note::Sent((0..n).map(|i| (h16(p, 1 + 4 * i) & 0x0fff, h16(p, 3 + 4 * i) as u32)).collect()))
         }
         0x14 if len >= 6 => {
@@ -345,7 +345,7 @@ impl Monitor {
 
     fn acl(&mut self, received: bool, p: &[u8], notes: &mut Vec<(u16, String)>) {
         let handle = h16(p, 0) & 0x0fff;
-        let start = h16(p, 0) >> 12 & 3 != 1;
+        let start = (h16(p, 0) >> 12) & 3 != 1;
         let len = h16(p, 2) as usize;
         let data = &p[4..p.len().min(4 + len)];
         // Fragments after the first count for the channel last seen on the link.
@@ -576,7 +576,7 @@ impl Trace {
             },
             // Data: the ACL and L2CAP headers; signalling whole.
             4 | 5 if p.len() >= 4 => {
-                let start = h16(p, 0) >> 12 & 3 != 1;
+                let start = (h16(p, 0) >> 12) & 3 != 1;
                 if !(start && p.len() >= 8 && h16(p, 6) == 1) {
                     keep = keep.min(if start { 8 } else { 4 });
                 }
@@ -619,7 +619,7 @@ impl Trace {
             self.full = true;
             return;
         }
-        let flags = ((device as u32) << 16 | opcode as u32).to_be_bytes();
+        let flags = (((device as u32) << 16) | opcode as u32).to_be_bytes();
         let time = (BTSNOOP_EPOCH + at).to_be_bytes();
         let (whole, kept) = ((packet.len() as u32).to_be_bytes(), (p.len() as u32).to_be_bytes());
         for part in [&whole[..], &kept[..], &flags[..], &[0; 4][..], &time[..], &p[..]] {

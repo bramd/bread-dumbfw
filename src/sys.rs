@@ -83,7 +83,7 @@ pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
 
 /// _IOC from the kernel's asm-generic/ioctl.h.
 pub(crate) const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
-    dir << 30 | (size as u32) << 16 | kind << 8 | nr
+    (dir << 30) | ((size as u32) << 16) | (kind << 8) | nr
 }
 
 const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);

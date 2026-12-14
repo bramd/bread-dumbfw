@@ -1068,7 +1068,7 @@ fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>)
         if !clear || sys::i2c_write_byte(chip, 9, usbc::INTERRUPT_STATUS).is_err() {
             break;
         }
-        if sys::i2c_read_byte(chip, 9).map_or(true, |r| r & usbc::INTERRUPT_STATUS == 0) {
+        if sys::i2c_read_byte(chip, 9).is_none_or(|r| r & usbc::INTERRUPT_STATUS == 0) {
             break;
         }
     }

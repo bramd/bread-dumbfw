@@ -219,29 +219,29 @@ pub fn run(argv: &[&str]) -> Option<String> {
 
 /// Same contract as leaven's clear-bootinprod: only 0 or 1 is expected, and the
 /// value is read back after writing.
-pub fn set_bootinprod(value: &str) -> Result<(), ()> {
+pub fn set_bootinprod(value: &str) -> bool {
     let get = ["/usr/sbin/fw_printenv", "-n", "bootinprod"];
     let Some(cur) = run(&get) else {
         say("fw_printenv bootinprod failed");
-        return Err(());
+        return false;
     };
     if cur != "0" && cur != "1" {
         say!("unexpected bootinprod={cur}; left unchanged");
-        return Err(());
+        return false;
     }
     if cur == value {
-        return Ok(());
+        return true;
     }
     if run(&["/usr/sbin/fw_setenv", "bootinprod", value]).is_none() {
         say!("fw_setenv bootinprod {value} failed");
-        return Err(());
+        return false;
     }
     sys::sync();
     if run(&get).as_deref() != Some(value) {
         say!("bootinprod did not change to {value}");
-        return Err(());
+        return false;
     }
-    Ok(())
+    true
 }
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
@@ -285,7 +285,7 @@ pub fn reader_init() {
         }
         msleep(10);
     }
-    if set_bootinprod("0").is_err() {
+    if !set_bootinprod("0") {
         show("err env");
         say("bootinprod NOT cleared: the next power-on may boot the stick again");
         msleep(3000);
@@ -310,8 +310,8 @@ fn load_text(stat: &str, disks: &str) -> String {
     if let [user, nice, system, idle, iowait, rest @ ..] = &cpu[..] {
         let busy = user + nice + system + rest.iter().take(3).sum::<u64>();
         let total = busy + idle + iowait;
-        if total > 0 {
-            parts.push(format!("cpu busy {}%, waiting for disks {}%", busy * 100 / total, iowait * 100 / total));
+        if let (Some(busy), Some(waiting)) = ((busy * 100).checked_div(total), (iowait * 100).checked_div(total)) {
+            parts.push(format!("cpu busy {busy}%, waiting for disks {waiting}%"));
         }
     }
     for line in disks.lines() {

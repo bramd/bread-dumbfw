@@ -428,7 +428,7 @@ fn main() {
                 show_for(&format!("dot8 {s}"), 800);
             }
             if scan != Some(DOT8_SCAN) {
-                let _ = writeln!(t.log, "dot 8 is scan {}, leaven documents {DOT8_SCAN}", scan.map_or(0, |s| s));
+                let _ = writeln!(t.log, "dot 8 is scan {}, leaven documents {DOT8_SCAN}", scan.unwrap_or(0));
             }
             show_for("dot8 skips a key", 2500);
             t.flush_log();

@@ -238,7 +238,7 @@ fn copy_image(src: &str, name: &str, sums: &[(String, String)], active: Option<&
     })
     .and_then(|_| mounted(true, || check_files(&dir, sums, feed).map_err(|e| format!("after copying: {e}"))));
     if copied.is_err() {
-        let _ = mounted(false, || Ok(drop(fs::remove_dir_all(&dir))));
+        let _ = mounted(false, || fs::remove_dir_all(&dir).map_err(|e| e.to_string()));
     }
     sys::sync();
     copied

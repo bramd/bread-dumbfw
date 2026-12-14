@@ -101,12 +101,12 @@ fn readable(f: &File, timeout: Duration) -> io::Result<bool> {
 }
 
 /// One packet, or None when none came in time. An empty one means the peer closed.
-pub fn receive(f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+pub fn receive(mut f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
     if !readable(f, timeout)? {
         return Ok(None);
     }
     let mut buf = vec![0; 2048];
-    let n = (&*f).read(&mut buf)?;
+    let n = f.read(&mut buf)?;
     buf.truncate(n);
     Ok(Some(buf))
 }
@@ -323,12 +323,12 @@ pub(crate) fn hci_socket(device: u16, channel: u16, flags: libc::c_int) -> io::R
 }
 
 /// Sends an HCI command on a raw socket. The answer is an event, for whoever listens.
-pub fn hci_command(socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
+pub fn hci_command(mut socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
     let mut packet = vec![1]; // a command
     packet.extend(opcode.to_le_bytes());
     packet.push(params.len() as u8);
     packet.extend(params);
-    (&*socket).write_all(&packet)
+    socket.write_all(&packet)
 }
 
 pub const QOS_SETUP: u16 = 0x0807;
@@ -501,7 +501,7 @@ impl Echo {
                 return Err(io::ErrorKind::ConnectionReset.into());
             }
             if p.len() >= 4 && p[0] == ANSWER && p[1] == self.ident {
-                return Ok(Some(begin.elapsed()).filter(|_| p[4..] == *data));
+                return Ok((p[4..] == *data).then(|| begin.elapsed()));
             }
         }
         Ok(None)
