@@ -96,11 +96,11 @@ pub fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
     ioctl(&File::open(dev)?, BLKROSET, &mut on)
 }
 
-/// Opens /dev/watchdog with a 15 s timeout where the driver allows it (softdog's
+/// Opens /dev/watchdog with a 30 s timeout where the driver allows it (softdog's
 /// default is 60 s). Every write then restarts the countdown.
 pub fn open_watchdog() -> Option<File> {
     let f = std::fs::OpenOptions::new().write(true).open("/dev/watchdog").ok()?;
-    let mut timeout: libc::c_int = 15;
+    let mut timeout: libc::c_int = 30;
     let _ = ioctl(&f, WDIOC_SETTIMEOUT, &mut timeout);
     Some(f)
 }
@@ -401,6 +401,43 @@ fn gpio_line(chip: &str, line: u32, config: impl Fn(&mut GpioV2LineRequest)) -> 
 }
 
 /// An input line whose falling edges wake a `poll`: its file is readable then.
+/// The kernel's messages about devices that come and go (uevents), as udev gets them.
+pub struct Uevents(File);
+
+impl Uevents {
+    pub fn open() -> Option<Uevents> {
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT) };
+        if fd < 0 {
+            return None;
+        }
+        let f = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        (addr.nl_family, addr.nl_groups) = (libc::AF_NETLINK as libc::sa_family_t, 1);
+        let size = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+        if unsafe { libc::bind(fd, &addr as *const _ as *const libc::sockaddr, size) } < 0 {
+            return None;
+        }
+        Some(Uevents(f))
+    }
+
+    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// Takes the messages waiting; returns whether one was about a disk or partition.
+    pub fn take_block(&self) -> bool {
+        let mut block = false;
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = raw_read(&self.0, &mut buf) {
+            if n == 0 {
+                break;
+            }
+            block |= buf[..n].split(|&b| b == 0).any(|f| f == b"SUBSYSTEM=block");
+        }
+        block
+    }
+}
+
 pub struct GpioFalling(File);
 
 impl GpioFalling {

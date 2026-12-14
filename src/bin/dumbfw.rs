@@ -803,7 +803,7 @@ fn usbc_back_to_port_pin() {
 }
 
 /// Before a reboot or power-off.
-/// The watchdog is fed between the steps: together they can take longer than its 15 s.
+/// The watchdog is fed between the steps: together they can take longer than its 30 s.
 fn finish_up() {
     feed_watchdog();
     within(2, "USB-C", usbc_back_to_port_pin);
@@ -824,7 +824,7 @@ fn finish_up() {
     msleep(100); // for the chip to lose its power
 }
 
-/// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 15 s later.
+/// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 30 s later.
 static WATCHDOG: Mutex<Option<File>> = Mutex::new(None);
 
 /// The main loop sleeps up to a second when nothing is pending: other threads wake it for
@@ -843,8 +843,9 @@ fn wake_main() {
 
 /// Seconds between reads of the battery, the charger and the USB-C chip without interrupts.
 const MINUTE: f64 = 60.0;
-/// Seconds between passes for what needs no hurry; well within the watchdog's 15 s.
-const HOUSEKEEPING: f64 = 5.0;
+/// Seconds between passes for what needs no hurry (the shared beat); the watchdog's 30 s
+/// leave room for two missed.
+const HOUSEKEEPING: f64 = dumbfw::BEAT;
 
 fn feed_watchdog() {
     if let Some(w) = WATCHDOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -1331,8 +1332,9 @@ fn main() {
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
     let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
     let mut cable_at_start = None;
-    // Each minute the battery, the charger and the USB-C chip; every few seconds what
-    // needs no hurry (and the watchdog); each second the clock while it shows.
+    // Each minute the battery, the charger and the USB-C chip; on the shared beat what
+    // needs no hurry (and the watchdog); each second the clock while it shows. Minute and
+    // beat fall on whole multiples since boot, together with the Bluetooth thread's.
     let (mut next_minute, mut next_house, mut next_tick) = (0.0, 0.0, 0.0);
     let mut usbc_offer = None;
     // Once more when Bluetooth has started too.
@@ -1356,6 +1358,13 @@ fn main() {
     // charging is done or a fault comes, as in stock's DT.
     let charger_irq = charger.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 0));
     say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
+    // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
+    // the beat. Once at the start too, for one that came during boot.
+    let uevents = if is_reader { sys::Uevents::open() } else { None };
+    if is_reader && uevents.is_none() {
+        say("no uevents: a stick is looked for on the beat");
+    }
+    let mut stick_check = true;
     let mut settling = false;
     loop {
         feed_watchdog();
@@ -1370,6 +1379,7 @@ fn main() {
             libc::pollfd { fd: usbc_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: charger_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: uevents.as_ref().map_or(-1, |u| u.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
         // Until the next thing to do; a quarter of a second while keys, timers or USB need
         // watching.
@@ -1396,9 +1406,12 @@ fn main() {
         if let Some(line) = charger_irq.as_ref().filter(|_| charger_changed) {
             line.take();
         }
+        if p[6].revents & libc::POLLIN != 0 {
+            stick_check |= uevents.as_ref().is_some_and(|u| u.take_block());
+        }
         let minute = now() >= next_minute;
         if minute {
-            next_minute = now() + MINUTE;
+            next_minute = dumbfw::next_beat(now(), MINUTE);
         }
         if p[0].revents & libc::POLLIN != 0 {
             let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
@@ -1613,10 +1626,10 @@ fn main() {
                 (usb_up, usb_changed) = (true, now());
             }
         }
-        // Every few seconds: input devices that came late, the idle log, a stick for the log.
+        // On the beat: input devices that came late, the idle log.
         let house = now() >= next_house;
         if house {
-            next_house = now() + HOUSEKEEPING;
+            next_house = dumbfw::next_beat(now(), HOUSEKEEPING);
             if keypad.is_none() {
                 keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
                 if keypad.is_some() {
@@ -1634,18 +1647,19 @@ fn main() {
                 }
             }
             idle.step(now());
-            // A stick plugged in later gets the whole session's log, so what happened
-            // while a PC was connected can be read too.
-            if is_reader {
-                if !dumbfw::any_usb_disk() {
-                    log_saved = false;
-                } else if !log_saved && dumbfw::mount_stick() {
-                    save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
-                    sys::umount(STICK);
-                    sys::sync();
-                    log_saved = true;
-                    notice("log saved");
-                }
+            stick_check |= uevents.is_none();
+        }
+        // A stick plugged in later gets the whole session's log, so what happened while a
+        // PC was connected can be read too.
+        if is_reader && std::mem::take(&mut stick_check) {
+            if !dumbfw::any_usb_disk() {
+                log_saved = false;
+            } else if !log_saved && dumbfw::mount_stick() {
+                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
+                sys::umount(STICK);
+                sys::sync();
+                log_saved = true;
+                notice("log saved");
             }
         }
         // Battery and charger: each minute, on the interrupts, and for the charger's report.

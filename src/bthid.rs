@@ -255,9 +255,13 @@ const STUCK: Duration = Duration::from_secs(1);
 /// While channels open, devices ask or output waits: how often the thread looks, as their
 /// own timers are not counted.
 const BUSY_WAIT: Duration = Duration::from_millis(250);
-/// Otherwise it sleeps until its next timer or something happens, but at least this often,
-/// in case something was missed.
-const IDLE_WAIT: Duration = Duration::from_secs(30);
+/// Otherwise it sleeps until its next timer or something happens, but wakes on the shared
+/// beat (see `crate::BEAT`) in case something was missed: with the main loop, at once.
+fn until_beat() -> Duration {
+    let now = crate::now();
+    // A millisecond after it, so that the beat has passed when it wakes.
+    Duration::from_secs_f64(crate::next_beat(now, crate::BEAT) - now) + Duration::from_millis(1)
+}
 const WAITING: usize = 64;
 
 impl Outbox {
@@ -707,7 +711,7 @@ impl Session {
         }
         let now = Instant::now();
         let looking = self.target.as_ref().is_some_and(|t| self.tries < TRIES && self.client(t).is_none());
-        wait_until(now, [
+        wait_until(now, until_beat(), [
             looking.then_some(self.next_try),
             // No slots: calls refused after a while; a failed switch of that tried again.
             self.nobody_since.filter(|_| !self.unreachable).map(|t| t + UNREACHABLE_AFTER),
@@ -1186,9 +1190,9 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
     }])
 }
 
-/// Until the nearest deadline still ahead, at most `IDLE_WAIT`.
-fn wait_until(now: Instant, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
-    deadlines.into_iter().flatten().filter(|t| *t > now).map(|t| t - now).fold(IDLE_WAIT, Duration::min)
+/// Until the nearest deadline still ahead, at most `most`.
+fn wait_until(now: Instant, most: Duration, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
+    deadlines.into_iter().flatten().filter(|t| *t > now).map(|t| t - now).fold(most, Duration::min)
 }
 
 #[cfg(test)]
@@ -1198,10 +1202,10 @@ mod tests {
     fn waits_for_the_nearest_deadline_ahead() {
         let now = Instant::now();
         let s = Duration::from_secs;
-        assert_eq!(wait_until(now, []), IDLE_WAIT);
-        assert_eq!(wait_until(now, [None, Some(now + s(5)), Some(now + s(2))]), s(2));
+        assert_eq!(wait_until(now, s(10), []), s(10));
+        assert_eq!(wait_until(now, s(10), [None, Some(now + s(5)), Some(now + s(2))]), s(2));
         // Passed deadlines don't make it spin; at most the idle wait.
-        assert_eq!(wait_until(now, [Some(now), Some(now + s(600))]), IDLE_WAIT);
+        assert_eq!(wait_until(now, s(10), [Some(now), Some(now + s(600))]), s(10));
     }
 
     #[test]

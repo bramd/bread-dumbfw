@@ -259,7 +259,7 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
    go. Pressing power again starts stock.
 
-If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
+If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock. At 2% battery with no cable attached, read twice
@@ -578,11 +578,18 @@ Chosen:
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
   floated, pulled up.
 - **The main loop** sleeps until an event or its next timer: each second only while the
-  clock shows, otherwise up to 5 s (the watchdog); a quarter of a second only while a key
-  is down, a chord or USB is settling.
+  clock shows, otherwise up to 10 s (the watchdog, 30 s); a quarter of a second only while
+  a key is down, a chord or USB is settling. A stick for the log is noticed through the
+  kernel's device messages (uevents), not by looking.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
   something else (a slot, pairing, a key press). It still looks every quarter of a
   second while channels open or data waits.
+- **One beat for the safety nets:** the main loop's 10 s and the Bluetooth thread's look
+  in case something was missed fall on the same moments (whole multiples of 10 s since
+  boot), and the minute's reads of battery, charger and USB-C on one of them: the CPU
+  wakes once for all of them.
+- **Asking the radio chip about links** soon after a link comes, then hourly instead of
+  each 10 s: with quiet links that was all the traffic on its serial line.
 
 Not chosen, for later:
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus

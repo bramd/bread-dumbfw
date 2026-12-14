@@ -54,6 +54,15 @@ pub fn now() -> f64 {
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
 }
 
+/// The shared rhythm of the safety nets (seconds): the main loop and the Bluetooth thread
+/// wake on its beats, counted from boot, so the CPU wakes once for both.
+pub const BEAT: f64 = 10.0;
+
+/// The first time after `now` that is a whole number of `every` since boot.
+pub fn next_beat(now: f64, every: f64) -> f64 {
+    ((now / every).floor() + 1.0) * every
+}
+
 pub fn msleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
@@ -415,6 +424,15 @@ pub fn install_panic_hook(cleanup: fn()) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn beats_fall_on_whole_multiples() {
+        use super::next_beat;
+        assert_eq!(next_beat(0.0, 10.0), 10.0);
+        assert_eq!(next_beat(9.999, 10.0), 10.0);
+        assert_eq!(next_beat(10.0, 10.0), 20.0);
+        assert_eq!(next_beat(61.5, 60.0), 120.0);
+    }
+
     #[test]
     fn load() {
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n";
