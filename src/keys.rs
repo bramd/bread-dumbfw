@@ -160,13 +160,13 @@ impl Keys {
         }
     }
 
-    /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
-    /// the active slot. On USB there is nothing to pair.
     /// Whether a key is down or a chord waits for its time: the main loop then looks often.
     pub fn busy(&self) -> bool {
         self.scan_down.contains(&true) || self.slot_key.is_some() || self.upgrade_chord.is_some() || self.bluetooth_chord.is_some()
     }
 
+    /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
+    /// the active slot. On USB there is nothing to pair.
     fn bluetooth_chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
         match self.bluetooth_chord.take() {
             Some(since) if time - since >= PAIRING_HOLD => {

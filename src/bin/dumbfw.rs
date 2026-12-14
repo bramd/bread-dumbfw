@@ -44,6 +44,8 @@ const STARTING: f64 = 10.0;
 /// On the stick: try deep sleep, once, this long after starting.
 const SLEEP_TEST: &str = "dumbfw-sleep-test";
 const SLEEP_TEST_AFTER: f64 = 20.0;
+/// An empty battery is read again this much later, and the reader switches off if it still is.
+const EMPTY_AGAIN: f64 = 10.0;
 
 
 struct Model {
@@ -83,7 +85,6 @@ struct Shared {
     shown: Option<[u8; 40]>,        // on the cells now
     display_failed: bool,           // the last write
     display_retry: (f64, f64),      // after a failed write: when to try again, and the wait after that
-    host_alive: bool,               // on USB: took or sent a report since the last disconnect
     wrong_role: bool,               // of the USB-C port
     info: Info,
     settings: Settings,
@@ -115,7 +116,6 @@ impl Shared {
             shown: None,
             display_failed: false,
             display_retry: (0.0, 1.0),
-            host_alive: false,
             wrong_role: false,
             info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
             settings,
@@ -150,9 +150,10 @@ impl Shared {
 
     /// The next time the main loop has something to do for this state.
     fn due(&self) -> f64 {
-        let retry = if self.display_failed { self.display_retry.0 } else { f64::INFINITY };
+        // Asleep, the cells aren't written, so no retry either.
+        let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
-        [self.sleep.due_at(now()), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// Whether the cells show the running clock, which then needs a refresh each second.
@@ -497,6 +498,8 @@ fn with_chip(st: &mut Shared, busy: &'static str, work: impl FnOnce() + Send + '
     std::thread::spawn(move || {
         work();
         fw().state.lock().unwrap().bluetooth_busy = None;
+        // For the status line, and a deep sleep that waited for it.
+        wake_main();
     });
 }
 
@@ -843,7 +846,7 @@ fn finish_up() {
 /// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 30 s later.
 static WATCHDOG: Mutex<Option<File>> = Mutex::new(None);
 
-/// The main loop sleeps up to a second when nothing is pending: other threads wake it for
+/// The main loop sleeps until its next timer, at most the beat: other threads wake it for
 /// what it must do sooner.
 static MAIN_WAKE: OnceLock<Option<(File, File)>> = OnceLock::new();
 
@@ -857,7 +860,8 @@ fn wake_main() {
     }
 }
 
-/// Seconds between reads of the battery, the charger and the USB-C chip without interrupts.
+/// Seconds between reads of the battery, the charger and the USB-C chip, besides their
+/// interrupts.
 const MINUTE: f64 = 60.0;
 /// Seconds between passes for what needs no hurry (the shared beat); the watchdog's 30 s
 /// leave room for two missed.
@@ -913,7 +917,6 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         (_, [id, ..]) => return say_seldom!("ignored {} report {id} ({} bytes)", if feature { "feature" } else { "output" }, r.len()),
     };
     let mut st = fw().state.lock().unwrap();
-    st.host_alive |= from == Target::Usb;
     let new = st.hosts.write(from, cells.0, cells.1);
     if st.host_view() && st.hosts.active() == from {
         if new {
@@ -976,7 +979,6 @@ impl Firmware for Real {
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.hosts.set_connected(Target::Usb, connected);
-        st.host_alive &= connected;
         (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
     }
 
@@ -1521,14 +1523,15 @@ fn main() {
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
         let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
         // Only while ahead: a cable can hold it off, and then any pass looks again.
+        let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
-        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due(), sleep_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due(), sleep_test_due, empty_again].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
         let woken = p[4].revents & libc::POLLIN != 0;
         if woken {
-            let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 64]));
+            let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 4096]));
         }
         let usbc_changed = p[3].revents & libc::POLLIN != 0;
         if let Some(line) = usbc_irq.as_ref().filter(|_| usbc_changed) {
@@ -1749,25 +1752,20 @@ fn main() {
             }
             if a != last_attach {
                 say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
-                // The UDC has no VBUS line in our DT, so it never sees the cable go:
-                // the USB-C controller reporting nothing attached is our disconnect.
+                // The UDC has no VBUS line in our DT, so it never sees the cable come or go:
+                // its pull-up follows the USB-C chip instead. A PC then sees the reader leave,
+                // and connects again with the next cable; a charger is never taken for a PC.
+                if a >= 0 {
+                    if let Err(e) = usb::soft_connect(a == 2) {
+                        say!("USB: {}: {e}", if a == 2 { "connect" } else { "disconnect" });
+                    }
+                }
                 // The cable is gone, so no settling time: beep now.
                 if a == 0 && usb_up {
                     (usb_up, usb_changed) = (false, 0.0);
                     keys.set_usb(&mut Real, false, false);
                 }
                 last_attach = a;
-            }
-            // The PC never left: no new connection follows, but it still takes or sends reports.
-            let alive = {
-                let st = fw().state.lock().unwrap();
-                !st.hosts.connected(Target::Usb) && st.host_alive
-            };
-            if a == 2 && alive {
-                say("usb still connected");
-                keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
-                mark_keys_dirty();
-                (usb_up, usb_changed) = (true, now());
             }
         }
         // On the beat: input devices that came late, the idle log.
@@ -1806,10 +1804,15 @@ fn main() {
                 notice("log saved");
             }
         }
-        // Battery and charger: each minute, on the interrupts, and for the charger's report.
-        let chips = minute || usbc_changed || charger_changed || now() >= charge_control.due();
+        // Battery and charger: each minute, on the interrupts, for the charger's report, and
+        // again soon when the battery seems empty.
+        let chips = minute || usbc_changed || charger_changed || now() >= charge_control.due() || now() >= empty_again;
         if chips {
             let charge = battery(gauge.as_ref());
+            // Unreadable: not empty either, or this pass would come again at once.
+            if charge.is_none() {
+                empty_since = None;
+            }
             if let Some(b) = charge {
                 if last_battery != Some(b) {
                     say!("battery {b}%");
@@ -1818,7 +1821,7 @@ fn main() {
                 // Stop cleanly before the battery's own protection cuts power, after two reads
                 // in a row; not while a cable may be charging it.
                 empty_since = if b <= 2 && last_attach == 0 { empty_since.or(Some(now())) } else { None };
-                if empty_since.is_some_and(|t| now() - t >= 10.0) {
+                if empty_since.is_some_and(|t| now() - t >= EMPTY_AGAIN) {
                     power_off("battery empty", route);
                 }
                 // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.

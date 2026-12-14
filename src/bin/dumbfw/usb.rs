@@ -106,6 +106,13 @@ pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
     }
 }
 
+/// The controller's pull-up on or off, as if the cable came or went: the controller has no
+/// VBUS line, so it never sees that itself.
+pub(super) fn soft_connect(on: bool) -> std::io::Result<()> {
+    let udc = fs::read_dir("/sys/class/udc")?.find_map(|e| e.ok()).ok_or(std::io::ErrorKind::NotFound)?;
+    fs::write(udc.path().join("soft_connect"), if on { "connect" } else { "disconnect" })
+}
+
 fn open_ep(n: u32) -> Option<File> {
     OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep{n}")).ok()
 }
@@ -133,12 +140,11 @@ pub(super) fn in_thread() {
             st.usb_keys_report()
         };
         // The same standard report again isn't sent, as over Bluetooth. HumanWare's goes as
-        // always: it is how we notice the host is there.
+        // always.
         if r[0] == REP_STANDARD && last.as_ref() == Some(&r) {
             continue;
         }
         if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
-            fw().state.lock().unwrap().host_alive = true;
             last = Some(r);
         } else {
             last = None;

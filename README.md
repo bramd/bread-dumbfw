@@ -146,7 +146,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    status line appears.
 2. Connect the PC. The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader beeps rising for
-   connected and falling for disconnected. Disconnected, the status line returns.
+   connected and falling for disconnected. Disconnected, the status line returns. The USB
+   controller has no VBUS line, so it follows the USB-C chip: without a cable its pull-up
+   is off, and a PC connects anew with each cable; a charger is never taken for one.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the

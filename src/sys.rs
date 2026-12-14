@@ -401,7 +401,6 @@ fn gpio_line(chip: &str, line: u32, config: impl Fn(&mut GpioV2LineRequest)) -> 
     None
 }
 
-/// An input line whose falling edges wake a `poll`: its file is readable then.
 /// The kernel's messages about devices that come and go (uevents), as udev gets them.
 pub struct Uevents(File);
 
@@ -425,20 +424,23 @@ impl Uevents {
         self.0.as_raw_fd()
     }
 
-    /// Takes the messages waiting; returns whether one was about a disk or partition.
+    /// Takes the messages waiting; returns whether one was about a disk or partition, or
+    /// some may have been lost (a full buffer), so a look is needed anyway.
     pub fn take_block(&self) -> bool {
         let mut block = false;
         let mut buf = [0u8; 8192];
-        while let Ok(n) = raw_read(&self.0, &mut buf) {
-            if n == 0 {
-                break;
+        loop {
+            match raw_read(&self.0, &mut buf) {
+                Ok(0) => return block,
+                Ok(n) => block |= buf[..n].split(|&b| b == 0).any(|f| f == b"SUBSYSTEM=block"),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return block,
+                Err(_) => return true,
             }
-            block |= buf[..n].split(|&b| b == 0).any(|f| f == b"SUBSYSTEM=block");
         }
-        block
     }
 }
 
+/// An input line whose falling edges wake a `poll`: its file is readable then.
 pub struct GpioFalling(File);
 
 impl GpioFalling {
