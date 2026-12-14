@@ -18,6 +18,7 @@ What is here:
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
+| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
@@ -250,7 +251,20 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    doesn't count. Any key wakes them from that and does nothing else. So do new braille, a
    connection of the slot in use made or lost (also a device that takes over), and a
    charger plugged in or out; another slot's device connects without waking them. Either
-   way only the cells and their voltage are off; USB stays connected.
+   way only the cells and their voltage are off; USB stays connected. A stick plugged in
+   while they are off is only noticed once they are on again.
+
+   **Three minutes after the cells, the reader goes into deep sleep**, as stock does, if
+   nothing is plugged in (BI 40X only). Bluetooth goes off too, so then only power or a
+   cable wakes it, and not a key or new braille.
+
+   **After a longer sleep the reader switches off**, also with a PC or phone connected: the
+   battery would drain almost as fast as in use. The time is stock's "auto power off" (180
+   minutes by default, or never), counted from when the cells went off. Keys and new braille
+   start it again, also while power keeps the cells off. While the battery charges the reader
+   stays on, and the time starts when charging stops. With the sleep timeout set to never,
+   only cells turned off with power count as asleep. Switching off loses the session's log,
+   unless the stick went in first.
 6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to
@@ -376,10 +390,22 @@ resets the reader to stock.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth). Our display driver (`device/drivers/`)
   adds `cells_off` to leaven's: pins down, then the 200 V off, the sequence it
-  already uses at shutdown. On the BI 40X the pins then rise slowly without voltage; stock
+  already uses at shutdown. On the BI 40X it also turns off the cells' 5 V, unless a stick is
+  in: USB-A uses the same. With the 5 V on the pins rise slowly without voltage; stock
   instead sets them all up almost at once, so its sleep is not the sequence in leaven's
   notes on stock's driver. The next write turns them on. A wake-up by key swallows the
   whole chord; holding Home or power still works from sleep.
+- **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
+  The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
+  The wake-up lines are in `device/dts/buttons-bi40.dtsi`: power, the charger and alarm 2 of
+  the DS1337, which at least every hour lets the firmware check the battery and the time to
+  switch off. The log has the fuel gauge's values before and after. If the kernel doesn't
+  sleep, the firmware tries again an hour later.
+  - **Testing it:** put an empty file `dumbfw-sleep-test` on the stick, start dumbfw with
+    nothing else plugged in and leave the stick in. After 20 s the kernel tries each part of
+    going to sleep, and then sleeps for 1 to 2 minutes. The cells show `sleep test ok` or
+    `sleep test failed`. The log is saved before each part, so after a hang it ends with the
+    one that hung. The watchdog doesn't run in deep sleep, so it can't reset the reader then.
 - **Clock:** the BI 40X has a DS1337 on I2C, the other models use the SoC's clock
   (untested), both as in their stock DTs. The kernel sets its own time from it at boot,
   like stock's, and the firmware shows the kernel's. The hardware clock is never set. It
@@ -565,7 +591,9 @@ Chosen:
   and checked, as its datasheet asks), the charger when it finds a source and sets its own
   input limit, power comes or goes, charging is done or a fault comes. Both, and the
   battery, are also read each minute. Other models keep reading their USB-C chip each
-  pass.
+  pass. The USB-C chip's line is read through the GPIO character device; the charger's is
+  an interrupt key of the deep-sleep wake-up device (`buttons-bi40.dtsi`), as it wakes the
+  reader too and a pin can only have one owner.
 - **The BI 40X's USB-C port is device only** (TUSB320 register 0x0A, mode UFP): no more
   role roulette with a PC's USB-C port, no retries, and the reader never powers that
   port. Sticks go into the USB-A port, which is where U-Boot boots from and where the

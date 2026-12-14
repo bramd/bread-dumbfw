@@ -67,6 +67,7 @@ for codec in $codecs; do
     grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
+grep -q sama5d3-macb "$WORK/dev-kernel/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dtb" || { echo "no Ethernet node: deep sleep would only be standby" >&2; exit 1; }
 for codec in $codecs; do
     ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
 done

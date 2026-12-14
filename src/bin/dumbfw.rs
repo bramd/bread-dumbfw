@@ -21,7 +21,7 @@ use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS,
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
-use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -41,6 +41,9 @@ const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
 /// remembered slot.
 const STARTING: f64 = 10.0;
+/// On the stick: try deep sleep, once, this long after starting.
+const SLEEP_TEST: &str = "dumbfw-sleep-test";
+const SLEEP_TEST_AFTER: f64 = 20.0;
 
 
 struct Model {
@@ -86,11 +89,12 @@ struct Shared {
     settings: Settings,
     bluetooth: Option<bool>, // whether the chip is on; None without one we know
     bluetooth_busy: Option<&'static str>, // what a thread is doing with the chip
+    bluetooth_after_sleep: bool, // it goes on again when the cells wake from deep sleep
     sleep: Sleep,
 }
 
 impl Shared {
-    fn new(settings: Settings, sleep_after: Option<f64>) -> Shared {
+    fn new(settings: Settings, sleep: Sleep) -> Shared {
         Shared {
             pressed: [0; 256],
             keys_dirty: false,
@@ -117,7 +121,8 @@ impl Shared {
             settings,
             bluetooth: None,
             bluetooth_busy: None,
-            sleep: Sleep::new(sleep_after, now()),
+            bluetooth_after_sleep: false,
+            sleep,
         }
     }
 
@@ -147,7 +152,7 @@ impl Shared {
     fn due(&self) -> f64 {
         let retry = if self.display_failed { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
-        [self.sleep.due_at(), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+        [self.sleep.due_at(now()), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// Whether the cells show the running clock, which then needs a refresh each second.
@@ -159,12 +164,23 @@ impl Shared {
     fn cells_off(&mut self) {
         self.message = None;
         say("cells: asleep");
-        if let Err(e) = dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), "1") {
+        if let Err(e) = cells_power_off() {
             // At least the pins down.
             say!("cells_off failed: {e}");
             if let Some(mut d) = fw().display.as_ref() {
                 let _ = d.write_all(&[0; 40][..cells()]);
             }
+        }
+    }
+
+    /// Bluetooth on again if deep sleep turned it off.
+    fn bluetooth_back(&mut self) {
+        if self.bluetooth_busy.is_none() && std::mem::take(&mut self.bluetooth_after_sleep) {
+            with_chip(self, STARTING_TEXT, || {
+                if !switch_chip(true) {
+                    notice("bluetooth failed");
+                }
+            });
         }
     }
 
@@ -1086,16 +1102,119 @@ fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
     }
 }
 
-/// Runs `work` and waits for it, but no longer than that.
-fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) {
+/// Runs `work` and waits for it, but no longer than that; returns whether it was done.
+fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) -> bool {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         work();
         let _ = done.send(());
     });
-    if finished.recv_timeout(std::time::Duration::from_secs(seconds)).is_err() {
+    let in_time = finished.recv_timeout(std::time::Duration::from_secs(seconds)).is_ok();
+    if !in_time {
         say!("{what} takes more than {seconds} s");
     }
+    in_time
+}
+
+/// Pins down and the voltage off. The 5 V too, unless a stick is in: USB-A has the same.
+fn cells_power_off() -> std::io::Result<()> {
+    let what = if dumbfw::any_usb_disk() { "1" } else { "2" };
+    dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), what)
+}
+
+/// The chip without power, as stock has it in deep sleep; returns whether that worked.
+fn bluetooth_for_sleep() -> bool {
+    {
+        let mut st = fw().state.lock().unwrap();
+        st.bluetooth_after_sleep |= st.bluetooth == Some(true);
+        st.bluetooth_busy = Some("bluetooth busy");
+    }
+    within(8, "bluetooth off", || {
+        stop_service();
+        if let Some(Err(e)) = CHIP.lock().unwrap().as_mut().map(Chip::unload) {
+            say!("bluetooth: off: {e}");
+        }
+        let mut st = fw().state.lock().unwrap();
+        (st.bluetooth, st.bluetooth_busy) = (st.bluetooth.map(|_| false), None);
+        st.hosts.radio_off();
+    })
+}
+
+/// Voltage and charge as the gauge has them, to measure what the sleep took.
+fn gauge_words(gauge: Option<&File>) -> String {
+    format!("{:04x?}", gauge.map(|g| [2, 4].map(|reg| sys::i2c_read_word(g, reg).unwrap_or(0))).unwrap_or_default())
+}
+
+/// Until power, a cable or the clock wakes the reader. The keypad must be closed.
+fn deep_sleep(rtc: &File, gauge: Option<&File>) {
+    feed_watchdog();
+    let no_sleep = || {
+        // Not over and over: each try takes Bluetooth down.
+        let mut st = fw().state.lock().unwrap();
+        st.sleep.deep_again(3600.0, now());
+        st.bluetooth_back();
+    };
+    if !bluetooth_for_sleep() {
+        return no_sleep();
+    }
+    // Again, for the 5 V: a stick may have been in when the cells went off.
+    if let Err(e) = cells_power_off() {
+        say!("cells_off failed: {e}");
+    }
+    // At least every hour, for the battery.
+    let minutes = fw().state.lock().unwrap().sleep.off_in(now()).map_or(60, |s| (s / 60.0) as u32 + 1).min(60);
+    say!("deep sleep: gauge {}, up to {minutes} min", gauge_words(gauge));
+    feed_watchdog();
+    let slept = suspend::suspend(rtc, minutes);
+    feed_watchdog();
+    say!("deep sleep: gauge {}, slept {slept:?}", gauge_words(gauge));
+    if slept.is_err() {
+        return no_sleep();
+    }
+    // Awake long enough to notice an empty battery.
+    fw().state.lock().unwrap().sleep.deep_again(15.0, now());
+}
+
+/// Asked by a file on the stick: each part of going to sleep by itself, and then 1 to 2
+/// minutes for real. The log is saved before each, to show where the reader hung.
+fn test_deep_sleep(rtc: &File, gauge: Option<&File>) {
+    let save = |title: &str| {
+        for _ in 0..100 {
+            feed_watchdog();
+            if dumbfw::mount_stick() {
+                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
+                sys::umount(STICK);
+                return sys::sync();
+            }
+            msleep(100);
+        }
+        say("deep sleep test: no stick to save the log on");
+    };
+    if !bluetooth_for_sleep() {
+        return notice("sleep test failed");
+    }
+    for level in suspend::TESTS {
+        announce(&format!("sleep test: {level}"));
+        save(&format!("before sleep test {level}"));
+        feed_watchdog();
+        let result = suspend::test(level);
+        say!("deep sleep test: {level}: {result:?}");
+        if result.is_err() {
+            save("after the sleep test");
+            return notice("sleep test failed");
+        }
+    }
+    announce("sleeping 2 minutes");
+    save("before sleeping");
+    fw().state.lock().unwrap().cells_off();
+    say!("deep sleep test: gauge {}", gauge_words(gauge));
+    feed_watchdog();
+    let slept = suspend::suspend(rtc, 2);
+    feed_watchdog();
+    say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
+    fw().state.lock().unwrap().shown = None;
+    save("after the sleep test");
+    notice(if slept.is_ok() { "sleep test ok" } else { "sleep test failed" });
 }
 
 fn power_off(why: &str, route: Option<sound::Route>) {
@@ -1239,9 +1358,11 @@ fn main() {
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
     }
     let settings = if is_reader { settings::load() } else { Settings::default() };
-    // --sleep SECONDS is for the VM test, which can't wait for minutes.
+    // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
     let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
-    let shared = Shared::new(settings, (sleep_after > 0.0).then_some(sleep_after));
+    let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(settings.off_minutes as f64 * 60.0);
+    let timeout = |t: f64| (t > 0.0).then_some(t);
+    let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
     fw().state.lock().unwrap().info.model = model.short;
@@ -1263,7 +1384,11 @@ fn main() {
     let beeper = route.map(sound::start);
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
+    let mut sleep_test = false;
     if have_stick {
+        // Deleted first: a reader that hangs must not do it again at the next start.
+        let asked = format!("{STICK}/{SLEEP_TEST}");
+        sleep_test = Path::new(&asked).exists() && fs::remove_file(&asked).map_err(|e| say!("{SLEEP_TEST}: {e}")).is_ok();
         if let Some(t) = emmc::trigger(STICK) {
             emmc_job(t, model);
         }
@@ -1281,6 +1406,8 @@ fn main() {
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
+    // Deep sleep only where it was tried: other models have other wake-up lines.
+    let rtc = if is_reader && model.eeprom == "_HWBI40" { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
     let charger = if is_reader { sys::i2c_open("i2c@f0014000", 0x6a) } else { None };
     // Stock's PowerManager.xml for the BI 40X: charging is enabled by PA2 low. Unset, the
     // pin's reset pull-up keeps the charger off. Other models have no such entry.
@@ -1289,6 +1416,8 @@ fn main() {
         say("cannot drive PA2: the battery won't charge");
     }
     let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
+    // External power at the last read; None while the charger can't be read.
+    let mut power_now = None;
     let mut charge_control = Charger::default();
     // Which USB-C controller: only a TUSB320's current mode is used for charging.
     let usbc_known = is_reader && model.eeprom == "_HWBI40" && {
@@ -1355,8 +1484,9 @@ fn main() {
     let usbc_irq = tusb.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
     say(if usbc_irq.is_some() { "USB-C: read on its interrupt" } else { "USB-C: read on every pass" });
     // The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
-    // charging is done or a fault comes, as in stock's DT.
-    let charger_irq = charger.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 0));
+    // charging is done or a fault comes. That line also wakes it from deep sleep, so the
+    // kernel has it as a key of the wake-up device.
+    let mut charger_irq = charger.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
     say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
     // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
     // the beat. Once at the start too, for one that came during boot.
@@ -1390,7 +1520,9 @@ fn main() {
         };
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
         let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
-        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due()].into_iter().fold(f64::INFINITY, f64::min);
+        // Only while ahead: a cable can hold it off, and then any pass looks again.
+        let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
+        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due(), sleep_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1402,9 +1534,17 @@ fn main() {
         if let Some(line) = usbc_irq.as_ref().filter(|_| usbc_changed) {
             line.take();
         }
-        let charger_changed = p[5].revents & libc::POLLIN != 0;
-        if let Some(line) = charger_irq.as_ref().filter(|_| charger_changed) {
-            line.take();
+        let mut charger_changed = false;
+        if p[5].revents != 0 {
+            match charger_irq.as_mut().map(dumbfw::read_events) {
+                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && e.code == sys::KEY_BATTERY && e.value == 1),
+                // Then each minute, as without it.
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::WouldBlock => {
+                    say!("charger: interrupt lost: {e}");
+                    (charger_irq, charger_changed) = (None, true);
+                }
+                _ => {}
+            }
         }
         if p[6].revents & libc::POLLIN != 0 {
             stick_check |= uevents.as_ref().is_some_and(|u| u.take_block());
@@ -1485,7 +1625,7 @@ fn main() {
                     // Longer is a power-off that was called off.
                     if ev.value == 0 && power_down && !woke && ev.time - power_since < 1.0 {
                         let mut st = fw().state.lock().unwrap();
-                        if st.sleep.turn_off() {
+                        if st.sleep.turn_off(now()) {
                             st.cells_off();
                         }
                     }
@@ -1562,6 +1702,10 @@ fn main() {
         let held = (keys.home_down && keys.home_alone && !keys.home_used && now() - keys.home_since >= 2.0)
             || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && power_down && now() - power_since >= 3.0 {
+            power_off("power off", route);
+        }
+        if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
+            say("no activity since the cells went off: switching off");
             power_off("power off", route);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
@@ -1693,6 +1837,7 @@ fn main() {
                 }
             }
             let charger_now = charge_state(charger.as_ref());
+            power_now = charger_now.map(|c| c.1);
             // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
             if let Some((_, power)) = charger_now {
                 if last_power.replace(power).is_some_and(|p| p != power) {
@@ -1709,6 +1854,38 @@ fn main() {
             let mut st = fw().state.lock().unwrap();
             st.info.battery = charge;
             st.info.charging = matches!(cs, Some(1 | 2));
+            if st.info.charging {
+                st.sleep.charging(now());
+            }
+        }
+        {
+            let mut st = fw().state.lock().unwrap();
+            if !st.sleep.asleep() {
+                st.bluetooth_back();
+            }
+        }
+        // Deep sleep, looked at on every pass: a cable, a stick and Bluetooth each wake the
+        // loop when they change. Not with a cable: the PC would lose the reader, and the
+        // battery doesn't drain.
+        if let Some(rtc) = rtc.as_ref().filter(|_| power_now == Some(false)) {
+            let (due, busy) = {
+                let st = fw().state.lock().unwrap();
+                (st.sleep.deep_due(now()), st.bluetooth_busy.is_some())
+            };
+            let test = sleep_test && last_attach != 2 && now() - ready >= SLEEP_TEST_AFTER;
+            if !busy && (test || due && last_attach == 0 && !dumbfw::any_usb_disk()) {
+                // Closed, or the kernel keeps asking it for keys; opened again right after.
+                keypad = None;
+                keys.release_all(&mut Real);
+                if test {
+                    sleep_test = false;
+                    test_deep_sleep(rtc, gauge.as_ref());
+                } else {
+                    deep_sleep(rtc, gauge.as_ref());
+                }
+                next_house = 0.0;
+                continue;
+            }
         }
         // The cells: at once for another view or line, each second while the clock shows,
         // and after any timer, interrupt or wake-up (a failed write is tried again too).

@@ -20,6 +20,7 @@ pub mod settings;
 pub mod sleep;
 pub mod sound;
 pub mod status;
+pub mod suspend;
 pub mod sys;
 pub mod usbc;
 
@@ -38,6 +39,8 @@ pub const DISPLAY_DEV: &str = "/sys/class/misc/brailledisplay/device/";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
 /// Our gpio-keys node's label (device/build.sh): power, volume and OK buttons.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
+/// The lines that wake the BI 40X from deep sleep (buttons-bi40.dtsi), the charger's among them.
+pub const WAKE_NAME: &str = "dumbfw-wake";
 
 static CELLS: AtomicUsize = AtomicUsize::new(20);
 static LOG_STDERR: AtomicBool = AtomicBool::new(false);

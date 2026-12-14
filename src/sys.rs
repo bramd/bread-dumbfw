@@ -166,6 +166,7 @@ pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
+pub const KEY_BATTERY: u16 = 236;
 pub const KEY_OK: u16 = 0x160;
 pub const KEY_BRL_DOT8: u16 = 0x1f8;
 /// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
@@ -227,8 +228,8 @@ pub fn i2c_open(node: &str, addr: u32) -> Option<File> {
     i2c_open_with(I2C_SLAVE, node, addr)
 }
 
-/// Like `i2c_open`, also for a chip a kernel driver is using. Only for reading
-/// registers without side effects.
+/// Like `i2c_open`, also for a chip a kernel driver is using. Only for registers that
+/// driver doesn't need.
 pub fn i2c_open_shared(node: &str, addr: u32) -> Option<File> {
     i2c_open_with(I2C_SLAVE_FORCE, node, addr)
 }

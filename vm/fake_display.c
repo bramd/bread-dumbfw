@@ -90,7 +90,7 @@ static ssize_t cells_off_show(struct device *dev, struct device_attribute *attr,
 static ssize_t cells_off_store(struct device *dev, struct device_attribute *attr,
                                const char *buf, size_t count)
 {
-    if (!sysfs_streq(buf, "1"))
+    if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "2"))
         return -EINVAL;
     mutex_lock(&lock);
     memset(shown, 0, sizeof(shown));
