@@ -118,12 +118,14 @@ fn open_ep(n: u32) -> Option<File> {
 }
 
 pub(super) fn out_thread() {
-    let ep = open_ep(2);
+    let Some(ep) = open_ep(2) else {
+        return say("usb: no endpoint for braille");
+    };
     let mut buf = [0u8; 64];
     loop {
-        match ep.as_ref().map(|f| raw_read(f, &mut buf)) {
-            Some(Ok(n)) if n > 0 => handle_output(Target::Usb, false, &buf[..n]),
-            _ => msleep(100), // endpoint not enabled: host not configured yet
+        match raw_read(&ep, &mut buf) {
+            Ok(n) if n > 0 => handle_output(Target::Usb, false, &buf[..n]),
+            _ => msleep(100), // the host left: the next read waits for one
         }
     }
 }
@@ -131,7 +133,10 @@ pub(super) fn out_thread() {
 /// Sends the latest key state whenever it changes. Writes block until the host
 /// polls, so they live here and not in the main loop.
 pub(super) fn in_thread() {
-    let ep = open_ep(1);
+    let Some(ep) = open_ep(1) else {
+        // USB didn't come up: no keys go out that way, and no tries every 100 ms.
+        return say("usb: no endpoint for keys");
+    };
     let mut last: Option<Vec<u8>> = None;
     loop {
         let r = {
@@ -144,7 +149,7 @@ pub(super) fn in_thread() {
         if r[0] == REP_STANDARD && last.as_ref() == Some(&r) {
             continue;
         }
-        if ep.as_ref().and_then(|f| raw_write(f, &r).ok()) == Some(r.len()) {
+        if raw_write(&ep, &r).ok() == Some(r.len()) {
             last = Some(r);
         } else {
             last = None;

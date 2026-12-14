@@ -52,6 +52,9 @@ pub fn is_device_only(control: u8) -> bool {
 const LET_GO: f64 = 1.0;
 /// While switching: read again this soon.
 const SOON: f64 = 0.1;
+/// Writes of the mode in a row that didn't stick: then it is only tried again at the
+/// chip's next read (its interrupt, or the minute), not every SOON.
+const SET_TRIES: u32 = 5;
 
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -72,11 +75,13 @@ pub struct DeviceOnly {
     letting_go: Option<f64>,
     gave_up: bool,
     again: f64,
+    /// Writes of the mode that didn't stick, in a row.
+    set_tries: u32,
 }
 
 impl Default for DeviceOnly {
     fn default() -> Self {
-        DeviceOnly { letting_go: None, gave_up: false, again: f64::INFINITY }
+        DeviceOnly { letting_go: None, gave_up: false, again: f64::INFINITY, set_tries: 0 }
     }
 }
 
@@ -90,6 +95,9 @@ impl DeviceOnly {
             self.gave_up = false;
         }
         let set = is_device_only(control);
+        if set {
+            self.set_tries = 0;
+        }
         if let Some(since) = self.letting_go {
             if set || now - since >= LET_GO {
                 self.letting_go = None;
@@ -102,7 +110,10 @@ impl DeviceOnly {
         match (set, state) {
             (true, _) => Step::Nothing,
             (false, 0) => {
-                self.again = now + SOON;
+                self.set_tries += 1;
+                if self.set_tries < SET_TRIES {
+                    self.again = now + SOON;
+                }
                 Step::SetMode(ufp_mode(control))
             }
             (false, 1) if !self.gave_up => {
@@ -171,6 +182,20 @@ impl RoleCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mode_that_doesnt_stick_is_not_written_every_tenth_of_a_second() {
+        let mut d = DeviceOnly::default();
+        for i in 0..SET_TRIES {
+            assert_eq!(d.step(i as f64, 0, Some(0x48)), Step::SetMode(0x50));
+        }
+        assert_eq!(d.due(), f64::INFINITY);
+        // Still at the next read, and again soon once it took.
+        assert_eq!(d.step(60.0, 0, Some(0x48)), Step::SetMode(0x50));
+        assert_eq!(d.step(61.0, 0, Some(0x50)), Step::Nothing);
+        assert_eq!(d.step(62.0, 0, Some(0x48)), Step::SetMode(0x50));
+        assert_eq!(d.due(), 62.0 + SOON);
+    }
 
     #[test]
     fn device_only_at_once_when_unattached() {
