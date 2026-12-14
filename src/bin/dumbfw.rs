@@ -1674,7 +1674,7 @@ fn main() {
             }
             if let Some(chip) = charger.as_ref().filter(|_| model.eeprom == "_HWBI40") {
                 let offer = if last_attach == 2 && usbc_known { usbc_offer } else { None };
-                for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer), minute) {
+                for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer), minute, charger_changed) {
                     say(&line);
                 }
             }
