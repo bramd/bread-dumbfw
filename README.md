@@ -279,7 +279,7 @@ If the firmware hangs, the kernel's softdog resets the reader to stock 30 s late
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock. At 2% battery with no cable attached, read twice
-(a minute apart), it shows `battery empty` and switches off.
+(10 s apart), it shows `battery empty` and switches off.
 
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 

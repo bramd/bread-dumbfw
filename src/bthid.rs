@@ -869,13 +869,7 @@ impl Session {
             self.diagnosis.next = None;
             return;
         }
-        let new = handles.iter().any(|h| !self.diagnosis.known.contains(h));
-        let mut next = *self.diagnosis.next.get_or_insert(now + DIAGNOSIS_NEW);
-        if new && next > now + DIAGNOSIS_NEW {
-            next = now + DIAGNOSIS_NEW;
-            self.diagnosis.next = Some(next);
-        }
-        if now < next {
+        if now < *self.diagnosis.next.get_or_insert(now + DIAGNOSIS_NEW) {
             return;
         }
         self.diagnosis.next = Some(now + DIAGNOSIS_EVERY);
@@ -1037,7 +1031,7 @@ impl Session {
         client.told_up = true;
         // Who leads the link and who called: with two devices that once made keys and
         // braille slow, before every link asked for 10 ms (see diagnose).
-        self.diagnosis.next = Some(Instant::now() + Duration::from_secs(2));
+        self.diagnosis.next = Some(Instant::now() + DIAGNOSIS_NEW);
         let role = match bluez::link(self.mgmt.device(), &address) {
             Ok(l) => {
                 self.clients[i].handle = Some(l.handle);

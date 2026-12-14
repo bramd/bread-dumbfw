@@ -20,8 +20,8 @@ struct bread_keypad {
     /* The controller pulls PC3 low for as long as any key is down, not just while it
      * has events: a level interrupt would fire without end during a hold. So the
      * interrupt only wakes the driver, which then polls until the keys have been quiet
-     * for QUIET_POLLS rounds and turns the interrupt back on. A key still down then
-     * fires it again at once, so nothing is missed. Without an interrupt: polled. */
+     * for QUIET_POLLS rounds and turns the interrupt back on and reads once more. A key
+     * still down then fires it again at once. Without an interrupt: polled. */
     int irq;
     bool irq_off;      /* turned off by the handler, not yet back on */
     int quiet;         /* polls in a row without events */
@@ -73,6 +73,9 @@ static void bread_keypad_poll(struct work_struct *work)
             k->quiet = 0;
             k->irq_off = false;
             enable_irq(k->irq);
+            /* A key let go since the last read left the line high, so nothing fires for
+             * it: its release would wait for the next key. */
+            bread_keypad_read(k);
         }
     }
     mutex_unlock(&k->lock);

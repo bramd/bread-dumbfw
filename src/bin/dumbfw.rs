@@ -374,6 +374,7 @@ impl Shared {
                     self.shown = None;
                     let wait = self.display_retry.1;
                     self.display_retry = (now() + wait, (wait * 2.0).min(30.0));
+                    wake_main(); // for the next try: this may be another thread
                 }
             }
         }
@@ -1319,7 +1320,10 @@ fn save_stick_log(path: &str, title: &str) {
 fn main() {
     let is_reader = std::process::id() == 1;
     dumbfw::log_to("dumbfw", !is_reader);
-    dumbfw::install_panic_hook(bluetooth::cut_power);
+    dumbfw::install_panic_hook(|| {
+        bluetooth::cut_power();
+        usbc_back_to_port_pin();
+    });
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let mut keymap_path = arg("--keymap").unwrap_or_else(|| KEYMAP_BUILTIN.into());
