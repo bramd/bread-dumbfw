@@ -262,8 +262,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
-`err no keys` and reboots to stock. At 2% battery for 10 s with no cable attached,
-it shows `battery empty` and switches off.
+`err no keys` and reboots to stock. At 2% battery with no cable attached, read twice
+(a minute apart), it shows `battery empty` and switches off.
 
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
@@ -369,10 +369,10 @@ resets the reader to stock.
   tried again 30 s later and before a reboot. A device's name is only taken once it has
   connected with its key: anyone can send a name with a paired device's address.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
-  on the cells. The battery and charger are read at each new second, plus once when Home,
-  a thumb key or the connection changes the view; the USB-C controller at least four times
-  a second, to notice a quick change of cables. The cells are only written when their
-  content changes.
+  on the cells. The battery and charger are read each minute and on the charger's and
+  the USB-C chip's interrupts (BI 40X); other models read their USB-C chip four times a
+  second, to notice a quick change of cables. The cells are written when their content
+  changes, and each second only while the clock shows.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth). Our display driver (`device/drivers/`)
   adds `cells_off` to leaven's: pins down, then the 200 V off, the sequence it
@@ -557,8 +557,12 @@ Chosen:
   PC3 low for as long as any key is down, and a second key doesn't change it (measured
   on the BI 40X), so the driver polls every 20 ms while keys are in use and turns the
   interrupt back on after 200 ms without events.
-- **The BI 40X's USB-C chip on its interrupt** (PB15): read when it changes and each
-  second, instead of every quarter of a second. Other models keep reading it each pass.
+- **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
+  DT), instead of reads each second: the USB-C chip when it changes (its interrupt cleared
+  and checked, as its datasheet asks), the charger when it finds a source and sets its own
+  input limit, power comes or goes, charging is done or a fault comes. Both, and the
+  battery, are also read each minute. Other models keep reading their USB-C chip each
+  pass.
 - **The BI 40X's USB-C port is device only** (TUSB320 register 0x0A, mode UFP): no more
   role roulette with a PC's USB-C port, no retries, and the reader never powers that
   port. Sticks go into the USB-A port, which is where U-Boot boots from and where the
@@ -570,8 +574,9 @@ Chosen:
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
   floated, pulled up.
-- **The main loop** sleeps until the next second, a message's end, or an event; a quarter
-  of a second only while a key is down, a chord or USB is settling.
+- **The main loop** sleeps until an event or its next timer: each second only while the
+  clock shows, otherwise up to 5 s (the watchdog); a quarter of a second only while a key
+  is down, a chord or USB is settling.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
   something else (a slot, pairing, a key press). It still looks every quarter of a
   second while channels open or data waits.

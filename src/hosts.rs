@@ -298,6 +298,11 @@ impl Hosts {
         self.pairing.is_some()
     }
 
+    /// When pairing stops by itself.
+    pub fn pairing_ends(&self) -> f64 {
+        self.pairing.map_or(f64::INFINITY, |p| p.1)
+    }
+
     pub fn pairing_due(&self, now: f64) -> bool {
         self.pairing.is_some_and(|p| now >= p.1)
     }

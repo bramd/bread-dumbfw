@@ -138,8 +138,21 @@ impl Shared {
         if woke {
             self.shown = None;
             say("cells: awake");
+            wake_main(); // to refresh them
         }
         woke
+    }
+
+    /// The next time the main loop has something to do for this state.
+    fn due(&self) -> f64 {
+        let retry = if self.display_failed { self.display_retry.0 } else { f64::INFINITY };
+        let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
+        [self.sleep.due_at(), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+    }
+
+    /// Whether the cells show the running clock, which then needs a refresh each second.
+    fn shows_clock(&self) -> bool {
+        !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == status::CLOCK_LINE
     }
 
     /// After `Sleep` said so.
@@ -828,6 +841,11 @@ fn wake_main() {
     }
 }
 
+/// Seconds between reads of the battery, the charger and the USB-C chip without interrupts.
+const MINUTE: f64 = 60.0;
+/// Seconds between passes for what needs no hurry; well within the watchdog's 15 s.
+const HOUSEKEEPING: f64 = 5.0;
+
 fn feed_watchdog() {
     if let Some(w) = WATCHDOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         let _ = w.write_all(b"\0");
@@ -1016,6 +1034,25 @@ fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool
 /// TUSB320 USB-C controller (I2C2, 0x60): register 9 bits 7:6 say which side we are.
 fn tusb_attached(tusb: Option<&File>) -> i32 {
     tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
+}
+
+/// The TUSB320's attached state and, as its device, the offer (register 8). With `clear`,
+/// its interrupt is cleared too, and made sure of as the datasheet asks: a change between
+/// the read and the clear sets it again, and is then read too.
+fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>) {
+    let Some(chip) = tusb else { return (-1, None) };
+    let mut read = (-1, None);
+    for _ in 0..4 {
+        let a = tusb_attached(Some(chip));
+        read = (a, if offer && a == 2 { sys::i2c_read_byte(chip, 8) } else { None });
+        if !clear || sys::i2c_write_byte(chip, 9, usbc::INTERRUPT_STATUS).is_err() {
+            break;
+        }
+        if sys::i2c_read_byte(chip, 9).map_or(true, |r| r & usbc::INTERRUPT_STATUS == 0) {
+            break;
+        }
+    }
+    read
 }
 
 /// Charge in percent: the RT9428 fuel gauge works like a MAX17048, whole percent in the SOC register's high byte.
@@ -1294,7 +1331,10 @@ fn main() {
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
     let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
     let mut cable_at_start = None;
-    let mut next_poll = 0.0;
+    // Each minute the battery, the charger and the USB-C chip; every few seconds what
+    // needs no hurry (and the watchdog); each second the clock while it shows.
+    let (mut next_minute, mut next_house, mut next_tick) = (0.0, 0.0, 0.0);
+    let mut usbc_offer = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
     let (mut power_down, mut power_since) = (false, 0.0);
@@ -1309,9 +1349,13 @@ fn main() {
     let mut idle = dumbfw::idle::Idle::new(now());
     let mut last_wanted: Option<Wanted> = None;
     // The BI 40X's USB-C chip pulls PB15 low when its state changes, as in stock's DT: it is
-    // read then and each second. Other models, or without the line, on every pass.
+    // read then and each minute. Other models, or without the line, on every pass.
     let usbc_irq = tusb.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
     say(if usbc_irq.is_some() { "USB-C: read on its interrupt" } else { "USB-C: read on every pass" });
+    // The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
+    // charging is done or a fault comes, as in stock's DT.
+    let charger_irq = charger.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 0));
+    say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
     let mut settling = false;
     loop {
         feed_watchdog();
@@ -1325,20 +1369,36 @@ fn main() {
             libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: usbc_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: charger_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
-        // Up to the next poll of the chips, so that the clock shows each second on time, or
-        // the end of a message; a quarter of a second while keys, timers or USB need watching.
+        // Until the next thing to do; a quarter of a second while keys, timers or USB need
+        // watching.
         let busy = usbc_irq.is_none() || keys.busy() || power_down || confirm_down || settling;
-        let message_ends = fw().state.lock().unwrap().message.as_ref().map_or(f64::INFINITY, |m| m.1);
+        let (state_due, clock_shown) = {
+            let st = fw().state.lock().unwrap();
+            (st.due(), st.shows_clock())
+        };
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
-        let wait = ((f64::min(next_poll, message_ends).min(usbc_due) - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { 1000.0 });
+        let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
+        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due()].into_iter().fold(f64::INFINITY, f64::min);
+        let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
-        if p[4].revents & libc::POLLIN != 0 {
+        let timed = now() >= next;
+        let woken = p[4].revents & libc::POLLIN != 0;
+        if woken {
             let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 64]));
         }
         let usbc_changed = p[3].revents & libc::POLLIN != 0;
         if let Some(line) = usbc_irq.as_ref().filter(|_| usbc_changed) {
             line.take();
+        }
+        let charger_changed = p[5].revents & libc::POLLIN != 0;
+        if let Some(line) = charger_irq.as_ref().filter(|_| charger_changed) {
+            line.take();
+        }
+        let minute = now() >= next_minute;
+        if minute {
+            next_minute = now() + MINUTE;
         }
         if p[0].revents & libc::POLLIN != 0 {
             let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
@@ -1504,14 +1564,12 @@ fn main() {
             sys::sync();
             sys::reboot();
         }
-        // On every pass, to notice a quick change of cables; with its interrupt, when it
-        // fires, each second, and while the port is made device only or the role check is
-        // due. Reading clears it, so that the next change pulls the line again.
-        if is_reader && (usbc_irq.is_none() || usbc_changed || now() >= next_poll || now() >= usbc_due) {
-            let a = tusb_attached(tusb.as_ref());
-            if let Some(t) = tusb.as_ref().filter(|_| usbc_irq.is_some()) {
-                let _ = sys::i2c_write_byte(t, 9, usbc::INTERRUPT_STATUS);
-            }
+        // Without its interrupt line on every pass, to notice a quick change of cables; with
+        // it when it fires, each minute to be safe, and while the port is made device only or
+        // the role check is due.
+        if is_reader && (usbc_irq.is_none() || usbc_changed || minute || now() >= usbc_due) {
+            let (a, offer) = tusb_read(tusb.as_ref(), usbc_irq.is_some(), usbc_known);
+            usbc_offer = offer;
             if let (Some(d), Some(chip)) = (device_only.as_mut(), tusb.as_ref()) {
                 match d.step(now(), a, sys::i2c_read_byte(chip, usbc::REG_CONTROL)) {
                     usbc::Step::Nothing => {}
@@ -1555,89 +1613,97 @@ fn main() {
                 (usb_up, usb_changed) = (true, now());
             }
         }
-        // At each new second, and at once when another view or line is to be shown.
-        if now() < next_poll && !std::mem::take(&mut keys.view_changed) {
-            continue;
-        }
-        keys.view_changed = false;
-        next_poll = now() + clock::until_next_second();
-        if keypad.is_none() {
-            keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
-            if keypad.is_some() {
-                say("keypad opened");
-                keys.release_all(&mut Real);
-                confirm_down = false;
+        // Every few seconds: input devices that came late, the idle log, a stick for the log.
+        let house = now() >= next_house;
+        if house {
+            next_house = now() + HOUSEKEEPING;
+            if keypad.is_none() {
+                keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
+                if keypad.is_some() {
+                    say("keypad opened");
+                    keys.release_all(&mut Real);
+                    confirm_down = false;
+                }
             }
-        }
-        if buttons.is_none() {
-            buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
-            if buttons.is_some() {
-                say("buttons opened");
-                (power_down, keys.woke_button) = (false, None);
-                keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+            if buttons.is_none() {
+                buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
+                if buttons.is_some() {
+                    say("buttons opened");
+                    (power_down, keys.woke_button) = (false, None);
+                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+                }
             }
-        }
-        idle.step(now());
-        let charge = battery(gauge.as_ref());
-        if let Some(b) = charge {
-            if last_battery != Some(b) {
-                say!("battery {b}%");
-                last_battery = Some(b);
-            }
-            // Stop cleanly before the battery's own protection cuts power; not while a cable may be charging it.
-            empty_since = if b <= 2 && last_attach == 0 { empty_since.or(Some(now())) } else { None };
-            if empty_since.is_some_and(|t| now() - t >= 10.0) {
-                power_off("battery empty", route);
-            }
-            // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
-            if let Some(pin) = &charge_off_pin {
-                let want = if b >= 100 { false } else if b < 95 { true } else { charge_on };
-                if want != charge_on && pin.set(!want) {
-                    charge_on = want;
-                    say!("charging {} at {b}%", if want { "enabled" } else { "disabled" });
+            idle.step(now());
+            // A stick plugged in later gets the whole session's log, so what happened
+            // while a PC was connected can be read too.
+            if is_reader {
+                if !dumbfw::any_usb_disk() {
+                    log_saved = false;
+                } else if !log_saved && dumbfw::mount_stick() {
+                    save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
+                    sys::umount(STICK);
+                    sys::sync();
+                    log_saved = true;
+                    notice("log saved");
                 }
             }
         }
-        if let Some(chip) = charger.as_ref().filter(|_| model.eeprom == "_HWBI40") {
-            let offer = if last_attach == 2 && usbc_known { tusb.as_ref().and_then(|t| sys::i2c_read_byte(t, 8)) } else { None };
-            for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer)) {
-                say(&line);
+        // Battery and charger: each minute, on the interrupts, and for the charger's report.
+        let chips = minute || usbc_changed || charger_changed || now() >= charge_control.due();
+        if chips {
+            let charge = battery(gauge.as_ref());
+            if let Some(b) = charge {
+                if last_battery != Some(b) {
+                    say!("battery {b}%");
+                    last_battery = Some(b);
+                }
+                // Stop cleanly before the battery's own protection cuts power, after two reads
+                // in a row; not while a cable may be charging it.
+                empty_since = if b <= 2 && last_attach == 0 { empty_since.or(Some(now())) } else { None };
+                if empty_since.is_some_and(|t| now() - t >= 10.0) {
+                    power_off("battery empty", route);
+                }
+                // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
+                if let Some(pin) = &charge_off_pin {
+                    let want = if b >= 100 { false } else if b < 95 { true } else { charge_on };
+                    if want != charge_on && pin.set(!want) {
+                        charge_on = want;
+                        say!("charging {} at {b}%", if want { "enabled" } else { "disabled" });
+                    }
+                }
             }
-        }
-        let charger_now = charge_state(charger.as_ref());
-        // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
-        if let Some((_, power)) = charger_now {
-            if last_power.replace(power).is_some_and(|p| p != power) {
-                say!("external power {}", if power { "on" } else { "off" });
-                fw().state.lock().unwrap().activity();
+            if let Some(chip) = charger.as_ref().filter(|_| model.eeprom == "_HWBI40") {
+                let offer = if last_attach == 2 && usbc_known { usbc_offer } else { None };
+                for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer), minute) {
+                    say(&line);
+                }
             }
-        }
-        let cs = charger_now.map(|c| c.0);
-        if cs != last_charge_state {
-            const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
-            say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
-            last_charge_state = cs;
-        }
-        {
+            let charger_now = charge_state(charger.as_ref());
+            // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
+            if let Some((_, power)) = charger_now {
+                if last_power.replace(power).is_some_and(|p| p != power) {
+                    say!("external power {}", if power { "on" } else { "off" });
+                    fw().state.lock().unwrap().activity();
+                }
+            }
+            let cs = charger_now.map(|c| c.0);
+            if cs != last_charge_state {
+                const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
+                say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
+                last_charge_state = cs;
+            }
             let mut st = fw().state.lock().unwrap();
-            st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.battery = charge;
             st.info.charging = matches!(cs, Some(1 | 2));
+        }
+        // The cells: at once for another view or line, each second while the clock shows,
+        // and after any timer, interrupt or wake-up (a failed write is tried again too).
+        if std::mem::take(&mut keys.view_changed) || timed || chips || woken {
+            next_tick = now() + clock::until_next_second();
+            let mut st = fw().state.lock().unwrap();
+            st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.clock = st.settings.utc_offset.and_then(clock::local);
             st.refresh();
-        }
-        // A stick plugged in later gets the whole session's log, so what happened
-        // while a PC was connected can be read too.
-        if is_reader {
-            if !dumbfw::any_usb_disk() {
-                log_saved = false;
-            } else if !log_saved && dumbfw::mount_stick() {
-                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
-                sys::umount(STICK);
-                sys::sync();
-                log_saved = true;
-                notice("log saved");
-            }
         }
     }
 }

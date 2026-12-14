@@ -32,6 +32,14 @@ impl Sleep {
         self.activity(now)
     }
 
+    /// When the cells go off unless something keeps them awake.
+    pub fn due_at(&self) -> f64 {
+        match self.timeout {
+            Some(t) if !self.asleep => self.active + t,
+            _ => f64::INFINITY,
+        }
+    }
+
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
         self.timeout.is_some_and(|t| now - self.active >= t) && !std::mem::replace(&mut self.asleep, true)
@@ -70,6 +78,17 @@ impl HostOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_at_the_timeout_and_never_while_asleep() {
+        let mut s = Sleep::new(Some(300.0), 0.0);
+        assert_eq!(s.due_at(), 300.0);
+        s.activity(100.0);
+        assert_eq!(s.due_at(), 400.0);
+        assert!(s.due(400.0));
+        assert_eq!(s.due_at(), f64::INFINITY);
+        assert_eq!(Sleep::new(None, 0.0).due_at(), f64::INFINITY);
+    }
 
     #[test]
     fn sleeps_once_and_wakes() {
