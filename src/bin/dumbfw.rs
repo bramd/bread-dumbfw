@@ -1074,10 +1074,16 @@ fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>)
     read
 }
 
-/// Charge in percent: the RT9428 fuel gauge works like a MAX17048, whole percent in the SOC register's high byte.
-/// Scaled by 1.17 like stock's CapacityScaling, as stock stops charging at a raw 86%.
+/// Charge in percent: the RT9428 fuel gauge works like a MAX17048, its SOC register in
+/// 1/256 %. Scaled by 1.17 like stock's CapacityScaling, as stock stops charging at a raw 86%.
 fn battery(gauge: Option<&File>) -> Option<u8> {
-    gauge.and_then(|f| sys::i2c_read_byte(f, 4)).map(|raw| (raw as u32 * 117 / 100).min(100) as u8)
+    gauge.and_then(|f| sys::i2c_read_word(f, 4)).map(scaled_charge)
+}
+
+/// The whole register, not only its whole percent: a step of the raw percent is 1.17 of ours,
+/// so that skipped one now and then and always rounded down.
+fn scaled_charge(raw: u16) -> u8 {
+    ((raw as u32 * 117 + 12_800) / 25_600).min(100) as u8
 }
 
 struct I2cChip<'a>(&'a File);
@@ -1905,6 +1911,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charge_scaled_and_rounded() {
+        assert_eq!(scaled_charge(0), 0);
+        // 58.5% raw (the gauge before a deep sleep): 68.4%.
+        assert_eq!(scaled_charge(0x3a80), 68);
+        // 85.5% raw is already full; never over 100.
+        assert_eq!(scaled_charge(0x5580), 100);
+        assert_eq!(scaled_charge(0xffff), 100);
+        // Every percent is reached: no steps of two.
+        let shown: std::collections::BTreeSet<u8> = (0..=0x5600u16).map(scaled_charge).collect();
+        assert_eq!(shown.len(), 101);
+    }
 
     #[test]
     fn usb_take_over() {

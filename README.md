@@ -502,8 +502,9 @@ resets the reader to stock.
   `/etc/PowerManager.xml` enables charging by driving PA2 low and stops at 100%; unset,
   the pin's pull-up keeps the charger off. We do the same, charging again below 95%
   (stock's restart point is unknown). The RT9428 fuel gauge is read over `/dev/i2c-0`
-  like a MAX17048 (charge in percent in register 0x04), read only, and scaled by 1.17
-  like stock's `CapacityScaling`: stock shows 100% at a raw 86%.
+  like a MAX17048 (charge in register 0x04, in 1/256 %), read only, and scaled by 1.17
+  like stock's `CapacityScaling`: stock shows 100% at a raw 86%. Stock's driver has no
+  other calibration. The whole register is used, so no percent is skipped.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
