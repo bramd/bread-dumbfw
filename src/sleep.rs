@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: MIT
 //! When the cells go to sleep. Sleeping is only the cells and their voltage off: the keys,
 //! the connection and everything else go on, and drain the battery almost as fast. So after
-//! longer without activity the whole reader switches off, whatever is connected.
+//! longer without activity the whole reader switches off, whatever is connected. In between it
+//! goes into deep sleep (suspend.rs), but only without a cable.
+
+/// Seconds from cells off to deep sleep: stock's.
+const DEEP_AFTER: f64 = 180.0;
 
 pub struct Sleep {
     /// Seconds; `None` is never.
     timeout: Option<f64>,
     active: f64,
     asleep: bool,
+    /// When the cells went off.
+    since: f64,
+    /// Not into deep sleep before this.
+    deep_from: f64,
     /// By the user, with power: only power wakes the cells again.
     by_user: bool,
     /// Seconds asleep without activity before the reader switches off; `None` is never.
@@ -18,7 +26,7 @@ pub struct Sleep {
 
 impl Sleep {
     pub fn new(timeout: Option<f64>, off_after: Option<f64>, now: f64) -> Sleep {
-        Sleep { timeout, active: now, asleep: false, by_user: false, off_after, off_from: now }
+        Sleep { timeout, active: now, asleep: false, since: now, deep_from: now, by_user: false, off_after, off_from: now }
     }
 
     pub fn asleep(&self) -> bool {
@@ -41,7 +49,7 @@ impl Sleep {
     pub fn due(&mut self, now: f64) -> bool {
         let due = !self.asleep && self.timeout.is_some_and(|t| now - self.active >= t);
         if due {
-            (self.asleep, self.off_from) = (true, now);
+            (self.asleep, self.since, self.off_from) = (true, now, now);
         }
         due
     }
@@ -56,10 +64,30 @@ impl Sleep {
         self.asleep && self.off_after.is_some_and(|t| now - self.off_from >= t)
     }
 
+    /// Seconds until then, if the cells stay off.
+    pub fn off_in(&self, now: f64) -> Option<f64> {
+        self.off_after.map(|t| (self.off_from + t - now).max(0.0))
+    }
+
+    /// Whether to go into deep sleep. Braille from a host doesn't put it off when the user
+    /// turned the cells off.
+    pub fn deep_due(&self, now: f64) -> bool {
+        self.asleep && now - self.since >= DEEP_AFTER && now >= self.deep_from
+    }
+
+    /// Waits before the next deep sleep.
+    pub fn deep_again(&mut self, after: f64, now: f64) {
+        self.deep_from = now + after;
+    }
+
     /// The user turns the cells off; returns whether they were still awake.
-    pub fn turn_off(&mut self) -> bool {
+    pub fn turn_off(&mut self, now: f64) -> bool {
         self.by_user = true;
-        !std::mem::replace(&mut self.asleep, true)
+        let was_awake = !std::mem::replace(&mut self.asleep, true);
+        if was_awake {
+            self.since = now;
+        }
+        was_awake
     }
 }
 
@@ -103,10 +131,10 @@ mod tests {
         assert!(!s.due(1099.0) && s.due(1100.0));
         let mut never = Sleep::new(None, None, 0.0);
         assert!(!never.due(1e9) && !never.asleep());
-        assert!(never.turn_off() && !never.turn_off());
+        assert!(never.turn_off(1e9) && !never.turn_off(1e9));
         assert!(!never.activity(1e9) && never.asleep());
         assert!(never.wake(1e9) && !never.asleep() && !never.wake(1e9));
-        assert!(!s.turn_off() && !s.activity(1200.0) && s.asleep()); // also when it slept already
+        assert!(!s.turn_off(1200.0) && !s.activity(1200.0) && s.asleep()); // also when it slept already
     }
 
     #[test]
@@ -120,8 +148,24 @@ mod tests {
         // Turned off by the user: activity doesn't wake the cells, but still counts.
         let mut never = Sleep::new(None, Some(1800.0), 0.0);
         never.wake(100.0);
-        assert!(never.turn_off() && !never.off_due(1899.0) && never.off_due(1900.0));
+        assert!(never.turn_off(100.0) && !never.off_due(1899.0) && never.off_due(1900.0));
         assert!(!never.activity(1000.0) && !never.off_due(2799.0) && never.off_due(2800.0));
+    }
+
+    #[test]
+    fn deep_sleep() {
+        let mut s = Sleep::new(Some(300.0), Some(1800.0), 0.0);
+        assert!(!s.deep_due(1e9)); // awake
+        assert!(s.due(300.0) && !s.deep_due(479.0) && s.deep_due(480.0));
+        // Woken by the clock and back to sleep: the time to switch off goes on.
+        s.deep_again(15.0, 1000.0);
+        assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
+        assert_eq!((s.off_in(1000.0), s.off_in(5000.0)), (Some(1100.0), Some(0.0)));
+        assert!(s.activity(1020.0) && !s.deep_due(1e9));
+        // Turned off by the user: braille that keeps coming doesn't matter.
+        assert!(s.turn_off(1100.0) && !s.activity(1270.0));
+        assert!(!s.deep_due(1279.0) && s.deep_due(1280.0));
+        assert_eq!(Sleep::new(None, None, 0.0).off_in(0.0), None);
     }
 
     #[test]

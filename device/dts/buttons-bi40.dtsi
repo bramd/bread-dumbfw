@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <dt-bindings/input/input.h>
+/* The BI 40X has no Ethernet, but without this (disabled) node the kernel silently
+ * suspends to "standby" instead of the deeper "ulp0". Stock's DT has it too. */
+#include "sama5d3_emac.dtsi"
+/* The display driver turns the 5 V off with the cells; leaven keeps it on for USB. */
+&vcc5v {
+	/delete-property/ regulator-always-on;
+};
+
 /* BI 40X buttons, as in the stock DT: power (PA8) and volume up (PB14), active low,
  * with glitch filtering. dumbfw finds them by the label. */
 &pinctrl {
@@ -7,6 +15,10 @@
 		dumbfw_button_pins: dumbfw-button-pins {
 			atmel,pins = <AT91_PIOA 8 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
 				      AT91_PIOB 14 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH>;
+		};
+		dumbfw_wake_pins: dumbfw-wake-pins {
+			atmel,pins = <AT91_PIOC 2 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP
+				      AT91_PIOB 0 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
 		};
 	};
 };
@@ -22,12 +34,35 @@
 			label = "power";
 			linux,code = <KEY_POWER>;
 			gpios = <&pioA 8 GPIO_ACTIVE_LOW>;
+			wakeup-source;
 		};
 
 		volume-up {
 			label = "volume up";
 			linux,code = <KEY_VOLUMEUP>;
 			gpios = <&pioB 14 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	/* These only wake the reader from deep sleep; nothing reads the events. */
+	dumbfw-wake {
+		compatible = "gpio-keys";
+		label = "dumbfw-wake";
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_wake_pins>;
+
+		clock-alarm {
+			label = "clock alarm";
+			linux,code = <KEY_WAKEUP>;
+			gpios = <&pioC 2 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		charger {
+			label = "charger";
+			linux,code = <KEY_WAKEUP>;
+			gpios = <&pioB 0 GPIO_ACTIVE_LOW>;
+			wakeup-source;
 		};
 	};
 };
