@@ -440,7 +440,8 @@ resets the reader to stock.
     called the iPhone (a write every 68 ms instead of 30). Asking to lead didn't help.
     What does: every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort), uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1;
-    a report is under 54 bytes), and page scan runs every 2.56 s instead of 1.28 s.
+    a report is under 54 bytes). Page scan every 2.56 s instead of 1.28 s was part of
+    it at first, but without it (tested) braille is just as fast.
   - For finding out such things, the log says per connection who leads and who called,
     what the chip reports of the link (mode, packets, QoS, quality, channels) soon after
     it comes and then hourly (each 10 s, it was all the traffic to the chip while links

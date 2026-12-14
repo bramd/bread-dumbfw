@@ -132,8 +132,6 @@ enum Stage {
 /// a new link, then hourly.
 const DIAGNOSIS_EVERY: Duration = Duration::from_secs(3600);
 const DIAGNOSIS_NEW: Duration = Duration::from_secs(2);
-/// The kernel may set page scan back: ours again this often while connected.
-const SCAN_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct Diagnosis {
@@ -317,9 +315,8 @@ struct Session {
     /// braille slow with two devices.
     links: Option<linklog::LinkLog>,
     tuning: Option<bluez::LinkTuning>,
-    /// Links tuned, and when page scan is next set less often.
+    /// Links tuned.
     tuned: Vec<u16>,
-    next_scan: Instant,
     monitor: Option<linklog::Monitor>,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while: one we just sent away, which would come
@@ -438,7 +435,6 @@ impl Session {
             links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
             tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
             tuned: Vec::new(),
-            next_scan: Instant::now(),
             monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
@@ -711,7 +707,6 @@ impl Session {
         }
         let now = Instant::now();
         let looking = self.target.as_ref().is_some_and(|t| self.tries < TRIES && self.client(t).is_none());
-        let up = self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)));
         wait_until(now, [
             looking.then_some(self.next_try),
             // No slots: calls refused after a while; a failed switch of that tried again.
@@ -720,7 +715,6 @@ impl Session {
             Some(self.accept_pause),
             self.diagnosis.asked.map(|t| t + Duration::from_millis(500)),
             self.diagnosis.next,
-            up.then_some(self.next_scan),
         ])
     }
 
@@ -826,8 +820,7 @@ impl Session {
         }
     }
 
-    /// Each link of ours, once it is up, and page scan while any is: what keeps a second
-    /// device from slowing the first.
+    /// Each link of ours, once it is up: what keeps a second device from slowing the first.
     fn tune(&mut self) {
         let Some(tuning) = &self.tuning else { return };
         let handles: Vec<u16> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| c.handle).collect();
@@ -836,10 +829,6 @@ impl Session {
                 tuning.link(*h);
                 say!("bluetooth: link {h} tuned: single slots, a turn every 10 ms");
             }
-        }
-        if !handles.is_empty() && Instant::now() >= self.next_scan {
-            tuning.scan_less();
-            self.next_scan = Instant::now() + SCAN_AGAIN;
         }
         self.tuned = handles;
     }
