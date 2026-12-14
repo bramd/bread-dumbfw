@@ -243,6 +243,14 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    connection of the slot in use made or lost (also a device that takes over), and a
    charger plugged in or out; another slot's device connects without waking them. Either
    way only the cells and their voltage are off; USB stays connected.
+
+   **After a longer sleep the reader switches off**, also with a PC or phone connected: the
+   battery would drain almost as fast as in use. The time is stock's "auto power off" (180
+   minutes by default, or never), counted from when the cells went off. Keys and new braille
+   start it again, also while power keeps the cells off. While the battery charges the reader
+   stays on, and the time starts when charging stops. With the sleep timeout set to never,
+   only cells turned off with power count as asleep. Switching off loses the session's log,
+   unless the stick went in first.
 6. Plugging the stick back in later adds the whole session's log to `dumbfw-log.txt`;
    the cells show `log saved`, then the stick can come out again.
 7. To leave, **hold Home for 2 s**. The reader reboots to stock, like Home returns to

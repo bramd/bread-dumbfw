@@ -1006,6 +1006,8 @@ int main(int argc, char **argv)
     int buttons = make_buttons();
     check(buttons >= 0, "uinput buttons created", strerror(errno));
 
+    while (has_arg(argc, argv, "--keys-only")) /* until the firmware switches off */
+        pause();
     if (has_arg(argc, argv, "--slots")) {
         slots_test(buttons);
         goto done;
