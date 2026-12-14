@@ -12,8 +12,8 @@
 //! Safe by design: the input limit is only ever what the USB-C source says it can give,
 //! the ILIM pin's resistor still caps it in hardware, and the chip's own protections
 //! (input voltage regulation, thermal regulation, battery temperature, safety timer) stay on.
-//! After a raise the chip's Input Current Optimizer is run, which finds the most the
-//! source gives before its voltage sags.
+//! After a raise, once the chip reports power good, its Input Current Optimizer is run, which
+//! finds the most the source gives before its voltage sags.
 //!
 //! Registers and bits as in TI's BQ25895 datasheet (SLUSC88C, October 2022).
 
@@ -32,6 +32,7 @@ const REG_STATUS: u8 = 0x0b;
 const REG_FAULT: u8 = 0x0c;
 const REG_PART: u8 = 0x14;
 const ADC_START: u8 = 0x80;
+const POWER_GOOD: u8 = 0x04;
 const WATCHDOG: u8 = 0x30;
 const IINLIM: u8 = 0x3f;
 
@@ -188,6 +189,8 @@ pub struct Charger {
     target: Option<u16>,
     /// IINLIM as the chip had chosen it before we raised it, put back when the offer goes.
     own_limit: Option<u8>,
+    /// The limit was set: the optimizer runs once the source is good.
+    optimize: bool,
     unreadable_since: Option<f64>,
     /// Times in a row the limit was set again because it did not stay.
     retries: u32,
@@ -226,6 +229,12 @@ impl Charger {
             self.last_fault = fault;
         }
         let status = chip.read(REG_STATUS);
+        // PG_STAT: before it, at a plug-in, the optimizer would find nothing to measure.
+        if self.optimize && status.is_some_and(|s| s & POWER_GOOD != 0) {
+            self.optimize = false;
+            let ok = set_bits(chip, REG_ICO, FORCE_ICO, FORCE_ICO) == Some(true);
+            log.push(format!("charger: optimizer {}", if ok { "started" } else { "failed" }));
+        }
         let changed = status.map(|s| s & 0xe4) != self.last_status.map(|s| s & 0xe4) || self.last_offer != Some(tusb);
         if changed {
             log.push(format!("charger: USB-C offers {}", offer_name(tusb.0, tusb.1)));
@@ -236,7 +245,7 @@ impl Charger {
             let mut regs: Vec<Option<u8>> = REPORTED.map(|i| chip.read(i)).collect();
             regs[REG_FAULT as usize] = fault; // read again, it is already cleared
             log.push(format!("charger: {}", describe(&regs)));
-        } else if self.report_at.is_none() && (changed || (minute && status.is_some_and(|s| s & 0x04 != 0))) {
+        } else if self.report_at.is_none() && (changed || (minute && status.is_some_and(|s| s & POWER_GOOD != 0))) {
             if set_bits(chip, REG_ADC, ADC_START, ADC_START) == Some(true) {
                 self.report_at = Some(now + ADC_TIME);
             }
@@ -280,6 +289,7 @@ impl Charger {
                     }
                 }
                 None => {
+                    self.optimize = false;
                     // Only if the limit is still ours: a new plug-in has the chip's own.
                     let own = self.own_limit.take().filter(|own| from.map(input_code) == Some(have) && *own != have);
                     if let Some(own) = own {
@@ -291,7 +301,7 @@ impl Charger {
             }
         } else if let Some(ma) = self.target.filter(|ma| have != input_code(*ma)) {
             // Its interrupt: it found the source after USB-C did, and set its own limit, up
-            // to twice. Ours again, with the optimizer, now that the source is there.
+            // to twice. Ours again at once.
             if interrupt {
                 self.retries = 0;
             }
@@ -311,16 +321,14 @@ impl Charger {
         }
     }
 
-    /// Sets the input limit and runs the optimizer, which finds the most the source gives
-    /// before its voltage sags. Returns how it went, for the log.
+    /// Sets the input limit, and the optimizer to run with power good: it finds the most the
+    /// source gives before its voltage sags. Returns how it went, for the log.
     fn raise(&mut self, chip: &mut dyn Chip, v: u8, ma: u16) -> &'static str {
         if !chip.write(REG_INPUT, (v & !IINLIM) | input_code(ma)) {
-            " failed"
-        } else if set_bits(chip, REG_ICO, FORCE_ICO, FORCE_ICO) == Some(true) {
-            ", optimizer started"
-        } else {
-            ", optimizer failed"
+            return " failed";
         }
+        self.optimize = true;
+        ""
     }
 
     fn set_up(&mut self, chip: &mut dyn Chip, log: &mut Vec<String>) {
@@ -439,7 +447,8 @@ mod tests {
         assert_eq!(input_ma(chip.regs[0]), 500, "default: the chip's own choice stays");
         let log = c.step(&mut chip, 1.0, (2, Some(0x10)), false, false);
         assert_eq!(chip.regs[0], 0x40 | 28, "1.5 A, the ILIM pin still on");
-        assert!(log.iter().any(|l| l == "charger: USB-C offers 1500 mA: input limit 500 -> 1500 mA, optimizer started"), "{log:?}");
+        assert!(log.iter().any(|l| l == "charger: USB-C offers 1500 mA: input limit 500 -> 1500 mA"), "{log:?}");
+        assert!(log.iter().any(|l| l == "charger: optimizer started"), "{log:?}");
         assert_eq!(chip.regs[REG_ICO as usize] & FORCE_ICO, FORCE_ICO);
         // The chip's D+/D- detection puts back 500 mA: set again.
         chip.plug_pc();
@@ -468,11 +477,35 @@ mod tests {
         chip.plug_pc();
         c.step(&mut chip, 0.25, (2, Some(0x30)), false, true);
         assert_eq!(input_ma(chip.regs[0]), 3000, "the second time too");
-        assert_eq!(icos(&chip), 3, "the optimizer each time");
+        assert_eq!(icos(&chip), 2, "the optimizer each time, but not before power good");
         // Without an interrupt it waits for the minute.
         chip.plug_pc();
         c.step(&mut chip, 0.3, (2, Some(0x30)), false, false);
         assert_eq!(input_ma(chip.regs[0]), 500);
+    }
+
+    #[test]
+    fn the_optimizer_waits_for_power_good() {
+        let mut c = Charger::default();
+        let mut chip = Fake::new();
+        // USB-C reports the cable before the charger has a good source.
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        assert_eq!(input_ma(chip.regs[0]), 3000);
+        assert_eq!(icos(&chip), 0);
+        // Power good, the limit still ours: the optimizer runs, once.
+        chip.regs[0x0b] = 0x20 | 0x04 | 0x10;
+        let log = c.step(&mut chip, 0.1, (2, Some(0x30)), false, true);
+        assert!(log.iter().any(|l| l == "charger: optimizer started"), "{log:?}");
+        c.step(&mut chip, 0.2, (2, Some(0x30)), false, true);
+        assert_eq!(icos(&chip), 1);
+        // Unplugged before power good: nothing owed.
+        let mut c = Charger::default();
+        let mut chip = Fake::new();
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        c.step(&mut chip, 0.1, NOTHING, false, true);
+        chip.regs[0x0b] = 0x20 | 0x04 | 0x10;
+        c.step(&mut chip, 0.2, NOTHING, false, true);
+        assert_eq!(icos(&chip), 0);
     }
 
     #[test]
