@@ -548,10 +548,10 @@ services they ask for.
 Known limits:
 - The host sees the latest key state, not every event. A press and release that the
   keypad driver delivers in the same 20 ms poll cancel out.
-- Unverified on a reader: the Rust port (same protocol bytes as the C version that
-  worked), the buttons, the beeps (leaven also lists its speaker output as untested;
-  the DA7213 control names are inferred from leaven's `amixer sset` names), BRLTTY on a
-  real Linux host, and the Mantis Q40 and Brailliant 20.
+- Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
+  beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
+  names.
+- BRLTTY is not tested on a real Linux host.
 
 ### Boot time
 
