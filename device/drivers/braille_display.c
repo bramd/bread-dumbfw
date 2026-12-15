@@ -21,6 +21,8 @@ struct bread_display {
     unsigned int cells;
     int kind;
     bool powered;
+    /* 5 V also on without the cells, for USB. */
+    bool usb5v;
     /* SPI buffers must be DMA-safe, never on the kernel stack. */
     unsigned char frame[80];
 };
@@ -43,6 +45,18 @@ static int bread_transmit(struct bread_display *d, unsigned int length)
     ret = spi_write(d->spi, d->frame, length);
     gpiod_set_raw_value_cansleep(d->latch, !d->kind);
     return ret;
+}
+
+/* Pins down, then the voltage off. The next write turns it on again. */
+static void bread_cells_off(struct bread_display *d)
+{
+    int length;
+    if (!d->powered)
+        return;
+    length = bread_frame(NULL, 0, d->cells, d->kind, d->frame, sizeof(d->frame));
+    if (length > 0)
+        bread_transmit(d, length);
+    bread_power_off(d);
 }
 
 static ssize_t bread_display_write(struct file *file, const char __user *buf,
@@ -77,6 +91,8 @@ static ssize_t bread_display_write(struct file *file, const char __user *buf,
         msleep(10);
         gpiod_set_raw_value_cansleep(d->supply200v, 1);
         d->powered = true;
+        if (!d->usb5v)
+            d->usb5v = !regulator_enable(d->supply5v);
     }
     ret = bread_transmit(d, length);
     if (ret)
@@ -132,9 +148,36 @@ static ssize_t cells_model_store(struct device *dev, struct device_attribute *at
 }
 static DEVICE_ATTR_RW(cells_model);
 
+static ssize_t cells_off_show(struct device *dev, struct device_attribute *attr,
+                              char *buf)
+{
+    struct bread_display *d = dev_get_drvdata(dev);
+    return sysfs_emit(buf, "%d\n", !READ_ONCE(d->powered));
+}
+
+static ssize_t cells_off_store(struct device *dev, struct device_attribute *attr,
+                               const char *buf, size_t count)
+{
+    struct bread_display *d = dev_get_drvdata(dev);
+    /* 2: the 5 V too, which USB then misses until the next write. */
+    bool all = sysfs_streq(buf, "2");
+    if (!all && !sysfs_streq(buf, "1"))
+        return -EINVAL;
+    mutex_lock(&d->lock);
+    bread_cells_off(d);
+    if (all && d->usb5v) {
+        regulator_disable(d->supply5v);
+        d->usb5v = false;
+    }
+    mutex_unlock(&d->lock);
+    return count;
+}
+static DEVICE_ATTR_RW(cells_off);
+
 static struct attribute *bread_display_attrs[] = {
     &dev_attr_nb_cells.attr,
     &dev_attr_cells_model.attr,
+    &dev_attr_cells_off.attr,
     NULL,
 };
 ATTRIBUTE_GROUPS(bread_display);
@@ -191,20 +234,19 @@ static int bread_display_probe(struct spi_device *spi)
     ret = devm_add_action_or_reset(&spi->dev, bread_display_cleanup, d);
     if (ret)
         return ret;
-    return devm_device_add_groups(&spi->dev, bread_display_groups);
+    ret = devm_device_add_groups(&spi->dev, bread_display_groups);
+    if (ret)
+        return ret;
+    ret = regulator_enable(d->supply5v);
+    d->usb5v = !ret;
+    return ret;
 }
 
 static void bread_display_shutdown(struct spi_device *spi)
 {
     struct bread_display *d = spi_get_drvdata(spi);
     mutex_lock(&d->lock);
-    if (d->powered) {
-        int length = bread_frame(NULL, 0, d->cells, d->kind,
-                                 d->frame, sizeof(d->frame));
-        if (length > 0)
-            bread_transmit(d, length);
-        bread_power_off(d);
-    }
+    bread_cells_off(d);
     mutex_unlock(&d->lock);
 }
 

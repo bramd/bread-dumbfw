@@ -298,6 +298,16 @@ impl Hosts {
         self.pairing.is_some()
     }
 
+    /// When the active slot's device is to be looked for, if that is still ahead.
+    pub fn look_at(&self, now: f64) -> f64 {
+        if self.look_from > now { self.look_from } else { f64::INFINITY }
+    }
+
+    /// When pairing stops by itself.
+    pub fn pairing_ends(&self) -> f64 {
+        self.pairing.map_or(f64::INFINITY, |p| p.1)
+    }
+
     pub fn pairing_due(&self, now: f64) -> bool {
         self.pairing.is_some_and(|p| now >= p.1)
     }

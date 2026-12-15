@@ -83,7 +83,7 @@ pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
 
 /// _IOC from the kernel's asm-generic/ioctl.h.
 pub(crate) const fn ioc(dir: u32, kind: u32, nr: u32, size: usize) -> u32 {
-    dir << 30 | (size as u32) << 16 | kind << 8 | nr
+    (dir << 30) | ((size as u32) << 16) | (kind << 8) | nr
 }
 
 const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
@@ -96,11 +96,11 @@ pub fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
     ioctl(&File::open(dev)?, BLKROSET, &mut on)
 }
 
-/// Opens /dev/watchdog with a 15 s timeout where the driver allows it (softdog's
+/// Opens /dev/watchdog with a 30 s timeout where the driver allows it (softdog's
 /// default is 60 s). Every write then restarts the countdown.
 pub fn open_watchdog() -> Option<File> {
     let f = std::fs::OpenOptions::new().write(true).open("/dev/watchdog").ok()?;
-    let mut timeout: libc::c_int = 15;
+    let mut timeout: libc::c_int = 30;
     let _ = ioctl(&f, WDIOC_SETTIMEOUT, &mut timeout);
     Some(f)
 }
@@ -137,6 +137,13 @@ pub fn read_soc_id() -> io::Result<(u32, u32)> {
     Ok((ids[0], ids[1]))
 }
 
+/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
+/// register (MD) and refresh timer register (RTR).
+pub fn read_ddrc() -> io::Result<(u32, u32, u32)> {
+    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
+    Ok((r[0], r[1], r[2]))
+}
+
 /// Reads 32-bit registers at the given offsets in one page of physical memory.
 fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
     let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
@@ -159,6 +166,7 @@ pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
+pub const KEY_BATTERY: u16 = 236;
 pub const KEY_OK: u16 = 0x160;
 pub const KEY_BRL_DOT8: u16 = 0x1f8;
 /// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
@@ -343,7 +351,9 @@ const _: () = assert!(size_of::<GpioV2LineValues>() == 16);
 const GPIO_GET_CHIPINFO_IOCTL: u32 = ioc(2, 0xb4, 0x01, size_of::<GpioChipInfo>());
 const GPIO_V2_GET_LINE_IOCTL: u32 = ioc(3, 0xb4, 0x07, size_of::<GpioV2LineRequest>());
 const GPIO_V2_LINE_SET_VALUES_IOCTL: u32 = ioc(3, 0xb4, 0x0f, size_of::<GpioV2LineValues>());
+const GPIO_V2_LINE_FLAG_INPUT: u64 = 1 << 2;
 const GPIO_V2_LINE_FLAG_OUTPUT: u64 = 1 << 3;
+const GPIO_V2_LINE_FLAG_EDGE_FALLING: u64 = 1 << 5;
 const GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES: u32 = 2;
 
 /// One output line, held while this lives. The kernel keeps the last value set.
@@ -352,34 +362,99 @@ pub struct GpioOut(File);
 impl GpioOut {
     /// Requests line `line` of the chip labelled `chip` as an output at `value`.
     pub fn request(chip: &str, line: u32, value: bool) -> Option<GpioOut> {
-        for n in 0..16 {
-            let Ok(f) = File::open(format!("/dev/gpiochip{n}")) else { continue };
-            let mut info: GpioChipInfo = unsafe { std::mem::zeroed() };
-            if ioctl(&f, GPIO_GET_CHIPINFO_IOCTL, &mut info).is_err() {
-                continue;
-            }
-            let label = info.label.split(|&b| b == 0).next().unwrap_or(&[]);
-            if label != chip.as_bytes() {
-                continue;
-            }
-            let mut req: GpioV2LineRequest = unsafe { std::mem::zeroed() };
-            req.offsets[0] = line;
-            req.num_lines = 1;
-            req.consumer[..6].copy_from_slice(b"dumbfw");
+        gpio_line(chip, line, |req| {
             req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT;
             req.config.num_attrs = 1;
             req.config.attrs[0].attr.id = GPIO_V2_LINE_ATTR_ID_OUTPUT_VALUES;
             req.config.attrs[0].attr.value = value as u64;
             req.config.attrs[0].mask = 1;
-            ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
-            return Some(GpioOut(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) }));
-        }
-        None
+        })
+        .map(GpioOut)
     }
 
     pub fn set(&self, value: bool) -> bool {
         let mut v = GpioV2LineValues { bits: value as u64, mask: 1 };
         ioctl(&self.0, GPIO_V2_LINE_SET_VALUES_IOCTL, &mut v).is_ok()
+    }
+}
+
+/// Line `line` of the chip labelled `chip`, set up by `config`.
+fn gpio_line(chip: &str, line: u32, config: impl Fn(&mut GpioV2LineRequest)) -> Option<File> {
+    for n in 0..16 {
+        let Ok(f) = File::open(format!("/dev/gpiochip{n}")) else { continue };
+        let mut info: GpioChipInfo = unsafe { std::mem::zeroed() };
+        if ioctl(&f, GPIO_GET_CHIPINFO_IOCTL, &mut info).is_err() {
+            continue;
+        }
+        let label = info.label.split(|&b| b == 0).next().unwrap_or(&[]);
+        if label != chip.as_bytes() {
+            continue;
+        }
+        let mut req: GpioV2LineRequest = unsafe { std::mem::zeroed() };
+        req.offsets[0] = line;
+        req.num_lines = 1;
+        req.consumer[..6].copy_from_slice(b"dumbfw");
+        config(&mut req);
+        ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
+        return Some(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) });
+    }
+    None
+}
+
+/// The kernel's messages about devices that come and go (uevents), as udev gets them.
+pub struct Uevents(File);
+
+impl Uevents {
+    pub fn open() -> Option<Uevents> {
+        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT) };
+        if fd < 0 {
+            return None;
+        }
+        let f = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+        (addr.nl_family, addr.nl_groups) = (libc::AF_NETLINK as libc::sa_family_t, 1);
+        let size = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+        if unsafe { libc::bind(fd, &addr as *const _ as *const libc::sockaddr, size) } < 0 {
+            return None;
+        }
+        Some(Uevents(f))
+    }
+
+    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// Takes the messages waiting; returns whether one was about a disk or partition, or
+    /// some may have been lost (a full buffer), so a look is needed anyway.
+    pub fn take_block(&self) -> bool {
+        let mut block = false;
+        let mut buf = [0u8; 8192];
+        loop {
+            match raw_read(&self.0, &mut buf) {
+                Ok(0) => return block,
+                Ok(n) => block |= buf[..n].split(|&b| b == 0).any(|f| f == b"SUBSYSTEM=block"),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return block,
+                Err(_) => return true,
+            }
+        }
+    }
+}
+
+/// An input line whose falling edges wake a `poll`: its file is readable then.
+pub struct GpioFalling(File);
+
+impl GpioFalling {
+    pub fn request(chip: &str, line: u32) -> Option<GpioFalling> {
+        gpio_line(chip, line, |req| req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING).map(GpioFalling)
+    }
+
+    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// After `poll` said it is readable: takes the edges seen (struct gpio_v2_line_event).
+    pub fn take(&self) {
+        let _ = raw_read(&self.0, &mut [0; 48 * 16]);
     }
 }
 

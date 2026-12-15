@@ -223,7 +223,7 @@ echo "== unattended power test"
 make_stick
 (vm '-- --power-test 1') | tee "$log" || true
 mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
-for load in cpu cells bluetooth keypad; do
+for load in cpu cells bluetooth; do
     [ "$(grep -cE "^\[.*\] volts load=$load on=true" "$saved" | tr -d '\r')" -ge 10 ] || bad "$load: not 10 times on"
 done
 want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"

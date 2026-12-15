@@ -218,7 +218,7 @@ impl<'a> Reader<'a> {
     }
 
     fn number(&mut self, bytes: usize) -> Option<u32> {
-        Some(self.take(bytes)?.iter().fold(0, |n, &b| n << 8 | b as u32))
+        Some(self.take(bytes)?.iter().fold(0, |n, &b| (n << 8) | b as u32))
     }
 
     fn list(&mut self) -> Option<Reader<'a>> {

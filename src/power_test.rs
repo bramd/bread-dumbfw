@@ -15,12 +15,11 @@ pub enum Load {
     Cpu,
     Cells,
     Bluetooth,
-    Keypad,
 }
 
 /// The CPU first: it should give the clearest step, so an early look at the log shows
 /// whether the method works.
-const LOADS: [(Load, &str); 4] = [(Load::Cpu, "cpu"), (Load::Cells, "cells"), (Load::Bluetooth, "bluetooth"), (Load::Keypad, "keypad")];
+const LOADS: [(Load, &str); 3] = [(Load::Cpu, "cpu"), (Load::Cells, "cells"), (Load::Bluetooth, "bluetooth")];
 /// The voltage settles for a while after unplugging.
 const WARM_UP: f64 = 15.0 * 60.0;
 pub const HALF: f64 = 60.0;
@@ -33,20 +32,21 @@ pub struct Wanted {
     pub cpu: bool,
     pub cells: bool,
     pub bluetooth: bool,
-    pub keypad: bool,
 }
 
 pub struct PowerTest {
     half: f64,
     /// 0 is the warm-up.
     step: usize,
-    since: f64,
+    /// When this step ends.
+    end: f64,
+    next_sample: f64,
     volts: String,
 }
 
 impl PowerTest {
     pub fn new(now: f64, half: f64) -> PowerTest {
-        PowerTest { half, step: 0, since: now, volts: String::new() }
+        PowerTest { half, step: 0, end: now + WARM_UP * half / HALF, next_sample: now, volts: String::new() }
     }
 
     pub fn load(&self) -> Option<(Load, &'static str, bool)> {
@@ -61,11 +61,21 @@ impl PowerTest {
 
     pub fn wanted(&self) -> Wanted {
         let on = |which, otherwise| self.load().filter(|l| l.0 == which).map_or(otherwise, |l| l.2);
-        Wanted { cpu: on(Load::Cpu, false), cells: on(Load::Cells, true), bluetooth: on(Load::Bluetooth, false), keypad: on(Load::Keypad, true) }
+        Wanted { cpu: on(Load::Cpu, false), cells: on(Load::Cells, true), bluetooth: on(Load::Bluetooth, false) }
     }
 
     pub fn over(&self, now: f64) -> bool {
-        now - self.since >= if self.step == 0 { WARM_UP * self.half / HALF } else { self.half }
+        now >= self.end
+    }
+
+    /// The warm-up isn't sampled.
+    pub fn sample_due(&self, now: f64) -> bool {
+        self.step > 0 && now >= self.next_sample
+    }
+
+    /// When the main loop must wake for the test.
+    pub fn due(&self) -> f64 {
+        if self.step > 0 { self.end.min(self.next_sample) } else { self.end }
     }
 
     /// Whether a load, or the warm-up, ends with this step: time to save the log.
@@ -76,13 +86,14 @@ impl PowerTest {
     /// Returns false at the end of the test.
     pub fn next(&mut self, now: f64) -> bool {
         self.step += 1;
-        self.since = now;
+        (self.end, self.next_sample) = (now + self.half, now);
         self.volts.clear();
         self.step <= LOADS.len() * HALVES
     }
 
     /// The gauge's raw voltage word, once a second.
-    pub fn sample(&mut self, word: Option<u16>) {
+    pub fn sample(&mut self, now: f64, word: Option<u16>) {
+        self.next_sample = now + 1.0;
         let comma = if self.volts.is_empty() { "" } else { "," };
         let _ = match word {
             Some(w) => write!(self.volts, "{comma}{w:04x}"),
@@ -202,7 +213,7 @@ mod tests {
     #[test]
     fn one_load_at_a_time_between_two_times_off() {
         let mut test = PowerTest::new(0.0, HALF);
-        let idle = Wanted { cpu: false, cells: true, bluetooth: false, keypad: true };
+        let idle = Wanted { cpu: false, cells: true, bluetooth: false };
         assert_eq!((test.label(), test.wanted()), ("warmup", idle));
         assert!(!test.over(WARM_UP - 1.0) && test.over(WARM_UP) && test.load_done());
         let (mut now, mut seen, mut saves) = (WARM_UP, Vec::new(), 0);
@@ -211,13 +222,13 @@ mod tests {
             now += 60.0;
             let (load, _, on) = test.load().unwrap();
             let w = test.wanted();
-            assert_eq!([w.cpu, w.cells, w.bluetooth, w.keypad][load as usize], on);
-            let others = [w.cpu, !w.cells, w.bluetooth, !w.keypad].iter().enumerate().filter(|(i, x)| *i != load as usize && **x).count();
+            assert_eq!([w.cpu, w.cells, w.bluetooth][load as usize], on);
+            let others = [w.cpu, !w.cells, w.bluetooth].iter().enumerate().filter(|(i, x)| *i != load as usize && **x).count();
             assert_eq!(others, 0);
             seen.push((load, on));
             saves += test.load_done() as usize;
         }
-        assert_eq!((seen.len(), saves, now), (84, 4, 99.0 * 60.0));
+        assert_eq!((seen.len(), saves, now), (63, 3, 78.0 * 60.0));
         for block in seen.chunks(21) {
             assert!(!block[0].1 && !block[20].1 && block.iter().all(|h| h.0 == block[0].0));
             assert_eq!(block.iter().filter(|h| h.1).count(), 10);
@@ -227,10 +238,14 @@ mod tests {
     #[test]
     fn samples() {
         let mut test = PowerTest::new(0.0, HALF);
-        test.sample(Some(0xc250));
-        test.sample(None);
-        assert_eq!(test.volts(), "c250,----");
-        test.next(1.0);
+        assert!(!test.sample_due(5.0) && test.due() == WARM_UP, "not in the warm-up");
+        test.next(WARM_UP);
+        assert!(test.sample_due(WARM_UP));
+        test.sample(WARM_UP, Some(0xc250));
+        assert!(!test.sample_due(WARM_UP + 0.9) && test.due() == WARM_UP + 1.0);
+        test.sample(WARM_UP + 59.5, None);
+        assert_eq!((test.volts(), test.due()), ("c250,----", WARM_UP + 60.0));
+        test.next(WARM_UP + 60.0);
         assert_eq!(test.volts(), "");
     }
 

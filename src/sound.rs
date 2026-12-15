@@ -368,7 +368,7 @@ mod tests {
     /// From arm-linux-gnueabihf-gcc against <sound/asound.h> (Debian trixie).
     #[test]
     fn armhf_abi() {
-        let ioc = |dir: u32, kind: u8, nr: u32, size: usize| dir << 30 | (size as u32) << 16 | (kind as u32) << 8 | nr;
+        let ioc = |dir: u32, kind: u8, nr: u32, size: usize| (dir << 30) | ((size as u32) << 16) | ((kind as u32) << 8) | nr;
         assert_eq!(SNDRV_CTL_IOCTL_ELEM_INFO, ioc(3, b'U', 0x11, ELEM_INFO_SIZE));
         assert_eq!(SNDRV_CTL_IOCTL_ELEM_WRITE, ioc(3, b'U', 0x13, ELEM_VALUE_SIZE));
         assert_eq!(SNDRV_PCM_IOCTL_HW_PARAMS, ioc(3, b'A', 0x11, HW_PARAMS_SIZE));

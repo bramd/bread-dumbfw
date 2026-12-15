@@ -174,7 +174,7 @@ impl Tester {
     fn log_lines(&self, label: &str) {
         let cts = self.uart.cts().map_or("?", on_off);
         // PIOE pin levels: 28 and 27 the wake lines, 26 power-down.
-        let pins = sys::read_pio(4, &[0x3c]).map_or("?".into(), |v| format!("{:03b}", v[0] >> 26 & 7));
+        let pins = sys::read_pio(4, &[0x3c]).map_or("?".into(), |v| format!("{:03b}", (v[0] >> 26) & 7));
         log!("{label}: cts {cts}, pe28-26 {pins}, {:?}", self.uart.counts().unwrap_or_default());
     }
 
@@ -548,12 +548,12 @@ fn serve_sdp(listener: Listener, stop: &AtomicBool) {
                 msleep(200);
             }
         }
-        clients.retain(|client| match bluez::receive(client, Duration::from_millis(50)) {
+        clients.retain(|mut client| match bluez::receive(client, Duration::from_millis(50)) {
             Ok(None) => true,
             Ok(Some(request)) if !request.is_empty() => {
                 log!("sdp request: {}", hex(&request));
                 use std::io::Write;
-                bluez::sdp_nothing(&request).is_some_and(|answer| (&*client).write_all(&answer).is_ok())
+                bluez::sdp_nothing(&request).is_some_and(|answer| client.write_all(&answer).is_ok())
             }
             _ => false,
         });
@@ -718,7 +718,7 @@ fn describe_chip(hci: &mut Hci) -> Result<String, String> {
     }
     let features = try_command(hci, "features", op::READ_FEATURES, &[]);
     if let Some(f) = features.filter(|f| f.len() >= 8) {
-        let has = |byte: usize, bit: u8| f[byte] >> bit & 1 == 1;
+        let has = |byte: usize, bit: u8| (f[byte] >> bit) & 1 == 1;
         log!("classic {}, le {}, both at once {}, simple pairing {}", !has(4, 5), has(4, 6), has(6, 1), has(6, 3));
     }
     for page in 1..=2 {

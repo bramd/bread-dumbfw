@@ -101,12 +101,12 @@ fn readable(f: &File, timeout: Duration) -> io::Result<bool> {
 }
 
 /// One packet, or None when none came in time. An empty one means the peer closed.
-pub fn receive(f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+pub fn receive(mut f: &File, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
     if !readable(f, timeout)? {
         return Ok(None);
     }
     let mut buf = vec![0; 2048];
-    let n = (&*f).read(&mut buf)?;
+    let n = f.read(&mut buf)?;
     buf.truncate(n);
     Ok(Some(buf))
 }
@@ -323,20 +323,18 @@ pub(crate) fn hci_socket(device: u16, channel: u16, flags: libc::c_int) -> io::R
 }
 
 /// Sends an HCI command on a raw socket. The answer is an event, for whoever listens.
-pub fn hci_command(socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
+pub fn hci_command(mut socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
     let mut packet = vec![1]; // a command
     packet.extend(opcode.to_le_bytes());
     packet.push(params.len() as u8);
     packet.extend(params);
-    (&*socket).write_all(&packet)
+    socket.write_all(&packet)
 }
 
 pub const QOS_SETUP: u16 = 0x0807;
 pub const FLOW_SPEC: u16 = 0x0810;
 pub const PACKET_TYPE: u16 = 0x040f;
 pub const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
-/// Page scan every 2.56 s (in slots) instead of 1.28 s, for 11.25 ms.
-const PAGE_SCAN: (u16, u16) = (0x1000, 0x0012);
 /// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
 /// which may NOT be used.)
 const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
@@ -374,13 +372,6 @@ impl LinkTuning {
             flow.extend(latency.to_le_bytes());
             let _ = hci_command(&self.0, FLOW_SPEC, &flow);
         }
-    }
-
-    /// Page scan less often (see PAGE_SCAN); the kernel may set it back, so again now and then.
-    pub fn scan_less(&self) {
-        let mut p = PAGE_SCAN.0.to_le_bytes().to_vec();
-        p.extend(PAGE_SCAN.1.to_le_bytes());
-        let _ = hci_command(&self.0, WRITE_PAGE_SCAN_ACTIVITY, &p);
     }
 }
 
@@ -510,7 +501,7 @@ impl Echo {
                 return Err(io::ErrorKind::ConnectionReset.into());
             }
             if p.len() >= 4 && p[0] == ANSWER && p[1] == self.ident {
-                return Ok(Some(begin.elapsed()).filter(|_| p[4..] == *data));
+                return Ok((p[4..] == *data).then(|| begin.elapsed()));
             }
         }
         Ok(None)
@@ -537,8 +528,6 @@ mod tests {
     #[test]
     fn link_tuning_is_what_was_measured() {
         assert_eq!(ONE_SLOT, 0x3318);
-        // Slots of 0.625 ms.
-        assert_eq!((PAGE_SCAN.0 as u32 * 5 / 8, PAGE_SCAN.1 as u32 * 5 / 8), (2560, 11));
         assert_eq!(LATENCY_US, 10_000);
     }
 

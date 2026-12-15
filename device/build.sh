@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the reader images into out/flash-dumbfw, -keytest and -bttest. Runs in the
-# dumbfw-build container. Reuses leaven's pinned sources, drivers, boards and ramdisk tool.
+# dumbfw-build container. Reuses leaven's pinned sources, boards and ramdisk tool.
 set -eu
 # A fixed version banner, so anyone's build can be checked against SHA256SUMS.
 export KBUILD_BUILD_TIMESTAMP=2026-01-01 KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=dumbfw KBUILD_BUILD_HOST=dumbfw
@@ -18,17 +18,9 @@ linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
 fix_hci_uart "$linux"
 drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"
-cp "$LEAVEN"/src/recovery/*.c "$LEAVEN"/src/recovery/*.h "$LEAVEN/src/recovery/Makefile" "$drivers/"
+# The reader drivers (device/drivers): leaven's, with dumbfw's changes.
+cp "$HERE"/drivers/*.c "$HERE"/drivers/*.h "$HERE/drivers/Makefile" "$drivers/"
 grep -q braille-unlocker "$linux/drivers/misc/Makefile" || echo 'obj-y += braille-unlocker/' >>"$linux/drivers/misc/Makefile"
-# Keypad: also pass each raw controller event (scan code, bit 7 = pressed) as
-# MSC_SCAN. leaven maps only dot 8 and Enter; the firmware maps the rest itself.
-sed -i 's|^\(\s*\)unsigned int code = bread_event_code(k->model, events\[i\] & 0x7f);|\1unsigned int code = bread_event_code(k->model, events[i] \& 0x7f);\n\1input_event(k->input, EV_MSC, MSC_SCAN, events[i]);|' \
-    "$drivers/braille_keypad.c"
-sed -i 's|^\(\s*\)input_set_capability(k->input, EV_KEY, KEY_UNKNOWN);|&\n\1input_set_capability(k->input, EV_MSC, MSC_SCAN);|' \
-    "$drivers/braille_keypad.c"
-[ "$(grep -c MSC_SCAN "$drivers/braille_keypad.c")" = 2 ] || { echo "keypad patch did not apply" >&2; exit 1; }
-# Display: cells_off, so the cells can sleep. leaven only turns them off at shutdown.
-patch -s "$drivers/braille_display.c" "$HERE/display-off.patch"
 for dts in "$LEAVEN"/src/boards/*.dts*; do
     cp "$dts" "$linux/arch/arm/boot/dts/microchip/"
 done
@@ -39,9 +31,19 @@ for d in $DTBS; do
     board=${d#bread-sama5d3_}
     cp "$HERE/dts/buttons-$board.dtsi" "$linux/arch/arm/boot/dts/microchip/"
     printf '#include "buttons-%s.dtsi"\n' "$board" >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    cp "$HERE/dts/keypad-irq.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    echo '#include "keypad-irq.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    cp "$HERE/dts/tcb-timer.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    echo '#include "tcb-timer.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# The interrupts of the BI 40X's USB-C chip and charger.
+cp "$HERE/dts/irqs-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "irqs-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+# BI 40X pins whose pull fought an outside level.
+cp "$HERE/dts/pins-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "pins-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
 # The BI 40X's WiFi/Bluetooth chip.
 cp "$HERE/radio/radio-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
 echo '#include "radio-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
@@ -54,6 +56,10 @@ kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null
 for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
     PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC; do
+    grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
+done
+# Power while in use (device.config's last lines).
+for option in PM ATMEL_PM CPU_IDLE ARM_AT91_CPUIDLE CPU_IDLE_GOV_MENU ATMEL_CLOCKSOURCE_TCB NO_HZ_IDLE HIGH_RES_TIMERS; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 codecs="rl6231 rt5640"
@@ -74,7 +80,7 @@ if [ ! -x "$WORK/fw_printenv" ]; then
 fi
 
 CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
-${CROSS}gcc $CFLAGS -I"$LEAVEN/src/recovery" "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
+${CROSS}gcc $CFLAGS "$LEAVEN/src/recovery/tools/bread-model.c" -o "$WORK/bread-model"
 sh "$TOP/scripts/build-fw.sh"
 for program in bread-model fw_printenv dumbfw-arm keytest-arm bttest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then

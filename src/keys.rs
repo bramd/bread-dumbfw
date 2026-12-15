@@ -160,6 +160,11 @@ impl Keys {
         }
     }
 
+    /// Whether a key is down or a chord waits for its time: the main loop then looks often.
+    pub fn busy(&self) -> bool {
+        self.scan_down.contains(&true) || self.slot_key.is_some() || self.upgrade_chord.is_some() || self.bluetooth_chord.is_some()
+    }
+
     /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
     /// the active slot. On USB there is nothing to pair.
     fn bluetooth_chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
@@ -205,8 +210,9 @@ impl Keys {
         let down = raw & 0x80 != 0;
         let code = self.map[scan];
         let asleep = down && {
-            // Volume leaves the slot: its device must not wake for that.
-            let (asleep, view_changed) = fw.key_down(!matches!(code, VOLUME_UP_CODE | VOLUME_DOWN_CODE));
+            // Volume and Home's chords may leave the slot: its device must not wake for that.
+            let calls = !self.home_down && !matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE);
+            let (asleep, view_changed) = fw.key_down(calls);
             self.view_changed |= view_changed;
             asleep
         };
@@ -456,6 +462,23 @@ mod tests {
     }
 
     #[test]
+    fn busy_while_a_key_is_down_or_a_chord_waits() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        assert!(!k.busy());
+        key(&mut k, &mut fw, DOT1, true, 0.0);
+        assert!(k.busy());
+        key(&mut k, &mut fw, DOT1, false, 0.1);
+        assert!(!k.busy());
+        // A slot chord stays busy while it waits for its time, even if a scan is forgotten.
+        key(&mut k, &mut fw, HOME, true, 1.0);
+        key(&mut k, &mut fw, COMMAND1, true, 1.1);
+        k.forget_scans(&[HOME, COMMAND1]);
+        assert!(k.slot_key.is_some() && k.busy());
+        k.slot_chord(&mut fw, 1.1 + PAIRING_HOLD);
+        assert!(!k.busy());
+    }
+
+    #[test]
     fn home_with_a_command_key_held_pairs() {
         let (mut k, mut fw) = (keys(), Fake::default());
         key(&mut k, &mut fw, HOME, true, 0.0);
@@ -464,6 +487,11 @@ mod tests {
         assert!(k.slot_key.is_some_and(|(_, since)| since == 0.1));
         k.slot_chord(&mut fw, 0.1 + PAIRING_HOLD);
         assert_eq!(fw.did, ["pair 0"]);
+        assert_eq!(fw.calls, 0, "the slot left behind is not called");
+        key(&mut k, &mut fw, COMMAND1, false, 4.0);
+        key(&mut k, &mut fw, HOME, false, 4.1);
+        key(&mut k, &mut fw, DOT1, true, 5.0);
+        assert_eq!(fw.calls, 1);
     }
 
     #[test]

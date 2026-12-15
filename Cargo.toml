@@ -10,6 +10,12 @@ publish = false
 [dependencies]
 libc = "0.2"
 
+[lints.clippy]
+# libc's types differ between the reader (armv7) and the computer the tests run on.
+unnecessary_cast = "allow"
+# Short hex strings for the log: an extra allocation per byte costs nothing there.
+format_collect = "allow"
+
 [profile.release]
 # PID 1 must not unwind: the panic hook reboots to stock instead.
 panic = "abort"
