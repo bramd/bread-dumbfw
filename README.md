@@ -279,8 +279,8 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
-`err no keys` and reboots to stock. At 2% battery with no cable attached, read twice
-(10 s apart), it shows `battery empty` and switches off.
+`err no keys` and reboots to stock. Below 3% on the fuel gauge itself, with no cable
+attached, read twice (10 s apart), it shows `battery empty` and switches off.
 
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
@@ -604,7 +604,9 @@ Chosen:
   port. Sticks go into the USB-A port, which is where U-Boot boots from and where the
   log is saved and upgrades are read. The mode can only change with nothing attached:
   as host, the chip lets go of the cable for a moment (Rd and Rp off). Before a reboot
-  or power-off it goes back to its PORT pin, as stock finds it after power-on.
+  or power-off, and after a crash, it goes back to its PORT pin, as stock finds it after
+  power-on. A watchdog reset skips that: stock then keeps the port device only until the
+  chip loses power.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the

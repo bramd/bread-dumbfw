@@ -1078,13 +1078,19 @@ fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>)
     read
 }
 
-/// Charge in percent: the RT9428 fuel gauge works like a MAX17048, its SOC register in
-/// 1/256 %. Scaled by 1.17 like stock's CapacityScaling, as stock stops charging at a raw 86%.
-fn battery(gauge: Option<&File>) -> Option<u8> {
-    gauge.and_then(|f| sys::i2c_read_word(f, 4)).map(scaled_charge)
+/// The RT9428 fuel gauge works like a MAX17048: its SOC register is in 1/256 %.
+fn battery(gauge: Option<&File>) -> Option<u16> {
+    gauge.and_then(|f| sys::i2c_read_word(f, 4))
 }
 
-/// The whole register, not only its whole percent: a step of the raw percent is 1.17 of ours,
+/// Empty below a raw 3%, as before the rounding: the margin is kept where the gauge is
+/// least sure.
+fn battery_empty(raw: u16) -> bool {
+    raw < 3 * 256
+}
+
+/// Charge in percent, scaled by 1.17 like stock's CapacityScaling, as stock stops charging
+/// at a raw 86%. The whole register, not only its whole percent: a step of the raw percent is 1.17 of ours,
 /// so that skipped one now and then and always rounded down.
 fn scaled_charge(raw: u16) -> u8 {
     ((raw as u32 * 117 + 12_800) / 25_600).min(100) as u8
@@ -1472,6 +1478,8 @@ fn main() {
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut last_attach = -2;
+    // A read of the USB-C chip that failed: the last state holds until the next beat.
+    let mut usbc_retry = false;
     let mut role_check = usbc::RoleCheck::default();
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
     let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
@@ -1740,9 +1748,16 @@ fn main() {
         // Without its interrupt line on every pass, to notice a quick change of cables; with
         // it when it fires, each minute to be safe, and while the port is made device only or
         // the role check is due.
-        if is_reader && (usbc_irq.is_none() || usbc_changed || minute || now() >= usbc_due) {
-            let (a, offer) = tusb_read(tusb.as_ref(), usbc_irq.is_some(), usbc_known);
-            usbc_offer = offer;
+        if is_reader && (usbc_irq.is_none() || usbc_changed || minute || now() >= usbc_due || (usbc_retry && now() >= next_house)) {
+            let (mut a, offer) = tusb_read(tusb.as_ref(), usbc_irq.is_some(), usbc_known);
+            // One failed read is not a cable change, and would hold off deep sleep and the
+            // empty battery until the next read.
+            usbc_retry = a < 0 && last_attach >= 0;
+            if usbc_retry {
+                a = last_attach;
+            } else {
+                usbc_offer = offer;
+            }
             if let (Some(d), Some(chip)) = (device_only.as_mut(), tusb.as_ref()) {
                 match d.step(now(), a, sys::i2c_read_byte(chip, usbc::REG_CONTROL)) {
                     usbc::Step::Nothing => {}
@@ -1821,19 +1836,20 @@ fn main() {
         // again soon when the battery seems empty.
         let chips = minute || usbc_changed || charger_changed || now() >= charge_control.due() || now() >= empty_again;
         if chips {
-            let charge = battery(gauge.as_ref());
+            let raw = battery(gauge.as_ref());
+            let charge = raw.map(scaled_charge);
             // Unreadable: not empty either, or this pass would come again at once.
             if charge.is_none() {
                 empty_since = None;
             }
-            if let Some(b) = charge {
+            if let (Some(b), Some(raw)) = (charge, raw) {
                 if last_battery != Some(b) {
                     say!("battery {b}%");
                     last_battery = Some(b);
                 }
                 // Stop cleanly before the battery's own protection cuts power, after two reads
                 // in a row; not while a cable may be charging it.
-                empty_since = if b <= 2 && last_attach == 0 { empty_since.or(Some(now())) } else { None };
+                empty_since = if battery_empty(raw) && last_attach == 0 { empty_since.or(Some(now())) } else { None };
                 if empty_since.is_some_and(|t| now() - t >= EMPTY_AGAIN) {
                     power_off("battery empty", route);
                 }
@@ -1930,6 +1946,12 @@ mod tests {
         // Every percent is reached: no steps of two.
         let shown: std::collections::BTreeSet<u8> = (0..=0x5600u16).map(scaled_charge).collect();
         assert_eq!(shown.len(), 101);
+    }
+
+    #[test]
+    fn empty_below_a_raw_three_percent() {
+        assert!(battery_empty(0x02ff));
+        assert!(!battery_empty(0x0300));
     }
 
     #[test]
