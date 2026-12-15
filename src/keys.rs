@@ -210,8 +210,9 @@ impl Keys {
         let down = raw & 0x80 != 0;
         let code = self.map[scan];
         let asleep = down && {
-            // Volume leaves the slot: its device must not wake for that.
-            let (asleep, view_changed) = fw.key_down(!matches!(code, VOLUME_UP_CODE | VOLUME_DOWN_CODE));
+            // Volume and Home's chords may leave the slot: its device must not wake for that.
+            let calls = !self.home_down && !matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE);
+            let (asleep, view_changed) = fw.key_down(calls);
             self.view_changed |= view_changed;
             asleep
         };
@@ -486,6 +487,11 @@ mod tests {
         assert!(k.slot_key.is_some_and(|(_, since)| since == 0.1));
         k.slot_chord(&mut fw, 0.1 + PAIRING_HOLD);
         assert_eq!(fw.did, ["pair 0"]);
+        assert_eq!(fw.calls, 0, "the slot left behind is not called");
+        key(&mut k, &mut fw, COMMAND1, false, 4.0);
+        key(&mut k, &mut fw, HOME, false, 4.1);
+        key(&mut k, &mut fw, DOT1, true, 5.0);
+        assert_eq!(fw.calls, 1);
     }
 
     #[test]
