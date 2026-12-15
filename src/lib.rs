@@ -10,6 +10,7 @@ pub mod emmc;
 pub mod hci;
 pub mod hid;
 pub mod hosts;
+pub mod idle;
 pub mod keys;
 pub mod linklog;
 pub mod partition;
@@ -38,6 +39,8 @@ pub const DISPLAY_DEV: &str = "/sys/class/misc/brailledisplay/device/";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
 /// Our gpio-keys node's label (device/build.sh): power, volume and OK buttons.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
+/// The lines that wake the BI 40X from deep sleep (buttons-bi40.dtsi), the charger's among them.
+pub const WAKE_NAME: &str = "dumbfw-wake";
 
 static CELLS: AtomicUsize = AtomicUsize::new(20);
 static LOG_STDERR: AtomicBool = AtomicBool::new(false);
@@ -52,6 +55,15 @@ pub fn now() -> f64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
+}
+
+/// The shared rhythm of the safety nets (seconds): the main loop and the Bluetooth thread
+/// wake on its beats, counted from boot, so the CPU wakes once for both.
+pub const BEAT: f64 = 10.0;
+
+/// The first time after `now` that is a whole number of `every` since boot.
+pub fn next_beat(now: f64, every: f64) -> f64 {
+    ((now / every).floor() + 1.0) * every
 }
 
 pub fn msleep(ms: u64) {
@@ -207,29 +219,29 @@ pub fn run(argv: &[&str]) -> Option<String> {
 
 /// Same contract as leaven's clear-bootinprod: only 0 or 1 is expected, and the
 /// value is read back after writing.
-pub fn set_bootinprod(value: &str) -> Result<(), ()> {
+pub fn set_bootinprod(value: &str) -> bool {
     let get = ["/usr/sbin/fw_printenv", "-n", "bootinprod"];
     let Some(cur) = run(&get) else {
         say("fw_printenv bootinprod failed");
-        return Err(());
+        return false;
     };
     if cur != "0" && cur != "1" {
         say!("unexpected bootinprod={cur}; left unchanged");
-        return Err(());
+        return false;
     }
     if cur == value {
-        return Ok(());
+        return true;
     }
     if run(&["/usr/sbin/fw_setenv", "bootinprod", value]).is_none() {
         say!("fw_setenv bootinprod {value} failed");
-        return Err(());
+        return false;
     }
     sys::sync();
     if run(&get).as_deref() != Some(value) {
         say!("bootinprod did not change to {value}");
-        return Err(());
+        return false;
     }
-    Ok(())
+    true
 }
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
@@ -273,7 +285,7 @@ pub fn reader_init() {
         }
         msleep(10);
     }
-    if set_bootinprod("0").is_err() {
+    if !set_bootinprod("0") {
         show("err env");
         say("bootinprod NOT cleared: the next power-on may boot the stick again");
         msleep(3000);
@@ -298,8 +310,8 @@ fn load_text(stat: &str, disks: &str) -> String {
     if let [user, nice, system, idle, iowait, rest @ ..] = &cpu[..] {
         let busy = user + nice + system + rest.iter().take(3).sum::<u64>();
         let total = busy + idle + iowait;
-        if total > 0 {
-            parts.push(format!("cpu busy {}%, waiting for disks {}%", busy * 100 / total, iowait * 100 / total));
+        if let (Some(busy), Some(waiting)) = ((busy * 100).checked_div(total), (iowait * 100).checked_div(total)) {
+            parts.push(format!("cpu busy {busy}%, waiting for disks {waiting}%"));
         }
     }
     for line in disks.lines() {
@@ -399,11 +411,12 @@ pub fn stop_here() -> ! {
 }
 
 /// A panic in PID 1 would hang the reader, so log it, show it and reboot to stock.
-/// `cleanup` runs first, for hardware that must not stay on.
+/// `cleanup` runs right after the log line, for hardware that must not stay on: logged
+/// first, as it talks to chips and may hang.
 pub fn install_panic_hook(cleanup: fn()) {
     std::panic::set_hook(Box::new(move |info| {
-        cleanup();
         say!("panic: {info}");
+        cleanup();
         show("err crash");
         if std::process::id() == 1 {
             sys::sync();
@@ -415,6 +428,15 @@ pub fn install_panic_hook(cleanup: fn()) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn beats_fall_on_whole_multiples() {
+        use super::next_beat;
+        assert_eq!(next_beat(0.0, 10.0), 10.0);
+        assert_eq!(next_beat(9.999, 10.0), 10.0);
+        assert_eq!(next_beat(10.0, 10.0), 20.0);
+        assert_eq!(next_beat(61.5, 60.0), 120.0);
+    }
+
     #[test]
     fn load() {
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n";

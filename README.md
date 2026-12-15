@@ -23,8 +23,9 @@ What is here:
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
-| `device/` | Builds the reader images from leaven's kernel, drivers and boards | Builds; DTB and patch checked |
-| `third_party/leaven/` | The parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
+| `device/` | Builds the reader images from leaven's kernel and boards | Builds; DTB checked |
+| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): leaven's, with dumbfw's changes | Builds; BI 40X |
+| `third_party/leaven/` | The other parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
 
 ## Build and test
 
@@ -116,18 +117,24 @@ into it, as with leaven and the boot-time tests.
 2. One prompt per key: dots, both space bars, `command1` … `command6`, the four thumb
    keys, Home, volume down (on the keypad only on the BI 40X) and the joystick.
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
-3. `routing left to right`: press every routing key once, from left to right.
+3. `routing left to right dot8 skips`: press every routing key once, from left to right.
+   Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
+   firmware doesn't read, so its built-in map stays in use.
 4. `other keys then wait`: press any key not asked for yet, including power, volume
    and OK (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
 
 On the stick:
 - `dumbfw-keymap.txt` is the key map. Keep it: the firmware reads it from the stick.
-- `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the USB-C
-  switch state: TUSB320 registers, PIO A/B levels and `/sys/kernel/debug/gpio`.
+- `keytest-log.txt` holds every raw key event, plus a read-only snapshot of the hardware:
+  the TUSB320 registers (USB-C switch state), the pin registers of all five PIO banks (for the
+  unused-pin check), `/sys/kernel/debug/gpio`, the kernel's clocks (`clk_summary`) and
+  supplies (`regulator_summary`), and `/proc/interrupts`: what still uses power with
+  nothing to do.
   Its `chip ids` section tells hardware versions apart: SoC, cell type, USB-C
   controller, charger, fuel gauge, keypad firmware, codec and eMMC, without serial
-  numbers. It is written before the first prompt.
+  numbers, plus the memory type and the DDR controller's low-power setting as the
+  bootloader left it. It is written before the first prompt.
 
 ### 2. Firmware (`out/flash-dumbfw`)
 
@@ -139,16 +146,19 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
    status line appears.
 2. Connect the PC. The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader beeps rising for
-   connected and falling for disconnected. Disconnected, the status line returns.
+   connected and falling for disconnected. Disconnected, the status line returns. The USB
+   controller has no VBUS line, so it follows the USB-C chip: without a cable its pull-up
+   is off, and a PC connects anew with each cable; a charger is never taken for one.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and any thumb key switches between its two lines:
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
      battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
      names and gaps are shorter.
      - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
-       role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role should be rare: on the
-       BI 40X, host without a USB device for 1 s makes the USB-C chip choose again, up to
-       five times per cable (`USB-C: host without a device` in the log).
+       role, or `bt1` to `bt5` for a Bluetooth slot. On the BI 40X the USB-C port is
+       device only, so the wrong role shouldn't happen; on other models, host without a
+       USB device for 1 s makes the USB-C chip choose again, up to five times per cable
+       (`USB-C: host without a device` in the log).
      - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
        connected, ⣉ pairing.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
@@ -266,11 +276,11 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
    go. Pressing power again starts stock.
 
-If the firmware hangs, the kernel's softdog resets the reader to stock 15 s later. It can't
+If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It can't
 catch a kernel hang, but the SoC watchdog can't either: the bootloader locks it off.
 If it finds neither the keypad nor the buttons within 20 s of boot, it shows
-`err no keys` and reboots to stock. At 2% battery for 10 s with no cable attached,
-it shows `battery empty` and switches off.
+`err no keys` and reboots to stock. Below 3% on the fuel gauge itself, with no cable
+attached, read twice (10 s apart), it shows `battery empty` and switches off.
 
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
@@ -346,14 +356,13 @@ resets the reader to stock.
   - The model comes from `bread-model`'s EEPROM name. 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
   - `_HWQT40` has no known PID and borrows the Mantis one.
-- **Keys:** our copy of leaven's keypad driver also emits each raw controller event
-  as `MSC_SCAN`.
-  - That's 2 lines, applied by `device/build.sh`.
+- **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw
+  controller event as `MSC_SCAN`.
   - The firmware maps scans to HumanWare codes from a text file, so the key tester's
     output drops in without a rebuild.
   - Leaven itself keeps mapping only dot 8 and Enter.
 - **The rest is reused from the boot-time image:**
-  - leaven's kernel, drivers and boards
+  - leaven's kernel and boards
   - `quiet lpj=1757184`
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
@@ -377,13 +386,13 @@ resets the reader to stock.
   tried again 30 s later and before a reboot. A device's name is only taken once it has
   connected with its key: anyone can send a name with a paired device's address.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
-  on the cells. The battery and charger are read at each new second, plus once when Home,
-  a thumb key or the connection changes the view; the USB-C controller at least four times
-  a second, to notice a quick change of cables. The cells are only written when their
-  content changes.
+  on the cells. The battery and charger are read each minute and on the charger's and
+  the USB-C chip's interrupts (BI 40X); other models read their USB-C chip four times a
+  second, to notice a quick change of cables. The cells are written when their content
+  changes, and each second only while the clock shows.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
-  blinking cursor (one cell going back and forth). `device/display-off.patch` adds
-  `cells_off` to leaven's display driver: pins down, then the 200 V off, the sequence it
+  blinking cursor (one cell going back and forth). Our display driver (`device/drivers/`)
+  adds `cells_off` to leaven's: pins down, then the 200 V off, the sequence it
   already uses at shutdown. On the BI 40X it also turns off the cells' 5 V, unless a stick is
   in: USB-A uses the same. With the 5 V on the pins rise slowly without voltage; stock
   instead sets them all up almost at once, so its sleep is not the sequence in leaven's
@@ -460,10 +469,12 @@ resets the reader to stock.
     called the iPhone (a write every 68 ms instead of 30). Asking to lead didn't help.
     What does: every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort), uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1;
-    a report is under 54 bytes), and page scan runs every 2.56 s instead of 1.28 s.
+    a report is under 54 bytes). Page scan every 2.56 s instead of 1.28 s was part of
+    it at first, but without it (tested) braille is just as fast.
   - For finding out such things, the log says per connection who leads and who called,
-    what the chip reports of the link (mode, packets, QoS, quality, channels) every
-    10 s, how much went in and out per service, and every channel request. Saving the
+    what the chip reports of the link (mode, packets, QoS, quality, channels) soon after
+    it comes and then hourly (each 10 s, it was all the traffic to the chip while links
+    were quiet), how much went in and out per service, and every channel request. Saving the
     log also writes `dumbfw-hci.btsnoop`, every Bluetooth packet of the session for
     Wireshark: device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing
@@ -482,7 +493,8 @@ resets the reader to stock.
   The BQ25895 charger is kept as stock's kernel driver keeps it (`src/charger.rs`):
   its I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them; and the
   input limit set to what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it,
-  after which the chip's Input Current Optimizer finds the most it gives without sagging.
+  after which, once the source is good, the chip's Input Current Optimizer finds the most it
+  gives without sagging.
   A source offering the default leaves the chip's own D+/D- choice, 500 mA at a PC;
   when the offer drops back to it (or the TUSB320 stays unreadable for 10 s) the chip's
   own limit is put back. If the chip keeps resetting the limit, it is set again each minute.
@@ -491,8 +503,9 @@ resets the reader to stock.
   `/etc/PowerManager.xml` enables charging by driving PA2 low and stops at 100%; unset,
   the pin's pull-up keeps the charger off. We do the same, charging again below 95%
   (stock's restart point is unknown). The RT9428 fuel gauge is read over `/dev/i2c-0`
-  like a MAX17048 (charge in percent in register 0x04), read only, and scaled by 1.17
-  like stock's `CapacityScaling`: stock shows 100% at a raw 86%.
+  like a MAX17048 (charge in register 0x04, in 1/256 %), read only, and scaled by 1.17
+  like stock's `CapacityScaling`: stock shows 100% at a raw 86%. Stock's driver has no
+  other calibration. The whole register is used, so no percent is skipped.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
@@ -553,6 +566,78 @@ Not chosen, for later:
   read the key map and write the log in the background. Not needed while the reader
   boots from its eMMC.
 - **Leaving out more of the kernel:** what's left gives size, not time.
+
+### Power while in use
+
+Once started, the CPU is busy only a few percent of the time, so what counts is how deeply
+it idles and how often it is woken. Suspend is a separate matter (#12).
+
+Chosen:
+- **cpuidle:** when idle the CPU stops (WFI), and for longer idles the DDR goes into
+  power-down too. The state is called RAM_SR, but on the SAMA5D3 the kernel uses
+  power-down: automatic self-refresh is broken there while running (erratum 59.4.3 in
+  the datasheet). The menu governor: in 180 s windows on the BI 40X it kept the DDR in
+  power-down 97-99% of the time, teo 91-96%, with the CPU awake 0.3-1%. The log has a
+  line an hour with the share of time in each state, of the time running: deep sleep is
+  said apart.
+- **The system timer on a TC block**, as in stock's DT, instead of the PIT alone. The PIT
+  only ticks every 10 ms: it woke the CPU 100 times a second, also when idle, and its
+  clock was too coarse to measure an idle period. The TC block fires only when a timer
+  is due, so the kernel goes tickless when idle (`NO_HZ_IDLE`).
+- **Runtime power management** (`CONFIG_PM`): the I2C, SPI and MMC drivers stop their
+  clocks between transfers, and USB suspends an empty stick port.
+- **The keypad woken by its interrupt** (PC3, as in stock's DT for all models) instead of
+  a read every 20 ms: 50 wakeups a second fewer while no key is used. The controller holds
+  PC3 low for as long as any key is down, and a second key doesn't change it (measured
+  on the BI 40X), so the driver polls every 20 ms while keys are in use and turns the
+  interrupt back on after 200 ms without events.
+- **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
+  DT), instead of reads each second: the USB-C chip when it changes (its interrupt cleared
+  and checked, as its datasheet asks), the charger when it finds a source and sets its own
+  input limit, power comes or goes, charging is done or a fault comes. Both, and the
+  battery, are also read each minute. Other models keep reading their USB-C chip each
+  pass. The USB-C chip's line is read through the GPIO character device; the charger's is
+  an interrupt key of the deep-sleep wake-up device (`buttons-bi40.dtsi`), as it wakes the
+  reader too and a pin can only have one owner.
+- **The BI 40X's USB-C port is device only** (TUSB320 register 0x0A, mode UFP): no more
+  role roulette with a PC's USB-C port, no retries, and the reader never powers that
+  port. Sticks go into the USB-A port, which is where U-Boot boots from and where the
+  log is saved and upgrades are read. The mode can only change with nothing attached:
+  as host, the chip lets go of the cable for a moment (Rd and Rp off). Before a reboot
+  or power-off, and after a crash, it goes back to its PORT pin, as stock finds it after
+  power-on. A watchdog reset skips that: stock then keeps the port device only until the
+  chip loses power.
+- **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
+  the key tester's dump of all five banks: no pull where it worked against a level set
+  from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
+  vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
+  floated, pulled up.
+- **The main loop** sleeps until an event or its next timer: each second only while the
+  clock shows, otherwise up to 10 s (the watchdog, 30 s); a quarter of a second only while
+  a key is down, a chord or USB is settling. A stick for the log is noticed through the
+  kernel's device messages (uevents), not by looking.
+- **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
+  something else (a slot, pairing, a key press). It still looks every quarter of a
+  second while channels open or data waits.
+- **One beat for the safety nets:** the main loop's 10 s and the Bluetooth thread's look
+  in case something was missed fall on the same moments (whole multiples of 10 s since
+  boot), and the minute's reads of battery, charger and USB-C on one of them: the CPU
+  wakes once for all of them.
+- **Asking the radio chip about links** soon after a link comes, then hourly instead of
+  each 10 s: with quiet links that was all the traffic on its serial line.
+
+Not chosen, for later:
+- **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
+  clock that the peripherals' speeds come from would change with it. Deep idle gains
+  more.
+- **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and
+  lists PC2, the clock alarm, among them. Most pins already have their pull-up from reset.
+- **More DDR power-down:** power-down outside cpuidle too, a shorter target residency for
+  RAM_SR, or the fast power-down exit. The DDR is already in power-down 97-99% of the
+  time, so less than a milliwatt is left, not worth changing kernel defaults.
+- **The cells, for later:** their SPI has no DMA (as in stock's DT), so each 40-cell
+  frame is about 40 interrupts, now the largest source.
+- **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)
 
@@ -619,9 +704,9 @@ Still needed from a real reader:
    works on the BI 40X without touching them.
    Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
    reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
-   takes host the second time. dumbfw does the same from userspace until a device shows on
-   the USB-C host port, `1-3` in stock's PowerManager.xml (`1-2` is the USB-A port). Not yet
-   tried on a reader.
+   takes host the second time. On the BI 40X dumbfw makes the port device only instead;
+   other models do as stock until a device shows on the USB-C host port, `1-3` in stock's
+   PowerManager.xml (`1-2` is the USB-A port).
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:
    - any OS: `uv run scripts/probe-hid.py` (HID collections, report descriptor,
@@ -630,6 +715,7 @@ Still needed from a real reader:
 
 ## License
 
-MIT (see `LICENSE`), except `vm/fake_display.c`, a Linux kernel module, which is
-GPL-2.0-only. The built dumbfw and Bluetooth tester images also have Laird's Bluetooth
+MIT (see `LICENSE`), except kernel code and device trees (`device/drivers/`,
+`device/radio/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
+`device/drivers/` comes from leaven; see its `README.md`. The built dumbfw and Bluetooth tester images also have Laird's Bluetooth
 firmware, with the licences from its release next to it. NXP's may not allow distributing it.

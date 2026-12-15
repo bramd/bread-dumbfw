@@ -45,6 +45,18 @@ impl Sleep {
         self.activity(now)
     }
 
+    /// When something is next due: awake, the cells going off unless something keeps them
+    /// awake; asleep, switching off and deep sleep, each only while still ahead (a cable or
+    /// Bluetooth can hold deep sleep off, and not every run switches off).
+    pub fn due_at(&self, now: f64) -> f64 {
+        if !self.asleep {
+            return self.timeout.map_or(f64::INFINITY, |t| self.active + t);
+        }
+        let off = self.off_after.map_or(f64::INFINITY, |t| self.off_from + t);
+        let deep = (self.since + DEEP_AFTER).max(self.deep_from);
+        [off, deep].into_iter().filter(|&t| t > now).fold(f64::INFINITY, f64::min)
+    }
+
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
         let due = !self.asleep && self.timeout.is_some_and(|t| now - self.active >= t);
@@ -117,6 +129,22 @@ impl HostOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn due_at_the_timeout_then_deep_sleep_and_off() {
+        let mut s = Sleep::new(Some(300.0), Some(1800.0), 0.0);
+        assert_eq!(s.due_at(0.0), 300.0);
+        s.activity(100.0);
+        assert_eq!(s.due_at(100.0), 400.0);
+        assert!(s.due(400.0));
+        // Asleep: deep sleep after DEEP_AFTER, then no more once it has passed; off later.
+        assert_eq!(s.due_at(400.0), 400.0 + DEEP_AFTER);
+        assert_eq!(s.due_at(400.0 + DEEP_AFTER), 2200.0);
+        assert_eq!(s.due_at(2200.0), f64::INFINITY);
+        s.deep_again(15.0, 1000.0);
+        assert_eq!(s.due_at(1000.0), 1015.0);
+        assert_eq!(Sleep::new(None, None, 0.0).due_at(0.0), f64::INFINITY);
+    }
 
     #[test]
     fn sleeps_once_and_wakes() {

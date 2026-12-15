@@ -40,6 +40,7 @@ const SHUNNED_TARGET: Duration = Duration::from_secs(1);
 /// An SDP channel that may make room for a newer one.
 const ASKER_QUIET: Duration = Duration::from_secs(1);
 
+#[derive(PartialEq)]
 pub struct Wanted {
     pub pairing: bool,
     /// Of all devices in a slot.
@@ -82,7 +83,7 @@ fn wake_pipe() -> Option<&'static (File, File)> {
     WAKE.get_or_init(|| sys::wake_pipe().map_err(|e| say!("bluetooth: keys will be slow: {e}")).ok()).as_ref()
 }
 
-/// There are reports to send. Other wishes are seen within a quarter of a second.
+/// There are reports to send, or `Reader::wanted` changed.
 pub fn wake() {
     if let Some((_, f)) = wake_pipe() {
         let _ = sys::raw_write(f, &[0]);
@@ -127,9 +128,10 @@ enum Stage {
     Up(File),
 }
 
-const DIAGNOSIS_EVERY: Duration = Duration::from_secs(10);
-/// The kernel may set page scan back: ours again this often while connected.
-const SCAN_AGAIN: Duration = Duration::from_secs(10);
+/// Asking the chip is all the traffic on its serial line while links are quiet: soon after
+/// a new link, then hourly.
+const DIAGNOSIS_EVERY: Duration = Duration::from_secs(3600);
+const DIAGNOSIS_NEW: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Diagnosis {
@@ -250,6 +252,16 @@ struct Outbox {
 /// How long a channel may take nothing before the device is dropped: time enough to renew
 /// encryption. And how much may wait for it.
 const STUCK: Duration = Duration::from_secs(1);
+/// While channels open, devices ask or output waits: how often the thread looks, as their
+/// own timers are not counted.
+const BUSY_WAIT: Duration = Duration::from_millis(250);
+/// Otherwise it sleeps until its next timer or something happens, but wakes on the shared
+/// beat (see `crate::BEAT`) in case something was missed: with the main loop, at once.
+fn until_beat() -> Duration {
+    let now = crate::now();
+    // A millisecond after it, so that the beat has passed when it wakes.
+    Duration::from_secs_f64(crate::next_beat(now, crate::BEAT) - now) + Duration::from_millis(1)
+}
 const WAITING: usize = 64;
 
 impl Outbox {
@@ -307,9 +319,8 @@ struct Session {
     /// braille slow with two devices.
     links: Option<linklog::LinkLog>,
     tuning: Option<bluez::LinkTuning>,
-    /// Links tuned, and when page scan is next set less often.
+    /// Links tuned.
     tuned: Vec<u16>,
-    next_scan: Instant,
     monitor: Option<linklog::Monitor>,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while: one we just sent away, which would come
@@ -428,7 +439,6 @@ impl Session {
             links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
             tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
             tuned: Vec::new(),
-            next_scan: Instant::now(),
             monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
@@ -684,11 +694,32 @@ impl Session {
                 _ => {}
             }
         }
-        let timeout = if self.mgmt.has_events() { 0 } else { 250 };
+        let timeout = if self.mgmt.has_events() { 0 } else { self.until_next().as_millis() as libc::c_int };
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if let Some((f, _)) = wake_pipe().filter(|_| fds[0].revents & libc::POLLIN != 0) {
             let _ = sys::raw_read(f, &mut [0; 64]);
         }
+    }
+
+    /// How long nothing needs the thread: the nearest of its own timers. Changes from the
+    /// firmware come through `wake`.
+    fn until_next(&self) -> Duration {
+        let busy = !self.askers.is_empty()
+            || self.clients.iter().any(|c| !matches!(c.stage, Stage::Up(_)) || c.to_control.waiting() || c.to_interrupt.waiting());
+        if busy {
+            return BUSY_WAIT;
+        }
+        let now = Instant::now();
+        let looking = self.target.as_ref().is_some_and(|t| self.tries < TRIES && self.client(t).is_none());
+        wait_until(now, until_beat(), [
+            looking.then_some(self.next_try),
+            // No slots: calls refused after a while; a failed switch of that tried again.
+            self.nobody_since.filter(|_| !self.unreachable).map(|t| t + UNREACHABLE_AFTER),
+            Some(self.switch_again),
+            Some(self.accept_pause),
+            self.diagnosis.asked.map(|t| t + Duration::from_millis(500)),
+            self.diagnosis.next,
+        ])
     }
 
     fn send(&mut self) {
@@ -793,8 +824,7 @@ impl Session {
         }
     }
 
-    /// Each link of ours, once it is up, and page scan while any is: what keeps a second
-    /// device from slowing the first.
+    /// Each link of ours, once it is up: what keeps a second device from slowing the first.
     fn tune(&mut self) {
         let Some(tuning) = &self.tuning else { return };
         let handles: Vec<u16> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| c.handle).collect();
@@ -804,21 +834,16 @@ impl Session {
                 say!("bluetooth: link {h} tuned: single slots, a turn every 10 ms");
             }
         }
-        if !handles.is_empty() && Instant::now() >= self.next_scan {
-            tuning.scan_less();
-            self.next_scan = Instant::now() + SCAN_AGAIN;
-        }
         self.tuned = handles;
     }
 
-    /// Every so often while connected: asks the chip about every link and itself, and logs
-    /// the answers, the packets sent and how busy we were.
+    /// Soon after a new link and hourly while connected: asks the chip about every link and
+    /// itself, and logs the answers, the packets sent and how busy we were.
     fn diagnose(&mut self) {
         let now = Instant::now();
         if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
             self.diagnosis.asked = None;
-            // Only what changed, measurements aside: with two devices a line per 10 s
-            // would fill the log in minutes.
+            // Only what changed, measurements aside: a line each time would fill the log.
             for (who, mut parts) in std::mem::take(&mut self.diagnosis.lines) {
                 // Answers come in any order: logged in one, the link's own part first.
                 parts.sort_unstable_by(|a, b| (!a.starts_with("link "), a).cmp(&(!b.starts_with("link "), b)));
@@ -844,8 +869,7 @@ impl Session {
             self.diagnosis.next = None;
             return;
         }
-        let next = *self.diagnosis.next.get_or_insert(now + Duration::from_secs(2));
-        if now < next {
+        if now < *self.diagnosis.next.get_or_insert(now + DIAGNOSIS_NEW) {
             return;
         }
         self.diagnosis.next = Some(now + DIAGNOSIS_EVERY);
@@ -1007,7 +1031,7 @@ impl Session {
         client.told_up = true;
         // Who leads the link and who called: with two devices that once made keys and
         // braille slow, before every link asked for 10 ms (see diagnose).
-        self.diagnosis.next = Some(Instant::now() + Duration::from_secs(2));
+        self.diagnosis.next = Some(Instant::now() + DIAGNOSIS_NEW);
         let role = match bluez::link(self.mgmt.device(), &address) {
             Ok(l) => {
                 self.clients[i].handle = Some(l.handle);
@@ -1160,8 +1184,23 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
     }])
 }
 
+/// Until the nearest deadline still ahead, at most `most`.
+fn wait_until(now: Instant, most: Duration, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
+    deadlines.into_iter().flatten().filter(|t| *t > now).map(|t| t - now).fold(most, Duration::min)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn waits_for_the_nearest_deadline_ahead() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(wait_until(now, s(10), []), s(10));
+        assert_eq!(wait_until(now, s(10), [None, Some(now + s(5)), Some(now + s(2))]), s(2));
+        // Passed deadlines don't make it spin; at most the idle wait.
+        assert_eq!(wait_until(now, s(10), [Some(now), Some(now + s(600))]), s(10));
+    }
 
     #[test]
     fn a_diagnosis_line_only_when_more_than_measurements_change() {

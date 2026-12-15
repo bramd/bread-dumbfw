@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 /* The BI 40X has no Ethernet, but without this (disabled) node the kernel silently
  * suspends to "standby" instead of the deeper "ulp0". Stock's DT has it too. */
 #include "sama5d3_emac.dtsi"
@@ -44,7 +45,9 @@
 		};
 	};
 
-	/* These only wake the reader from deep sleep; nothing reads the events. */
+	/* These wake the reader from deep sleep. The charger's line is an interrupt, not a
+	 * GPIO: each of its 256 us pulses is a press and release, which dumbfw reads (by the
+	 * label) to look at the charger. */
 	dumbfw-wake {
 		compatible = "gpio-keys";
 		label = "dumbfw-wake";
@@ -60,8 +63,8 @@
 
 		charger {
 			label = "charger";
-			linux,code = <KEY_WAKEUP>;
-			gpios = <&pioB 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_BATTERY>;
+			interrupts-extended = <&pioB 0 IRQ_TYPE_EDGE_FALLING>;
 			wakeup-source;
 		};
 	};

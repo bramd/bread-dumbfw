@@ -41,6 +41,9 @@ struct Tester {
     dot8_scan: Option<usize>,
     events_dropped: u32,
     routing_recorded: usize,
+    /// Routing skipped with dot 8: the key map lacks those keys, so it gets a name that dumbfw
+    /// doesn't read, so that the built-in map stays in use.
+    routing_skipped: bool,
     /// Collected in RAM and written between prompts: per-event writes to a slow
     /// stick could let the evdev buffer overflow during a fast run over the routing keys.
     log: String,
@@ -155,12 +158,18 @@ impl Tester {
     }
 
     /// Routing keys: pressed left to right, one new scan code per cell, until all
-    /// cells are done or 20 s pass without a new key.
+    /// cells are done or 20 s pass without a new key. Dot 8 skips the whole run.
     fn ask_routing(&mut self) {
-        show("routing left to right");
+        show("routing left to right dot8 skips");
         let mut done = 0;
         while done < cells() {
             let Some(scan) = self.next_press(PROMPT_MS) else { break };
+            if Some(scan) == self.dot8_scan {
+                self.routing_skipped = true;
+                let _ = writeln!(self.log, "routing keys: skipped with dot 8 after {done}");
+                show_for("skipped", 600);
+                break;
+            }
             if self.code_of_scan[scan] != 0 {
                 continue;
             }
@@ -206,7 +215,8 @@ impl Tester {
                 let _ = writeln!(text, "# {s} unassigned {}", self.name_of_scan[s]);
             }
         }
-        let path = format!("{STICK}/dumbfw-keymap.txt");
+        let name = if self.routing_skipped { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" };
+        let path = format!("{STICK}/{name}");
         let _ = std::fs::remove_file(&path);
         if let Err(e) = dumbfw::append_file(&path, text.as_bytes()) {
             let _ = writeln!(self.log, "writing {path} failed: {e}");
@@ -238,7 +248,8 @@ fn capture_usb_state(log: &mut String, label: &str) {
         ("PDSR(pin level)", 0x3c), ("PUSR(pullup off)", 0x68), ("PPDSR(pulldown off)", 0x98),
     ];
     let offsets = REGS.map(|r| r.1);
-    for bank in 0..2 {
+    // All five banks: which unused pins float, or pull against a level set from outside.
+    for bank in 0..5 {
         match sys::read_pio(bank, &offsets) {
             Err(e) => {
                 let _ = writeln!(log, "/dev/mem PIO read failed: {e}");
@@ -252,8 +263,17 @@ fn capture_usb_state(log: &mut String, label: &str) {
         }
     }
     log.push_str("(TUSB320 ID = PA0, IRQ = PB15, usbCtrl = PB1, otgCtrl = PB2 in the stock DT)\n");
-    if let Ok(gpio) = std::fs::read_to_string("/sys/kernel/debug/gpio") {
-        let _ = write!(log, "--- /sys/kernel/debug/gpio\n{gpio}");
+    // Which clocks and supplies are on, and who raises interrupts: what still uses power
+    // with nothing to do.
+    for path in ["/sys/kernel/debug/gpio", "/sys/kernel/debug/clk/clk_summary", "/sys/kernel/debug/regulator/regulator_summary", "/proc/interrupts"] {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let _ = write!(log, "--- {path}\n{text}");
+            }
+            Err(e) => {
+                let _ = writeln!(log, "--- {path}: {e}");
+            }
+        }
     }
 }
 
@@ -271,6 +291,23 @@ fn capture_chip_ids(log: &mut String) {
         }
         Err(e) => {
             let _ = writeln!(log, "soc: /dev/mem read failed: {e}");
+        }
+    }
+    // Which low-power mode the DDR controller uses outside cpuidle, as the bootloader left
+    // it: LPCB 0 none, 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
+    match sys::read_ddrc() {
+        Ok((lpr, md, rtr)) => {
+            let memory = match md & 7 { 3 => "LPDDR1", 6 => "DDR2", 7 => "LPDDR2", _ => "other" };
+            let _ = writeln!(
+                log,
+                "ddr: lpr {lpr:08x} (lpcb {}, timeout {}, apde {}), md {md:08x} ({memory}), rtr {rtr:08x}",
+                lpr & 3,
+                (lpr >> 12) & 3,
+                (lpr >> 16) & 1
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(log, "ddr: /dev/mem read failed: {e}");
         }
     }
 
@@ -379,6 +416,7 @@ fn main() {
                 dot8_scan: None,
                 events_dropped: 0,
                 routing_recorded: 0,
+                routing_skipped: false,
                 log,
             };
             // Dot 8 first: it is the only known key, and it skips prompts afterwards.
@@ -390,7 +428,7 @@ fn main() {
                 show_for(&format!("dot8 {s}"), 800);
             }
             if scan != Some(DOT8_SCAN) {
-                let _ = writeln!(t.log, "dot 8 is scan {}, leaven documents {DOT8_SCAN}", scan.map_or(0, |s| s));
+                let _ = writeln!(t.log, "dot 8 is scan {}, leaven documents {DOT8_SCAN}", scan.unwrap_or(0));
             }
             show_for("dot8 skips a key", 2500);
             t.flush_log();
@@ -403,7 +441,7 @@ fn main() {
             t.free_run();
             t.write_keymap();
             let _ = writeln!(t.log, "prompts skipped with dot 8: {}", t.skipped_with_dot8);
-            if t.events_dropped > 0 || t.routing_recorded != cells() {
+            if t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
                 show_for("warning see log", 4000);
             }
             log = std::mem::take(&mut t.log);

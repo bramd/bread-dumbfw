@@ -111,7 +111,7 @@ int main(void)
             sync();
             reboot(RB_POWER_OFF);
         }
-        if (!strcmp(text, "routing left to right")) {
+        if (!strcmp(text, "routing left to right dot8 skips")) {
             sleep_ms(300);
             for (unsigned int i = 0; i < 40; i++) {
                 /* A fast run across the keys: about 10 ms per key, as with a finger swipe. */
