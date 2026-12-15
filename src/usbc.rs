@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! The USB-C port: by its PORT pin the TUSB320 may take either role, so a PC with a USB-C
-//! port of its own makes the reader host about half the time, and nothing works. Stock 2.6
-//! has its kernel driver refuse the host role once, by a soft reset that makes the chip
-//! choose again.
+//! port of its own makes the reader host about half the time, and nothing works.
 //!
-//! On the BI 40X dumbfw makes the port device only (`DeviceOnly`): sticks go into its
-//! USB-A port, which is where U-Boot boots from, and where the log is saved and upgrades
-//! are read. On the other models the chip is made to choose again (`RoleCheck`) until a
-//! USB device does appear on the port, as it does with a stick, which only ever lets the
-//! reader be host.
+//! - On the BI 40X dumbfw makes the port device only (`DeviceOnly`): sticks go into its
+//!   USB-A port, which U-Boot boots from too.
+//! - On the other models, which may get a stick here, a host without a USB device is made to
+//!   choose again (`RoleCheck`) by a soft reset of the chip. Stock 2.6's kernel driver does
+//!   that once.
 
 /// The USB-C port on the SoC's host side, as in stock's PowerManager.xml (the USB-A port
 /// is 1-2).
@@ -66,11 +64,11 @@ pub enum Step {
     Reconnect,
 }
 
-/// Makes the port device only. The mode can change only while nothing is attached: so at
-/// once when unattached; as device it already is right, and the mode follows at the next
-/// unplug; as host it lets go of the cable for a moment (Rd and Rp off), sets the mode and
-/// takes it back. A chip that doesn't let go within `LET_GO` is left as it is until the
-/// cable goes.
+/// Makes the port device only. The mode can change only while nothing is attached:
+/// - unattached: at once;
+/// - as device: at the next unplug, as the role is right already;
+/// - as host: it lets go of the cable for a moment (Rd and Rp off), sets the mode and takes
+///   it back. If it doesn't let go within `LET_GO`, it waits until the cable goes.
 pub struct DeviceOnly {
     letting_go: Option<f64>,
     gave_up: bool,

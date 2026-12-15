@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The unattended power test: after a warm-up, switches one load at a time on and off every
 //! minute and logs the cell voltage each second. The reader can't measure current, but a load
-//! that comes on pulls the voltage down at once, while the battery's own decline is slow;
-//! scripts/drain.py averages the steps. Also what keeps waking the CPU, for any log.
+//! pulls the voltage down at once; scripts/drain.py averages the steps. Also logs what wakes
+//! the CPU.
 
 use crate::say;
 use std::fmt::Write;

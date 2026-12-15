@@ -323,9 +323,8 @@ struct Session {
     tuned: Vec<u16>,
     monitor: Option<linklog::Monitor>,
     diagnosis: Diagnosis,
-    /// Devices whose channels we refuse for a while: one we just sent away, which would come
-    /// back at once, and one whose key we refused, while it may still have a link. With
-    /// when that started and until when.
+    /// Devices whose channels we refuse for a while, from when until when: one we just sent
+    /// away, which would come back at once, and one whose key we refused.
     shunned: Vec<(String, Instant, Instant)>,
     /// Errors in a row on the management socket.
     mgmt_errors: u32,

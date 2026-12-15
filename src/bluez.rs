@@ -191,9 +191,8 @@ impl Mgmt {
         }
     }
 
-    /// Disconnecting and unpairing wait for the device: these don't wait for the answer,
-    /// which then comes as an event. Only through these two, so that `command` never takes
-    /// one of their answers for its own.
+    /// `disconnect` and `unpair` don't wait for the answer, which the device can hold up: it
+    /// comes as an event. Only through these two, or `command` could take it for its own.
     pub fn disconnect(&mut self, peer: &[u8]) -> Result<(), String> {
         self.post(op::DISCONNECT, peer)
     }

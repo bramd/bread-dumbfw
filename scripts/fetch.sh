@@ -15,8 +15,8 @@ LINUX_VERSION=6.6.164
 LINUX_SHA256=ec336ffa3bea57563b6ef880f7b2c4fa34b1ecb3e99a0fa5c70e2f5091111aa9
 
 # fetch_source NAME DIR [BUILD]: unpacks source NAME of
-# third_party/leaven/sources.lock.json (SHA-256 checked) into DIR, and prints DIR. Only
-# again for another archive; then the build directory BUILD goes too, as its objects
+# third_party/leaven/sources.lock.json (SHA-256 checked) into DIR, and prints DIR. For
+# another archive it does so again, and removes the build directory BUILD, as its objects
 # would look newer than the new sources.
 fetch_source() {
     lock=$LEAVEN/sources.lock.json

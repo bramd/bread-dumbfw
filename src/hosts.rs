@@ -89,11 +89,10 @@ impl Device {
     }
 }
 
-/// A name the device chose, made safe to show and to keep on one line of the file, after
-/// what RFC 8266 (PRECIS, nicknames) leaves out: no control or format characters (direction
-/// changes, zero width), line and paragraph separators, private use or noncharacters; any
-/// space is one plain space. Braille patterns stay. Not done: Unicode normalization, and
-/// refusing unassigned characters, which would need Unicode's tables in the firmware.
+/// A name the device chose, made safe to show and to keep on one line of the file. After RFC
+/// 8266 (PRECIS, nicknames): no control or format characters (direction changes, zero width),
+/// line and paragraph separators, private use or noncharacters; any space is one plain space.
+/// Not done, as it needs Unicode's tables: normalization, and refusing unassigned characters.
 fn shown_name(name: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
@@ -418,8 +417,8 @@ impl Hosts {
     }
 
     /// A file that is there but can't be read is an error: saving over it would lose every
-    /// pairing. Without a file the devices paired in stock fill the slots, so they work here
-    /// too; a file without devices means the user emptied the slots.
+    /// pairing. Without a file the devices paired in stock fill the slots; a file without
+    /// devices means the user emptied them.
     pub fn load(part: &str) -> Result<Hosts, String> {
         partition::read(part, |dir| match partition::read_text_if_there(&format!("{dir}/{FILE}"), FILE_MAX)? {
             Some(text) => Ok(Hosts::from_text(&text)),

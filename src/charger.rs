@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! The BI 40X's charger, a TI BQ25895 on I2C1 at 0x6a, kept as stock's kernel driver keeps
-//! it. That driver gives it the values in stock's device tree once, and sets the input
-//! current to what the USB-C port's TUSB320 says the source offers. The values stay in the
-//! chip while the battery is connected, but a reset of the chip (its own, or a battery cut)
-//! brings back its defaults: 4.208 V, and the input limit from its own D+/D- detection
-//! only, 500 mA at a PC's port. So they are checked at each step and set again when lost.
+//! it: the values from stock's device tree, and the input current that the USB-C port's
+//! TUSB320 says the source offers. A reset of the chip (its own, or a battery cut) brings
+//! back its defaults: 4.208 V, and the input limit from its own D+/D- detection, 500 mA at a
+//! PC's port. So the values are checked at each step and set again when lost.
 //!
 //! Steps come on the chip's interrupt (a source found by D+/D-, power coming or going,
 //! charging done, a fault), on the USB-C chip's, and each minute.
 //!
-//! Safe by design: the input limit is only ever what the USB-C source says it can give,
-//! the ILIM pin's resistor still caps it in hardware, and the chip's own protections
-//! (input voltage regulation, thermal regulation, battery temperature, safety timer) stay on.
-//! After a raise, once the chip reports power good, its Input Current Optimizer is run, which
-//! finds the most the source gives before its voltage sags.
+//! Safe by design: the input limit is never more than the USB-C source says it can give, the
+//! ILIM pin's resistor still caps it in hardware, and the chip's own protections (input
+//! voltage regulation, thermal regulation, battery temperature, safety timer) stay on.
 //!
 //! Registers and bits as in TI's BQ25895 datasheet (SLUSC88C, October 2022).
 
@@ -55,8 +52,7 @@ fn set_bits(chip: &mut dyn Chip, reg: u8, bits: u8, value: u8) -> Option<bool> {
 }
 
 /// Stock's device tree, as its driver rounds it: register, bits, value, what it means.
-/// The watchdog first: on, it would bring back the defaults 40 s after our last write
-/// (WATCHDOG itself is only reset by a register reset or power-on, which this notices).
+/// The watchdog first: on, it would bring back the defaults 40 s after our last write.
 /// REG0A bits 3:0 are reserved on the BQ25895 (a BQ25890's boost limit): left alone.
 const STOCK: [(u8, u8, u8, &str); 8] = [
     (REG_TIMER, WATCHDOG, 0x00, "watchdog off"),
@@ -198,10 +194,9 @@ pub struct Charger {
 }
 
 impl Charger {
-    /// Sets stock's values when the chip lost them and the input limit to what USB-C
-    /// offers, and reports on a change and each `minute` while there is power. `tusb` is
-    /// the TUSB320's attached state and register 8; `interrupt`: the chip raised its
-    /// interrupt. Returns lines for the log.
+    /// Sets stock's values when the chip lost them and the input limit to what USB-C offers.
+    /// Returns lines for the log: on a change, and each `minute` while there is power. `tusb`
+    /// is the TUSB320's attached state and register 8; `interrupt`: the charger raised its own.
     pub fn step(&mut self, chip: &mut dyn Chip, now: f64, tusb: (i32, Option<u8>), minute: bool, interrupt: bool) -> Vec<String> {
         let mut log = Vec::new();
         // Taken now, so that a step that ends early drops it instead of keeping it due.
@@ -259,10 +254,9 @@ impl Charger {
         self.report_at.unwrap_or(f64::INFINITY)
     }
 
-    /// The input limit: raised to what USB-C offers, and back to the chip's own choice when
-    /// the offer goes. Logged and optimized only when that target changes. When the chip
-    /// puts its own limit back (its D+/D- detection ends just after a plug-in), it is set
-    /// again at once, and after that on its interrupts and each minute, logged once.
+    /// Raises the input limit to what USB-C offers, and puts the chip's own choice back when
+    /// the offer goes. The chip can undo a raise, as its D+/D- detection ends just after a
+    /// plug-in: then it is set again, at once and later on its interrupts and each minute.
     fn input_limit(&mut self, chip: &mut dyn Chip, now: f64, tusb: (i32, Option<u8>), minute: bool, interrupt: bool, log: &mut Vec<String>) {
         // Register 9 unreadable (attached state below 0) or register 8: the same grace.
         let unreadable = tusb.0 < 0 || (tusb.0 == 2 && tusb.1.is_none());

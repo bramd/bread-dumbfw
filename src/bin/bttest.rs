@@ -62,9 +62,8 @@ fn log_kernel() {
     log.push_str("---\n");
 }
 
-/// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
-/// goes stale. The last lines saved find the place again; stamps alone don't, as the
-/// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
+/// What came after `anchor`, the last lines saved; everything if they are gone. The kernel's
+/// log is a ring, so a position goes stale, and many lines share a time stamp (10 ms ticks).
 fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
     match all.rfind(anchor) {
         Some(at) if !anchor.is_empty() => &all[at + anchor.len()..],

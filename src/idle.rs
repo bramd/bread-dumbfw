@@ -13,8 +13,8 @@ const EVERY: f64 = 3600.0;
 const LINES: u32 = 24;
 
 /// When (seconds running, without deep sleep, and since boot), then per state: name, times
-/// entered, microseconds in it. The states' counters stand still in deep sleep, so the
-/// shares are of the time running; the time in deep sleep is said apart.
+/// entered, microseconds in it. The counters stand still in deep sleep, so the shares are of
+/// the time running.
 type Sample = ((f64, f64), Vec<(String, u64, u64)>);
 
 pub struct Idle {

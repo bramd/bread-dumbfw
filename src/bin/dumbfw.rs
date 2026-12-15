@@ -2,13 +2,11 @@
 //! Dumb firmware: makes the reader a USB and Bluetooth HID braille display speaking HumanWare's
 //! HID protocol, as BRLTTY's "hw" driver and NVDA's brailliantB driver expect it.
 //!
-//! The HID function is implemented in userspace on FunctionFS, not with the kernel's
-//! f_hid: both drivers send cells with a SET_REPORT control request and require an
-//! OUT endpoint too, and f_hid (6.6) stalls SET_REPORT when an OUT endpoint exists.
-//! FunctionFS also lets us answer GET_REPORT for the capabilities report.
+//! The HID function is on FunctionFS, not the kernel's f_hid: the drivers send cells with
+//! SET_REPORT and need an OUT endpoint, and f_hid (6.6) stalls SET_REPORT when there is one.
 //!
-//! As PID 1 on the reader it also does the init duties (see reader_init). Run as a
-//! normal program (the QEMU test), it only bridges the gadget.
+//! As PID 1 on the reader it also does the init duties; as a normal program (the QEMU test)
+//! it only bridges the gadget.
 
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
@@ -1061,9 +1059,9 @@ impl Firmware for Real {
     }
 }
 
-/// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. One
-/// that was plugged in at the start waits 10 s for the slot's device, but only if that can
-/// come: Bluetooth is on. `cable_at_start` is unknown without the USB-C controller.
+/// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. With
+/// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
+/// `cable_at_start` is unknown without the USB-C controller.
 fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
     let bluetooth = {
         let st = fw().state.lock().unwrap();
@@ -1081,9 +1079,9 @@ fn tusb_attached(tusb: Option<&File>) -> i32 {
     tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
 }
 
-/// The TUSB320's attached state and, as its device, the offer (register 8). With `clear`,
-/// its interrupt is cleared too, and made sure of as the datasheet asks: a change between
-/// the read and the clear sets it again, and is then read too.
+/// The TUSB320's attached state and, as its device, the offer (register 8). `clear` also
+/// clears its interrupt, and reads again if a change in between set it anew, as the
+/// datasheet asks.
 fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>) {
     let Some(chip) = tusb else { return (-1, None) };
     let mut read = (-1, None);
@@ -1105,15 +1103,13 @@ fn battery(gauge: Option<&File>) -> Option<u16> {
     gauge.and_then(|f| sys::i2c_read_word(f, 4))
 }
 
-/// Empty below a raw 3%, as before the rounding: the margin is kept where the gauge is
-/// least sure.
+/// Below a raw 3%: a margin, as the gauge is least sure there.
 fn battery_empty(raw: u16) -> bool {
     raw < 3 * 256
 }
 
 /// Charge in percent, scaled by 1.17 like stock's CapacityScaling, as stock stops charging
-/// at a raw 86%. The whole register, not only its whole percent: a step of the raw percent is 1.17 of ours,
-/// so that skipped one now and then and always rounded down.
+/// at a raw 86%. From the whole register: scaling whole percents would skip some.
 fn scaled_charge(raw: u16) -> u8 {
     ((raw as u32 * 117 + 12_800) / 25_600).min(100) as u8
 }
@@ -1291,9 +1287,8 @@ fn emmc_job(t: &str, model: &Model) {
     }
 }
 
-/// Home with volume up, held: the image on the stick replaces the one on the eMMC (or is
-/// installed there), the same way as `dumbfw-emmc-install`, and the reader turns off so
-/// that the next power-on starts it.
+/// Home with volume up, held: installs the stick's image on the eMMC, as
+/// `dumbfw-emmc-install` does, and turns the reader off: the next power-on starts it.
 fn upgrade(model: &Model, route: Option<sound::Route>) {
     say("emmc: upgrade asked");
     if model.eeprom != "_HWBI40" {
@@ -1381,9 +1376,8 @@ fn main() {
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
 
-    // All stick I/O happens before the gadget is bound, so nothing on the USB side
-    // changes while the stick is mounted. The boot-time tests saw the stick mounted
-    // 1.9-4.3 s after init starts.
+    // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
+    // while the stick is mounted: 1.9-4.3 s after init starts in the boot-time tests.
     let mut have_stick = false;
     let from_emmc = is_reader && emmc::booted_from_emmc(&fs::read_to_string("/proc/cmdline").unwrap_or_default());
     if from_emmc {
@@ -1519,9 +1513,9 @@ fn main() {
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
     let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
     let mut cable_at_start = None;
-    // Each minute the battery, the charger and the USB-C chip; on the shared beat what
-    // needs no hurry (and the watchdog); each second the clock while it shows. Minute and
-    // beat fall on whole multiples since boot, together with the Bluetooth thread's.
+    // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
+    // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
+    // since boot, so the CPU wakes once for both and the Bluetooth thread.
     let (mut next_minute, mut next_house, mut next_tick) = (0.0, 0.0, 0.0);
     let mut usbc_offer = None;
     let mut wakeups = power_test::Wakeups::default();
@@ -1786,8 +1780,7 @@ fn main() {
             sys::reboot();
         }
         // Without its interrupt line on every pass, to notice a quick change of cables; with
-        // it when it fires, each minute to be safe, and while the port is made device only or
-        // the role check is due.
+        // it when it fires or a step is due, and each minute to be safe.
         if is_reader && (usbc_irq.is_none() || usbc_changed || minute || now() >= usbc_due || (usbc_retry && now() >= next_house)) {
             let (mut a, offer) = tusb_read(tusb.as_ref(), usbc_irq.is_some(), usbc_known);
             // One failed read is not a cable change, and would hold off deep sleep and the
@@ -1820,9 +1813,8 @@ fn main() {
             }
             if a != last_attach {
                 say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
-                // The UDC has no VBUS line in our DT, so it never sees the cable come or go:
-                // its pull-up follows the USB-C chip instead. A PC then sees the reader leave,
-                // and connects again with the next cable; a charger is never taken for a PC.
+                // The UDC has no VBUS line, so its pull-up follows the USB-C chip: a PC connects
+                // anew with each cable, and a charger is never taken for one.
                 if a >= 0 {
                     if let Err(e) = usb::soft_connect(a == 2) {
                         say!("USB: {}: {e}", if a == 2 { "connect" } else { "disconnect" });
@@ -1868,9 +1860,8 @@ fn main() {
                 save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
                 let marker = format!("{STICK}/dumbfw-power-test");
                 let wanted = Path::new(&marker).exists();
-                // On a charger there is no drain to measure. Otherwise the marker is deleted,
-                // so the test runs once; the next plug-in saves its log. The charger is read
-                // here, as its last read can be a minute old.
+                // On a charger there is no drain to measure; its last read can be a minute old,
+                // so it is read here. Deleting the marker makes the test run once.
                 let start_test = wanted && !charge_state(charger.as_ref()).is_some_and(|c| c.1) && fs::remove_file(&marker).is_ok();
                 sys::umount(STICK);
                 sys::sync();
@@ -1951,8 +1942,7 @@ fn main() {
             t.sample(now(), gauge_word(0x02));
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage. The RT9428 has no MAX17048 CRATE (0x16 reads ffff). While the power
-        // test switches a load, at the end of each step instead: one line for each.
+        // voltage. Each minute, or one per step while the power test switches a load.
         let switching = power_test.as_ref().is_some_and(|t| t.load().is_some());
         if is_reader && (step_over || minute && !switching) {
             let (asleep, bt, bt_host, pairing) = {
@@ -2009,9 +1999,8 @@ fn main() {
                 st.bluetooth_back();
             }
         }
-        // Deep sleep, looked at on every pass: a cable, a stick and Bluetooth each wake the
-        // loop when they change. Not with a cable: the PC would lose the reader, and the
-        // battery doesn't drain.
+        // Looked at on every pass, as a cable, a stick and Bluetooth each wake the loop. Not
+        // with a cable: the PC would lose the reader, and the battery doesn't drain.
         if let Some(rtc) = rtc.as_ref().filter(|_| power_now == Some(false)) {
             let (due, busy) = {
                 let st = fw().state.lock().unwrap();
@@ -2032,8 +2021,7 @@ fn main() {
                 continue;
             }
         }
-        // The cells: at once for another view or line, each second while the clock shows,
-        // and after any timer, interrupt or wake-up (a failed write is tried again too).
+        // After any timer, interrupt or wake-up too: that also retries a failed write.
         if std::mem::take(&mut keys.view_changed) || timed || chips || woken {
             next_tick = now() + clock::until_next_second();
             let mut st = fw().state.lock().unwrap();
