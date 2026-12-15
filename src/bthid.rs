@@ -800,6 +800,13 @@ impl Session {
                     }
                 }
                 linklog::Note::Gone { handle } => self.known_links.retain(|l| l.0 != handle),
+                // Only for a device in a slot, so others nearby can't fill the log. When we
+                // called, "not reached" says it already.
+                linklog::Note::Failed { address, status } => {
+                    if self.reader.wanted().keys.iter().any(|k| k.0 == address) && self.client(&address).is_none() {
+                        say_seldom!("bluetooth: {} link failed, status {status:02x}", self.reader.label(&address));
+                    }
+                }
                 linklog::Note::Link { handle, text, now: true } if !self.ours(handle) => say_seldom!("bluetooth: a link not ours: {text}"),
                 linklog::Note::Link { handle, text, now: true } if is_mode(&text) => {
                     // A link that sleeps and wakes: each mode once.
@@ -836,7 +843,7 @@ impl Session {
         for h in &handles {
             if !self.tuned.contains(h) {
                 tuning.link(*h);
-                say!("bluetooth: link {h} tuned: single slots, a turn every 10 ms");
+                say!("bluetooth: link {h} tuned: single slots, a turn every {} ms", bluez::LATENCY_US / 1000);
             }
         }
         self.tuned = handles;

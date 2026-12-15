@@ -466,7 +466,9 @@ services they ask for.
   Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
-    Off cuts the chip's power.
+    Off ends the links properly, then cuts the chip's power.
+  - The firmware's WiFi half is sent to deep sleep, with the command Laird's driver sends when
+    WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
     stop answering.
   - A setting is saved only after the radio has really gone on or off.
@@ -502,8 +504,26 @@ services they ask for.
   - **Two devices at full speed.** A second link made braille on the first half as fast (a
     write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
-    report is under 54 bytes). Asking to lead didn't help, nor did page scan every 2.56 s
-    instead of 1.28 s.
+    report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
+    show the chip polls every 10 ms whatever is asked. Leading every link and page scan every
+    2.56 s (below) don't change the speed.
+  - **The reader leads every link:** when it calls, it allows no role switch; when a device
+    calls, it asks to lead (kernel link mode and default link policy, set at each start).
+    Stock asks to lead too, but allows a role switch.
+  - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
+    (management command Set Default System Configuration), so the kernel uses them whenever
+    it sets page scan.
+  - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
+    chip line in the log says so ("ble host off").
+  - **Sending power** stays at the chip's default, at most 11 dBm; its power control lowers
+    it per link when the other side receives it too strongly. A test build set the maximum
+    with vendor command 0xFCEE. The chip rounds it to its own steps (seen: 11, 5, -2, -6,
+    -10, -14 and -20 dBm) and refuses more than 11. Lower saves an estimated few tenths of a
+    mA per link, as the radio sends only a few percent of the time, and costs margin: at
+    -6 dBm links dropped or lagged a few meters away, at -20 dBm they needed resends all the
+    time and took up to minutes to come. 5 or -2 dBm could still be tried, set once at start
+    and followed by an HCI reset; changed while links are up, links slowed down or stopped
+    answering, and Windows dropped another device.
   - **No sniff**, the usual way to save power, in which a link only wakes every so many
     milliseconds. Tried on the connection not in use, it made the link in use go quiet for
     longer than its device allows, as the chip must keep both timetables: a PC that gives up

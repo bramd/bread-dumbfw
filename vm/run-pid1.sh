@@ -123,6 +123,10 @@ run '' $with_profile
 want 'settings: perkins off' "$saved"
 want 'settings: sleep after 10 min, off 30 min later' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
+want 'dumbfw: bluetooth: wifi asleep after' "$log"
+want 'dumbfw: bluetooth: page scan standard, every 2560 ms' "$log"
+want 'dumbfw: bluetooth: ble off' "$log"
+want 'dumbfw: bluetooth: we lead every link' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;
 

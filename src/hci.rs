@@ -22,6 +22,7 @@ pub mod op {
     pub const READ_NAME: u16 = 0x0c14;
     pub const WRITE_INQUIRY_MODE: u16 = 0x0c45;
     pub const READ_TX_POWER: u16 = 0x0c58;
+    pub const READ_LE_HOST: u16 = 0x0c6c;
     pub const WRITE_LE_HOST: u16 = 0x0c6d;
     pub const READ_VERSION: u16 = 0x1001;
     pub const READ_COMMANDS: u16 = 0x1002;
