@@ -653,6 +653,9 @@ fn select(target: Target, look_after: f64) {
     if st.hosts.active() != target {
         // Once settled: going past slots and back writes nothing.
         st.save_hosts_after(look_after + 2.0);
+    } else {
+        // Chosen again: its device is called again, as after a key.
+        st.presses = st.presses.wrapping_add(1);
     }
     st.hosts.select_from(target, now() + look_after);
     st.show(false);

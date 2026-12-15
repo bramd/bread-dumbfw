@@ -206,8 +206,9 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
      stock again, and the other way round once the slots file exists: each firmware keeps
      its own keys.
    - The reader looks for the slot's device for 2 minutes after you choose the slot or
-     Bluetooth goes on. When a device has disconnected, any key on the reader looks for it
-     again: doing that at once could wake a PC that just went to sleep.
+     Bluetooth goes on. When a device has disconnected, the reader waits: looking for it at
+     once could wake a PC that just went to sleep. Any key looks for it again, except volume,
+     Home and what is pressed with Home; so does choosing the slot again.
    - The reader beeps as with USB when the device in use connects or disconnects.
      Disconnected, the status line returns.
    - Two Bluetooth devices can be connected at a time, besides USB: the one in use, and one
