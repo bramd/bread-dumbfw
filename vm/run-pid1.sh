@@ -230,6 +230,8 @@ want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"
 want '^\[.*wakeups/s over .*switches=' "$saved"
 want '^\[.*power test: done' "$saved"
 want 'dumbfw: shown: power test done' "$log"
+want '^==== dumbfw power test \(continued\) ====' "$saved"
+[ -z "$(grep -E '^\[.*\] (volts|gauge) ' "$saved" | sort | uniq -d)" ] || bad "the log repeats itself"
 mdir -b -i "$stick" :: | grep -q dumbfw-hardware.txt || bad "no hardware state"
 if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 ;;

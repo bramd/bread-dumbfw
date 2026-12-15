@@ -52,29 +52,14 @@ fn log_kernel() {
     let Some(all) = sys::kernel_log() else { return };
     let all = String::from_utf8_lossy(&all);
     let mut anchor = KERNEL_LOG_ANCHOR.lock().unwrap_or_else(|e| e.into_inner());
-    let text = after(&all, &anchor);
-    *anchor = last_lines(&all, 3).to_string();
+    let text = dumbfw::after(&all, &anchor);
+    *anchor = dumbfw::last_lines(&all, 3).to_string();
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     log.push_str("--- kernel\n");
     for line in text.lines().filter(|l| !l.contains("] bttest: ")) {
         let _ = writeln!(log, "{line}");
     }
     log.push_str("---\n");
-}
-
-/// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
-/// goes stale. The last lines saved find the place again; stamps alone don't, as the
-/// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
-fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
-    match all.rfind(anchor) {
-        Some(at) if !anchor.is_empty() => &all[at + anchor.len()..],
-        _ => all,
-    }
-}
-
-fn last_lines(text: &str, n: usize) -> &str {
-    let start = text.trim_end_matches('\n').rmatch_indices('\n').nth(n - 1).map_or(0, |(i, _)| i + 1);
-    &text[start..]
 }
 
 fn feed(seconds: u64) {
@@ -1017,22 +1002,4 @@ fn main() {
     show("rebooting");
     sys::reboot();
     dumbfw::stop_here();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kernel_log_resumes_after_the_last_saved_lines() {
-        let first = "[0.01] a\n[0.01] b\n[0.01] b\n[0.02] c\n";
-        let anchor = last_lines(first, 3);
-        assert_eq!(anchor, "[0.01] b\n[0.01] b\n[0.02] c\n");
-        // The ring dropped "a" and grew: the same stamps again, only new lines come out.
-        assert_eq!(after("[0.01] b\n[0.01] b\n[0.02] c\n[0.02] c\n[0.03] d\n", anchor), "[0.02] c\n[0.03] d\n");
-        // The saved lines fell off the front: everything.
-        assert_eq!(after("[9.00] x\n", anchor), "[9.00] x\n");
-        assert_eq!(after(first, ""), first);
-        assert_eq!(last_lines("[0.01] a\n", 3), "[0.01] a\n");
-    }
 }

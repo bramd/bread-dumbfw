@@ -1354,9 +1354,7 @@ fn log_to_stick(title: &str) -> bool {
 }
 
 fn save_stick_log(path: &str, title: &str) {
-    let _ = dumbfw::append_file(path, format!("\n==== dumbfw {title} ====\n").as_bytes());
-    let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
-    dumbfw::dump_kernel_log(path);
+    dumbfw::save_log(path, title);
     // Every Bluetooth packet of the session, for Wireshark; a new one each time.
     let _ = dumbfw::linklog::write_trace(&format!("{STICK}/dumbfw-hci.btsnoop"));
 }
