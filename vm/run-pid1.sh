@@ -8,13 +8,14 @@
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
 # 7. Switching off after a while without activity, with a PC connected.
+# 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts or autooff; without one, all in turn. Each case has a folder of its own, so they can run
+# powercuts, autooff or power; without one, all in turn. Each case has a folder of its own, so they can run
 # side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts autooff; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots failures powercuts autooff power; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -216,6 +217,21 @@ for round in 1 2 3 4 5; do
     compare '' "$WORK/pid1-cut.img" >/dev/null || compare 's/\(Perkins.*\)1/\10/' "$WORK/pid1-cut.img" || bad "round $round: neither the old nor the new file"
     echo "round $round: $(grep -c 'dumbfw: settings: saved' "$log") saved, partition $state"
 done
+;;
+power)
+echo "== unattended power test"
+make_stick
+(vm '-- --power-test 1') | tee "$log" || true
+mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
+for load in cpu cells bluetooth; do
+    [ "$(grep -cE "^\[.*\] volts load=$load on=true" "$saved" | tr -d '\r')" -ge 10 ] || bad "$load: not 10 times on"
+done
+want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"
+want '^\[.*wakeups/s over .*switches=' "$saved"
+want '^\[.*power test: done' "$saved"
+want 'dumbfw: shown: power test done' "$log"
+mdir -b -i "$stick" :: | grep -q dumbfw-hardware.txt || bad "no hardware state"
+if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 ;;
 
 autooff)

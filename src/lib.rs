@@ -14,6 +14,7 @@ pub mod idle;
 pub mod keys;
 pub mod linklog;
 pub mod partition;
+pub mod power_test;
 pub mod radio;
 pub mod sdp;
 pub mod settings;
@@ -45,7 +46,7 @@ pub const WAKE_NAME: &str = "dumbfw-wake";
 static CELLS: AtomicUsize = AtomicUsize::new(20);
 static LOG_STDERR: AtomicBool = AtomicBool::new(false);
 static LOG: Mutex<(&str, String)> = Mutex::new(("dumbfw", String::new()));
-const LOG_MAX: usize = 32768;
+const LOG_MAX: usize = 1024 * 1024; // lines past this are lost: days of gauge and wake-up lines
 
 pub fn cells() -> usize {
     CELLS.load(Ordering::Relaxed)

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! How deeply the CPU idles: the share of time in each cpuidle state, for the log. The
-//! wakeups and the battery are logged elsewhere (Bram's power research); this is only the
-//! idle states.
+//! wakeups and the battery are logged elsewhere (`power_test`, the gauge line).
 
 use crate::{read_file, say};
 

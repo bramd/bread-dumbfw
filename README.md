@@ -282,6 +282,63 @@ If it finds neither the keypad nor the buttons within 20 s of boot, it shows
 `err no keys` and reboots to stock. Below 3% on the fuel gauge itself, with no cable
 attached, read twice (10 s apart), it shows `battery empty` and switches off.
 
+### Measuring battery drain
+
+Without a meter, the fuel gauge is the instrument. Once a minute the firmware logs a line like
+`gauge 02=c740 04=54bf asleep=false bt=Some(true) bt_host=true pairing=false attach=0 power=Some(false) test=off`:
+the RT9428's raw cell voltage (0x02, 78.125 µV per step) and charge (0x04, 1/256 % per
+step), then the state. The gauge has no current reading (0x16, a MAX17048's CRATE, reads
+`ffff`), so the results are relative drain rates, not milliamps.
+
+    uv run scripts/drain.py D:/dumbfw-log.txt
+
+This fits a line to each run of samples in one state, and prints %/h, mV/h and hours from
+100% to empty per state. Runs under 10 minutes are listed but not counted.
+
+**Don't compare states within one session.** The gauge works out the charge from the voltage,
+so the rates change with the battery level by more than most loads do: a test that began and
+ended in the same state gave -86 and -55 mV/h. Use the power test for that.
+
+The line after it, `wakeups/s`, lists what interrupted the CPU and how often, and the context
+switches. It is exact, so it shows small changes that the voltage can't, such as a slower
+timer or less polling. The log holds 1 MiB, days of these lines; what comes after that is lost.
+
+**Power test:** takes 1 hour and 18 minutes, unattended. Put an empty file named
+`dumbfw-power-test` on the stick, charge the reader, unplug the charger and any PC, then plug
+the stick into the USB-A port while the firmware runs. The cells show `power test started`,
+or `no test: unplug charger`. Starting deletes the file, so the test runs once.
+
+After 15 minutes for the voltage to settle, it switches one load at a time off and on every
+minute, 10 times on, and logs the voltage each second. A load pulls the voltage down at once,
+so comparing each minute on with the minutes off around it cancels the battery's decline:
+
+| Minutes | Load | On | Off |
+|---|---|---|---|
+| 21 | `cpu` | kept busy | as usual |
+| 21 | `cells` | awake | asleep |
+| 21 | `bluetooth` | on, without a host | off |
+
+`drain.py` prints per load how far it pulls the voltage down, with the uncertainty and a very
+rough share of what the reader draws. A load that is too small to see is marked as such. The
+last line, `whole test`, is for comparing two builds: start both from the same charge.
+
+**Leave the stick in until the reader switches off.** A stick draws power itself: an idle one
+pulled the voltage down by 11 mV, twice as much as a busy CPU. `drain.py` leaves out the
+minutes in which it was plugged in or out, but the `whole test` line is then no good for
+comparing. Use the same stick for both builds.
+
+- No setting is saved. Bluetooth goes back to its setting at the end.
+- A stick left in gets the log after each load, and the reader switches off when done. It also
+  gets `dumbfw-hardware.txt`: the kernel's clocks, power supplies and sound chip parts, to find
+  hardware that is on for nothing. Without the stick the reader stays on and keeps the log
+  until the stick comes back.
+- For a first look, stop after about 40 minutes: the CPU comes first, and its step should be
+  the clearest.
+- Turn Bluetooth off on nearby hosts, or one may connect during the test (`bt_host=true`).
+- Holding Home stops the test, by rebooting to stock.
+
+For real Bluetooth use, compare normal sessions on battery over the same stretch of charge.
+
 ### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
 
 Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a

@@ -22,6 +22,11 @@ echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
     $(grep -o dead /proc/cmdline || echo later) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
+# The power test on its own: no host, and it ends by switching off.
+if grep -q -- --power-test /proc/cmdline; then
+    /usr/bin/hidtest --keys-only &
+    exec /usr/sbin/dumbfw "$@"
+fi
 # Nothing is pressed, and BRLTTY shows the same braille all the time.
 if grep -q autooff /proc/cmdline; then
     /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
