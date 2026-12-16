@@ -1817,6 +1817,8 @@ fn main() {
             usbc_retry = a < 0 && last_attach >= 0;
             if usbc_retry {
                 a = last_attach;
+                // Not the old offer: after 10 s unreadable the charger drops it.
+                usbc_offer = None;
             } else {
                 usbc_offer = offer;
             }
