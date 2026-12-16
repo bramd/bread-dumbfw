@@ -106,7 +106,7 @@ everything in CI, without privileges or KVM.
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
   Like the real driver it refuses writes until the model is set (`vm/bread-model.sh`).
-- A `uinput` keypad emits the same `MSC_SCAN` events as the patched keypad driver.
+- A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
 
