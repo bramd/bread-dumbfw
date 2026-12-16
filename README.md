@@ -578,6 +578,30 @@ Known limits:
   version's opt-in `usb_device_gpio` setting in `dumbfw.conf` was dropped.
 
 
+### The firmware's own keys
+
+Pressed together in any order; what they do depends on which keys are down, not on which came
+first (`action` in `src/keys.rs`).
+
+| Keys | Released | Held |
+|---|---|---|
+| Home | under 1 s: status line or braille | 2 s: back to stock |
+| Home + one space bar, after Home | under 1 s: Perkins keyboard on or off | |
+| Home + both space bars | under 1 s: airplane mode on or off | |
+| Home + command 1 to 5 | slot 1 to 5 | 3 s: pair that slot |
+| Home + command 6 | USB | |
+| Home + volume down | Bluetooth on or off | 3 s: pair the active slot |
+| Home + volume up | | 3 s: upgrade from the stick |
+| Volume up, volume down | next, previous connection | |
+| Power | under 1 s: cells off | 3 s: reader off, whatever else is down |
+
+- What is held acts as soon as its time has passed; the release then does nothing more.
+- A key counts as pressed with Home if it went down at most 1 s before it, so a stuck key
+  doesn't take the exit away.
+- A key that wakes the cells or stops a pairing does nothing else, and neither do the keys
+  pressed along with it. Only the holds of Home alone and power still work then.
+- All other keys go to the host as they go down and up.
+
 ### Boot time
 
 Measured on a BI 40X (2026-12-10) with `initcall_debug`, and with the kernel's own

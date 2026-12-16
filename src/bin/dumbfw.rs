@@ -17,7 +17,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
+use dumbfw::keys::{Firmware, Held, Keys, Press, HOME_CODE, KEYPAD_SCANS, POWER_CODE, ROUTING_KEYS, THUMB_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -34,10 +34,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 mod usb;
 
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
-/// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
-const OK_SCAN: usize = 127;
-/// Volume up as a keypad scan too, so that it goes through the same chords as volume down.
-const VOLUME_UP_SCAN: usize = 126;
+/// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
+const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -961,10 +959,10 @@ fn mark_keys_dirty() {
 struct Real;
 
 impl Firmware for Real {
-    fn key_down(&mut self, calls: bool) -> (bool, bool) {
+    fn key_down(&mut self, calls: bool, power: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.presses = st.presses.wrapping_add(calls as u32);
-        (st.sleep.asleep(), st.activity())
+        (st.sleep.asleep(), if power { st.wake() } else { st.activity() })
     }
 
     fn stop_pairing(&mut self) -> bool {
@@ -1029,6 +1027,13 @@ impl Firmware for Real {
             Switch::Connection => fw().state.lock().unwrap().device_notice(),
             Switch::Bluetooth => toggle_bluetooth(),
             Switch::Keyboard => toggle_perkins(),
+        }
+    }
+
+    fn cells_off(&mut self) {
+        let mut st = fw().state.lock().unwrap();
+        if st.sleep.turn_off(now()) {
+            st.cells_off();
         }
     }
 
@@ -1408,7 +1413,7 @@ fn main() {
     match fs::read_to_string(&keymap_path) {
         Ok(text) => {
             let (map, n) = hid::parse_keymap(&text);
-            keys.map = map;
+            keys.map[..KEYPAD_SCANS].copy_from_slice(&map);
             say!("keymap {keymap_path}: {n} keys");
         }
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
@@ -1431,10 +1436,11 @@ fn main() {
     // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
     // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
     let ok_is_home = model.short == "Mantis Q40";
-    if ok_is_home {
-        keys.map[OK_SCAN] = HOME_CODE;
+    // shortcut: OK is only logged, unless it is Home.
+    let ok = if ok_is_home { HOME_CODE } else { 0 };
+    for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
+        keys.map[scan] = code;
     }
-    keys.map[VOLUME_UP_SCAN] = VOLUME_UP_CODE;
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up, only for connections.
     let beeper = route.map(sound::start);
@@ -1530,7 +1536,6 @@ fn main() {
     let mut cpu_load: Option<Arc<AtomicBool>> = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
-    let (mut power_down, mut power_since) = (false, 0.0);
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
     let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
@@ -1575,7 +1580,7 @@ fn main() {
         ];
         // Until the next thing to do; a quarter of a second while keys, timers or USB need
         // watching.
-        let busy = usbc_irq.is_none() || keys.busy() || power_down || confirm_down || settling;
+        let busy = usbc_irq.is_none() || keys.busy() || confirm_down || settling;
         let (state_due, clock_shown) = {
             let st = fw().state.lock().unwrap();
             (st.due(), st.shows_clock())
@@ -1646,55 +1651,16 @@ fn main() {
             buttons = None;
         }
         if p[2].revents & libc::POLLIN != 0 {
-            // shortcut: OK is only logged.
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
-                    (power_down, keys.woke_button) = (false, None);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+                    keys.forget_buttons();
                 }
-                if ev.kind != EV_KEY {
-                    continue;
-                }
-                let as_scan = match ev.code {
-                    KEY_OK if ok_is_home => Some(OK_SCAN),
-                    KEY_VOLUMEUP => Some(VOLUME_UP_SCAN),
-                    _ => None,
-                };
-                if let Some(scan) = as_scan {
-                    if ev.value != 2 {
-                        keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
+                let scan = BUTTONS.iter().find(|b| b.0 == ev.code).map(|b| b.1);
+                if let Some(scan) = scan.filter(|_| ev.kind == EV_KEY && ev.value != 2) {
+                    if ev.value == 1 {
+                        say!("button {}", sys::key_name(ev.code));
                     }
-                    continue;
-                }
-                if ev.value == 1 {
-                    let mut st = fw().state.lock().unwrap();
-                    // A button that stops pairing does nothing else either.
-                    if st.stop_pairing() || st.sleep.asleep() {
-                        keys.woke_button = Some(ev.code);
-                    }
-                    keys.view_changed |= if ev.code == KEY_POWER { st.wake() } else { st.activity() };
-                    drop(st);
-                    say!("button {}", sys::key_name(ev.code));
-                    // Home held with a button is no exit, as with a key.
-                    keys.home_alone = false;
-                }
-                let woke = keys.woke_button == Some(ev.code);
-                if ev.code == KEY_VOLUMEDOWN && ev.value == 1 && !woke {
-                    keys.volume(&mut Real, false);
-                }
-                if woke && ev.value == 0 {
-                    keys.woke_button = None;
-                }
-                if ev.code == KEY_POWER {
-                    // Longer is a power-off that was called off.
-                    if ev.value == 0 && power_down && !woke && ev.time - power_since < 1.0 {
-                        let mut st = fw().state.lock().unwrap();
-                        if st.sleep.turn_off(now()) {
-                            st.cells_off();
-                        }
-                    }
-                    power_down = ev.value != 0;
-                    power_since = ev.time;
+                    keys.handle_scan(&mut Real, scan, ev.value != 0, ev.time);
                 }
             }
         }
@@ -1704,7 +1670,7 @@ fn main() {
         if p[1].revents & libc::POLLIN != 0 {
             for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
                 match (ev.kind, ev.code) {
-                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, ev.value, ev.time),
+                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, (ev.value & 0x7f) as usize, ev.value & 0x80 != 0, ev.time),
                     (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
                     (EV_SYN, SYN_DROPPED) => {
                         say("keypad events lost");
@@ -1715,10 +1681,11 @@ fn main() {
                 }
             }
         }
-        keys.held(&mut Real, now());
-        if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
-            keys.upgrade_chord = None;
-            upgrade(model, route);
+        let held = keys.held(&mut Real, now());
+        match held {
+            Some(Held::Upgrade) => upgrade(model, route),
+            Some(Held::PowerOff) if is_reader => power_off("power off", route),
+            _ => {}
         }
         {
             let mut st = fw().state.lock().unwrap();
@@ -1760,12 +1727,8 @@ fn main() {
         if let (Some(b), Some(cue)) = (&beeper, fw().state.lock().unwrap().cue.take()) {
             let _ = b.send(cue);
         }
-        // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        let held = (keys.home_down && keys.home_alone && !keys.home_used && now() - keys.home_since >= 2.0)
-            || (!home_known && confirm_down && now() - confirm_since >= 5.0);
-        if is_reader && power_down && now() - power_since >= 3.0 {
-            power_off("power off", route);
-        }
+        // Exit: to stock. Without a known Home, dot 8 or Enter.
+        let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
             power_off("power off", route);
@@ -1777,7 +1740,7 @@ fn main() {
             announce("err no keys");
             msleep(3000);
         }
-        if is_reader && (held || no_input) {
+        if is_reader && (exit || no_input) {
             announce("rebooting");
             finish_up();
             sys::sync();
@@ -1850,8 +1813,7 @@ fn main() {
                 buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
                 if buttons.is_some() {
                     say("buttons opened");
-                    (power_down, keys.woke_button) = (false, None);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+                    keys.forget_buttons();
                 }
             }
             idle.step(now());
