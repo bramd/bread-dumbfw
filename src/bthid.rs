@@ -730,7 +730,15 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            if let Stage::Up(_) = self.clients[i].stage {
+            // `Reader::reports()` already took this report out of the firmware's queue, so it
+            // must not be dropped unless something will resend it. When the device is up it goes
+            // now; when `told_up` is set — which a silent replacement carries over before the
+            // interrupt channel exists — it waits in `to_interrupt` (`flush` drains that only
+            // once the channel is up), since `up()` then skips `Reader::connected(true)` and
+            // nothing else would resend it. A first connect has `told_up` unset: `up()` calls
+            // `connected(true)`, which resets the firmware's key state, so a report parked here
+            // would arrive stale; it is left to that resync instead.
+            if matches!(self.clients[i].stage, Stage::Up(_)) || self.clients[i].told_up {
                 self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
             }
         }
