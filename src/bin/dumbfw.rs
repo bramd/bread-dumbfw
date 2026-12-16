@@ -40,6 +40,8 @@ const OK_SCAN: usize = 127;
 const VOLUME_UP_SCAN: usize = 126;
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
+/// How long a page of details shows: longer, as there is more to read and a key ends it.
+const DETAILS: f64 = 10.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
 /// remembered slot.
 const STARTING: f64 = 10.0;
@@ -84,6 +86,8 @@ struct Shared {
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     message: Option<(String, f64)>, // over everything else, until then
+    more: Vec<String>,              // what a routing key shows after that message
+    asked: Option<Switch>,          // the main loop has the chips that know the details
     shown: Option<[u8; 40]>,        // on the cells now
     display_failed: bool,           // the last write
     display_retry: (f64, f64),      // after a failed write: when to try again, and the wait after that
@@ -115,6 +119,8 @@ impl Shared {
             on_status: false,
             line: 0,
             message: None,
+            more: Vec::new(),
+            asked: None,
             shown: None,
             display_failed: false,
             display_retry: (0.0, 1.0),
@@ -304,9 +310,21 @@ impl Shared {
 
     fn put_message(&mut self, text: &str, until: f64) {
         self.activity();
+        self.more.clear();
         self.message = Some((text.into(), until));
         self.refresh();
         wake_main(); // for the time it ends
+    }
+
+    /// Facts about the reader: a page, and the others with the routing keys. Not logged, as
+    /// the serial number is one.
+    fn details(&mut self, facts: &[String]) {
+        let mut pages = status::pages(facts, cells());
+        if !pages.is_empty() {
+            let first = pages.remove(0);
+            self.put_message(&first, now() + DETAILS);
+            self.more = pages;
+        }
     }
 
     /// The connection in use and its device. The log doesn't get names of devices.
@@ -1027,6 +1045,7 @@ impl Firmware for Real {
     fn switch(&mut self, switch: Switch) {
         match switch {
             Switch::Connection => fw().state.lock().unwrap().device_notice(),
+            Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
             Switch::Bluetooth => toggle_bluetooth(),
             Switch::Keyboard => toggle_perkins(),
         }
@@ -1038,7 +1057,7 @@ impl Firmware for Real {
         // other keys go nowhere while it is there.
         if st.message.as_ref().is_some_and(|m| now() < m.1) {
             if ROUTING_KEYS.contains(&code) {
-                st.message = None;
+                st.message = (!st.more.is_empty()).then(|| (st.more.remove(0), now() + DETAILS));
                 return Press::Taken(true);
             }
             return Press::Taken(false);
@@ -1133,6 +1152,17 @@ impl charger::Chip for I2cChip<'_> {
 /// PG_STAT: whether there is external power.
 fn charge_state(charger: Option<&File>) -> Option<(u8, bool)> {
     charger.and_then(|f| sys::i2c_read_byte(f, 0x0b)).map(|r| ((r >> 3) & 3, r & 4 != 0))
+}
+
+fn model_facts(model: &Model) -> Vec<String> {
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let image = if emmc::booted_from_emmc(&cmdline) {
+        format!("firmware {}", emmc::booted_dir(&cmdline).trim_start_matches("dumbfw-"))
+    } else {
+        "started from a stick".into()
+    };
+    let serial = bthid::serial().map(|s| format!("s/n {s}"));
+    [Some(model.product.to_string()), serial, Some(image)].into_iter().flatten().collect()
 }
 
 /// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
@@ -1741,6 +1771,16 @@ fn main() {
             if st.sleep.due(now()) {
                 st.cells_off();
             }
+        }
+        let asked = fw().state.lock().unwrap().asked.take();
+        if let Some(what) = asked {
+            say!("shown: details: {what:?}");
+            let facts = match what {
+                Switch::Battery => status::battery_facts(battery(gauge.as_ref()).map(scaled_charge), gauge.as_ref().and_then(|g| sys::i2c_read_word(g, 2))),
+                Switch::Charger => charger::facts(|reg| charger.as_ref().and_then(|c| sys::i2c_read_byte(c, reg)), charge_off_pin.is_some() && !charge_on),
+                _ => model_facts(model),
+            };
+            fw().state.lock().unwrap().details(&facts);
         }
         // The Bluetooth thread sleeps until its own timers or until told that this changed.
         let wanted = bthid::Reader::wanted(&Bluetooth);

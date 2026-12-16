@@ -127,6 +127,30 @@ fn source_name(status: u8) -> &'static str {
     ["no input", "PC port (SDP)", "charging port (CDP)", "charger (DCP)", "MaxCharge charger", "unknown adapter", "non-standard adapter", "we power the port"][(status >> 5) as usize]
 }
 
+/// For the status line, each short enough for 20 cells. `full`: charging is held off until
+/// the battery needs it again.
+pub fn facts(read: impl Fn(u8) -> Option<u8>, full: bool) -> Vec<String> {
+    let Some(status) = read(REG_STATUS) else { return vec!["charger unknown".into()] };
+    if status & POWER_GOOD == 0 {
+        return vec!["no external power".into()];
+    }
+    let charge = (status >> 3) & 3;
+    let mut facts = vec![["not charging", "pre-charge", "charging", "charge done"][charge as usize].to_string()];
+    if charge == 0 && full {
+        facts[0] = "full".into();
+    }
+    // Only the chip we know has the rest; its measurements are up to a minute old.
+    if read(REG_PART).map(|p| (p >> 3) & 7) == Some(7) {
+        if let Some(ma) = read(0x12).map(|v| 50 * (v & 0x7f) as u16).filter(|_| matches!(charge, 1 | 2)) {
+            facts.push(format!("{ma} mA to battery"));
+        }
+        facts.push(["no input", "PC port", "charging port", "charger", "MaxCharge charger", "unknown adapter", "odd adapter", "we power the port"][(status >> 5) as usize].into());
+        facts.extend(read(0x11).map(|v| format!("{:.1} V", 2.6 + 0.1 * (v & 0x7f) as f64)));
+        facts.extend(read(REG_INPUT).map(|v| format!("limit {} mA", input_ma(v))));
+    }
+    facts
+}
+
 /// The registers `report` reads; 0x0c (faults) clears when read, so it is read once.
 const REPORTED: std::ops::RangeInclusive<u8> = 0x00..=0x14;
 
@@ -730,5 +754,28 @@ mod tests {
         assert_eq!(offer_name(2, Some(0x30)), "3 A");
         assert_eq!(offer_name(1, Some(0)), "none: we power the port");
         assert_eq!(source_name(0x60), "charger (DCP)");
+    }
+
+    #[test]
+    fn facts_for_the_status_line() {
+        let mut regs = {
+            let mut r = [0u8; 0x15];
+            (r[0x00], r[0x0b], r[0x11], r[0x12], r[0x14]) = (28, 0x60 | (2 << 3) | POWER_GOOD, 25, 24, 0x39);
+            r
+        };
+        let text = |r: &[u8; 0x15], full| facts(|i| r.get(i as usize).copied(), full).join(", ");
+        assert_eq!(text(&regs, false), "charging, 1200 mA to battery, charger, 5.1 V, limit 1500 mA");
+        regs[0x0b] = 0x60 | POWER_GOOD; // not charging
+        assert_eq!(text(&regs, true), "full, charger, 5.1 V, limit 1500 mA");
+        regs[0x14] = 0x08; // another chip
+        assert_eq!(text(&regs, false), "not charging");
+        regs[0x0b] = 0;
+        assert_eq!(text(&regs, false), "no external power");
+        assert_eq!(facts(|_| None, false), ["charger unknown"]);
+        // With the comma that says there is more, every fact must fit on 20 cells.
+        for source in 0..8 {
+            (regs[0x0b], regs[0x14], regs[0x12], regs[0x00]) = ((source << 5) | (2 << 3) | POWER_GOOD, 0x39, 0x7f, 0x3f);
+            assert!(facts(|i| regs.get(i as usize).copied(), false).iter().all(|f| f.len() < 20));
+        }
     }
 }

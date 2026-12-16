@@ -185,6 +185,15 @@ put `dumbfw-keymap.txt` from the key tester on the stick too.
 
    When the reader starts with Bluetooth on, there is no message: its symbol is ⠤ until the
    chip is ready.
+
+   **See details** with a routing key above one of these on the first line. They show for
+   10 s. A comma at the end means there is more: any routing key shows that, and then the
+   status line again.
+   - The model: full name, serial number, and the firmware's image on the eMMC, or
+     `started from a stick`.
+   - The battery: its charge and voltage.
+   - The charging symbol, also while it is empty: `no external power`, or whether it charges
+     and with how much current, the kind of power source, its voltage and the input limit.
 4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
    Bluetooth it works like stock's display. Both protocols are offered at once, as stock
    2.6 does, and the keys go out in the one the host last sent a report in: the log says

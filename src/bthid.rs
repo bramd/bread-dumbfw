@@ -382,15 +382,20 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
     v
 }
 
-/// What devices see in their list: with the serial number, as stock, to tell readers apart.
-/// NVDA goes by the service's name, which must be the product's alone.
-fn visible_name(product: &str) -> String {
-    // Same paths as bread-model. The number stays out of the log.
+/// The reader's serial number. It stays out of the log.
+pub fn serial() -> Option<String> {
+    // Same paths as bread-model.
     let record = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"].iter().find_map(|p| {
         let mut record = [0; 60];
         std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut record)).ok().map(|_| record)
-    });
-    match record.as_ref().and_then(|r| bluez::serial_in(r)) {
+    })?;
+    bluez::serial_in(&record).map(String::from)
+}
+
+/// What devices see in their list: with the serial number, as stock, to tell readers apart.
+/// NVDA goes by the service's name, which must be the product's alone.
+fn visible_name(product: &str) -> String {
+    match serial() {
         Some(serial) => format!("{product} {serial}"),
         None => {
             say!("bluetooth: no serial number for the name");
