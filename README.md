@@ -631,8 +631,9 @@ Chosen:
     sleep, and a pin can only have one owner, so it is an interrupt key of the wake-up device
     (`buttons-bi40.dtsi`).
 - **dumbfw makes the BI 40X's USB-C port device only** (TUSB320 register 0x0A, mode UFP), so
-  it can't take the host role with a PC's USB-C port, and never powers the port. Sticks go into the
-  USB-A port, which is where U-Boot boots from, the log is saved and upgrades are read.
+  it can't take the host role with a PC's USB-C port, and never powers the port. Sticks go
+  into the USB-A port, which is where U-Boot boots from, the log is saved and upgrades are
+  read.
   - The mode can only change with nothing attached: as host, the chip lets go of the cable
     for a moment (Rd and Rp off).
   - Before a reboot or power-off, and after a crash, it goes back to its PORT pin, as stock
