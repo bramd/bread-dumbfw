@@ -38,7 +38,7 @@ pub enum Route {
 /// leaven's model-to-route table. `None`: no known sound output.
 pub fn route(model: &str) -> Option<Route> {
     match model {
-        "_NLSBR20" | "_APHQT40" => Some(Route::Piezo),
+        "_NLSBR20" | "_APHQT40" | "_HWQT40" => Some(Route::Piezo),
         "_APHBT20" | "_HWBT20" | "_HWBI20" => Some(Route::Da7213),
         "_HWBI40" => Some(Route::Rt5640),
         _ => None,
@@ -390,5 +390,19 @@ mod tests {
         assert_eq!(pcm[0], 0);
         assert!(pcm.iter().any(|&s| s > 4500));
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
+    }
+
+    /// Every EEPROM model string bread-model can print (see third_party/leaven's
+    /// bread-model.c and device/drivers/hardware.md) maps to a sound output: none of the
+    /// shipping models is without its only audible feedback. The HumanWare-branded Mantis
+    /// Q40 (`_HWQT40`) shares the QT40 board's piezo with its APH-branded twin `_APHQT40`.
+    #[test]
+    fn every_shipping_model_has_a_route() {
+        let models = [
+            "_NLSBR20", "_APHQT40", "_HWQT40", "_APHBT20", "_HWBT20", "_HWBI20", "_HWBI40",
+        ];
+        for model in models {
+            assert!(route(model).is_some(), "{model} has no sound route");
+        }
     }
 }
