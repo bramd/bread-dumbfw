@@ -737,7 +737,11 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            if let Stage::Up(_) = self.clients[i].stage {
+            // The report is already off the queue, so don't drop it. When `told_up` is set
+            // (silent replacement, before the interrupt channel is up), park it in
+            // `to_interrupt` until `flush` sends it. On first connect `told_up` is unset and
+            // `up()` resyncs via `connected(true)`, so we don't park.
+            if matches!(self.clients[i].stage, Stage::Up(_)) || self.clients[i].told_up {
                 self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
             }
         }
