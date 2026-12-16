@@ -94,9 +94,9 @@ CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/leaven-tools" \
     cargo build --quiet --release --locked --manifest-path "$LEAVEN/tools/ramdisk/Cargo.toml"
 ramdisk=$WORK/leaven-tools/release/ramdisk
 
-# Laird's firmware for the BI 40X's Bluetooth chip, from their own release; it is not in this
-# repository. Ezurio's licence allows distribution for use with their products. The release
-# also comes with NXP's, which doesn't unless a register says so that isn't in there.
+# Laird's firmware for the BI 40X's Bluetooth chip, downloaded from their own release.
+# Ezurio's licence allows distribution for use with their products. NXP's, also in the
+# release, only does if a register says so, and that register isn't in there.
 laird=summit-60-radio-firmware-sdio-uart-12.103.8.3
 archive=$WORK/downloads/$laird.tar.bz2
 [ -f "$archive" ] || curl -fsSL -o "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"

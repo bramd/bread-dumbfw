@@ -475,10 +475,10 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
     Ok(Some((n as usize, at.max(0) as u64)))
 }
 
-/// Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick.
-/// Device addresses become 01:00:00:00:00:00, 02:…; keys, PINs, passkeys and names are
-/// blanked; commands and events not known to be safe keep only their header; data keeps
-/// only its headers, except channel signalling: what is typed or read stays out.
+/// Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick. What is
+/// typed or read stays out: data keeps only its headers, except channel signalling, and so do
+/// commands and events not known to be safe. Keys, PINs, passkeys and names are blanked;
+/// device addresses become 01:00:00:00:00:00, 02:….
 struct Trace {
     data: Vec<u8>,
     addresses: Vec<[u8; 6]>,

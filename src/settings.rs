@@ -83,9 +83,9 @@ fn bool_value(xml: &str, name: &str) -> Option<bool> {
     }
 }
 
-/// Stock adds an hour when the user has switched summer time on; it has no date rules.
-/// The offset is the time the user chose minus the clock's. Stock takes the seconds as 00,
-/// so it is usually up to a minute below the time zone's: 3574 for UTC+1, say.
+/// The time the user chose minus the clock's, plus an hour if they switched summer time on.
+/// Stock takes the seconds as 00, so it is usually up to a minute below the time zone's: 3574
+/// for UTC+1, say.
 fn utc_offset(xml: &str) -> Option<i64> {
     let text = |tag: &str| Some(xml.split_once(&format!("<{tag}>"))?.1.split_once(&format!("</{tag}>"))?.0.trim());
     let offset: i64 = text("Offset")?.parse().ok()?;

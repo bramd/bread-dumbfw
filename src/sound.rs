@@ -55,9 +55,8 @@ pub fn start(route: Route) -> Sender<Cue> {
     tx
 }
 
-/// The first playback starts the codec's clocks, which took so long that the first tone of
-/// the first cue went missing on a BI 40X, even after 500 ms of lead silence. So a speaker
-/// plays silence once at start, and every cue can begin as quickly.
+/// Plays silence once at start. The first playback starts the codec's clocks, which took so
+/// long on a BI 40X that the first tone went missing, even after 500 ms of lead silence.
 fn warm_up(route: Route) {
     if route == Route::Piezo {
         return;
