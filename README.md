@@ -118,13 +118,14 @@ FAT32 stick. With the reader on the main menu, plug the stick in: stock reboots 
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
-   thumb keys, Home, volume down (on the keypad only on the BI 40X) and the joystick.
-   **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
+   thumb keys, Home, volume down (on the keypad only on the BI 40X) and a joystick.
+   **Dot 8 skips a key your model doesn't have**, such as the joystick, which none of the
+   supported models is known to have. No key for 20 s also skips.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
    Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
    firmware doesn't read, so its built-in map stays in use.
-4. `other keys then wait`: press any key not asked for yet, including power, volume
-   and OK (shown as `button …`), then wait 20 s.
+4. `other keys then wait`: press any key not asked for yet, including power and
+   volume (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
 
 On the stick:
@@ -155,15 +156,17 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      names and gaps are shorter.
      - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
-       BI 40X, whose USB-C port is device only.
+       BI 40X, whose USB-C port dumbfw makes device only.
      - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
        connected, ⣉ pairing. At start it is ⠤ until the chip is ready.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 
+   **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
+   nothing else. Other keys for the host go nowhere meanwhile.
+
    **Switch something** with the routing key right above its symbol on the first line.
-   A message confirms it for 3 s, and it is saved in stock's settings; `unsaved` after the
-   message means that it works until the reader restarts. While any message is shown, a
-   routing key only takes it away, and other keys go nowhere, not to the host.
+   A message confirms it, and it is saved in stock's settings; `unsaved` after the message
+   means that it works until the reader restarts.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar, under 1 s, does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
@@ -214,7 +217,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - The connection in use is remembered when the reader restarts. A PC that is already
      plugged in doesn't take over from it in the first 10 s, unless Bluetooth is off.
 
-   OK is only logged for now.
+   On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC. Holding Home or power still
    works.
@@ -355,13 +358,13 @@ services they ask for.
   top-level collection in the same report descriptor, with report ID 0x20, as stock's. The
   descriptor is stock's 40-cell one byte for byte (`cargo test`).
   - input: dots 1-8; Space; Pan Left and Right (thumb left and right); D-pad Left and
-    Right (thumb previous and next); a Router Key per cell; and the command keys as the
-    buttons of stock's two Screen Reader Controls collections, whose own d-pad and pan keys
-    stay unused.
-  - The command keys' button numbers are VoiceOver's commands; other screen readers see
-    plain buttons. Which command key stock puts on which isn't known, so: C1 and C3 move up
-    and down (0x41, 0x42), C2 and C5 the rotor up and down (0x23, 0x24), C4 and C6 stop and
-    start interacting (0x35, 0x34).
+    Right (thumb previous and next); a Router Key per cell; and the command keys in the
+    first of stock's two Screen Reader Controls collections.
+  - As in stock 2.6, whose terminal gives each key the bit of its code: C1 to C3 are the
+    left controls' D-pad Left, Pan Left and button 0x23, C4 to C6 the right controls'
+    D-pad Right, Pan Right and button 0x24. The second collection stays empty. With 40
+    cells and VoiceOver on iOS, stock sends two or more command keys at once as dots with
+    Space instead; dumbfw doesn't.
   - The same report twice in a row isn't sent, as from a second space bar while the first
     is down: a host might take it for a new press.
   - output: a byte per cell, the 8-dot cell usage 0x04 as stock and Apple use it.
@@ -388,7 +391,8 @@ services they ask for.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
   bars send Space, held while either is down. Home stays on the reader: code 255 in the key
   map, never sent to the host.
-- **Buttons:** power, volume and OK aren't on the keypad controller but on SoC GPIOs.
+- **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
+  PE24, `ok` in the stock DT: Home on the Mantis Q40, and on the 20-cell models not known.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
   model with the stock DT's pins and pin settings. The exception is volume down on the
   BI 40X: keypad scan 124, code 254 in the key map, also never sent to the host.
@@ -417,8 +421,6 @@ services they ask for.
   - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
     200 V off, the sequence it already uses at shutdown. The next write turns them on.
   - On the BI 40X it also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
-    With the 5 V on the pins rise slowly without voltage; stock instead sets them all up
-    almost at once, so its sleep is not the sequence in leaven's notes on stock's driver.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
 - **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
@@ -628,8 +630,8 @@ Chosen:
     or goes, charging is done or a fault comes. Its line also wakes the reader from deep
     sleep, and a pin can only have one owner, so it is an interrupt key of the wake-up device
     (`buttons-bi40.dtsi`).
-- **The BI 40X's USB-C port is device only** (TUSB320 register 0x0A, mode UFP): it can't
-  take the host role with a PC's USB-C port, and never powers the port. Sticks go into the
+- **dumbfw makes the BI 40X's USB-C port device only** (TUSB320 register 0x0A, mode UFP), so
+  it can't take the host role with a PC's USB-C port, and never powers the port. Sticks go into the
   USB-A port, which is where U-Boot boots from, the log is saved and upgrades are read.
   - The mode can only change with nothing attached: as host, the chip lets go of the cable
     for a moment (Rd and Rp off).
@@ -719,7 +721,7 @@ Settled for now:
 - Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
   so their PIDs and key maps are still guesses.
 - Hold Home to reboot to stock; hold power to switch off. On the Mantis Q40, Home is the
-  OK button, as in stock (untested); holding Enter for 5 s also still works there.
+  button on PE24, as in stock (untested); holding Enter for 5 s also still works there.
 
 Still needed from a real reader:
 1. **USB-C switching** (BI 40X, stock `/sys/kernel/debug/gpio`):

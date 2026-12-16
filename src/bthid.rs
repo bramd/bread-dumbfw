@@ -106,10 +106,16 @@ impl Service {
             let broken = !session.run(&stopped);
             session.close();
             if broken {
+                stopped.store(true, Ordering::Relaxed);
                 reader.failed();
             }
         });
         Ok(Service { stop, thread })
+    }
+
+    /// It stopped by itself, and called `failed`.
+    pub fn gave_up(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// Before the radio goes off. Every device has been reported as gone by then.

@@ -299,6 +299,7 @@ pub struct Link {
     pub lead: bool,
     /// We called.
     pub ours: bool,
+    pub encrypted: bool,
 }
 
 #[repr(C)]
@@ -377,14 +378,14 @@ impl LinkTuning {
 pub fn link(device: u16, address: &str) -> io::Result<Link> {
     let s = hci_raw(device)?;
     // hci_conn_info_req: the address and link type (ACL), then at 8 hci_conn_info: handle,
-    // address, type, out (we called), state, link_mode (bit 0: we lead).
+    // address, type, out (we called), state, link_mode (bit 0: we lead, bit 2: encrypted).
     let mut req = [0u8; 8 + 16];
     req[..6].copy_from_slice(&address_bytes(address));
     req[6] = 1;
     const HCIGETCONNINFO: u32 = 0x8004_48d5;
     check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
     let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
-    Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
+    Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0, encrypted: link_mode & 4 != 0 })
 }
 
 /// Only for devices we have a key of, and encrypted.

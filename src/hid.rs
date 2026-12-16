@@ -23,8 +23,9 @@ pub const REP_STANDARD: u8 = 0x20;
 /// The feature report's identifier, without the ID byte.
 pub const IDENTIFIER_SIZE: usize = 16;
 
-/// The HID protocol a host speaks. Both are offered at once, as stock 2.6 does; a host's keys
-/// go out in the one whose reports it used last.
+/// The HID protocol a host speaks. Both are offered at once, HumanWare's and the standard
+/// braille display (usage page 0x41), as stock 2.6 does; a host's keys go out in the one
+/// whose reports it used last.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Protocol {
     HumanWare,
@@ -103,8 +104,10 @@ pub fn humanware_descriptor(cells: usize) -> Vec<u8> {
     d
 }
 
-/// The standard braille display as stock declares it (see the test for the differences).
-/// Cells have usage 0x04, 8 dots, as stock and Apple use it (NVDA takes 0x03 too).
+/// The standard braille display as stock declares it (see the test for the differences). Input: dots 1-8; space, left and
+/// right space, pan left and right, d-pad left and right; a routing key per cell. Output: an
+/// 8-dot cell per cell, usage 0x04 as stock and Apple use it (NVDA takes 0x03 too). Feature:
+/// the screen reader's identifier, 128 bits.
 pub fn standard_descriptor(cells: usize) -> Vec<u8> {
     let mut d = vec![
         0x05, 0x41, 0x09, 0x01, 0xa1, 0x01, // Usage Page (Braille), Display, Collection (Application)
@@ -132,9 +135,8 @@ pub fn standard_descriptor(cells: usize) -> Vec<u8> {
     }
     d.extend([0xc0]);
     d.extend([
-        // Screen Reader Controls, as stock: left and right, each a d-pad and pan key (not
-        // used: the thumb keys are above) and buttons whose numbers are VoiceOver's
-        // commands. The command keys go here.
+        // Screen Reader Controls, as stock: two collections, each with left and right
+        // controls. The command keys are the first one's six bits, as in stock 2.6.
         0x05, 0x41, 0x09, 0x06, 0xa1, 0x02,
         0x05, 0x41, 0x0a, 0x0d, 0x02, 0xa1, 0x02, // Left Controls
         0x0a, 0x18, 0x02, 0x0a, 0x1a, 0x02, 0x75, 0x01, 0x95, 0x02, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02,
@@ -178,12 +180,13 @@ pub fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     for cell in 0..cells.min(ROUTING_KEYS.len()) {
         r[3 + cell / 8] |= u8::from(down(ROUTING_KEYS.start() + cell as u8)) << (cell % 8);
     }
-    // Stock's buttons, in VoiceOver's command numbers. Which command key stock puts on which
-    // isn't known, so our choice: C1 and C3 up and down, C2 and C5 the rotor, C4 and C6 out of
-    // and into an element. `c` counts from C1.
+    // As stock 2.6's terminal: a key's bit is its code, and the command keys are the bits
+    // after the routing keys, so C1 to C6 fill the first screen reader controls byte: d-pad
+    // left, pan left and button 0x23, then d-pad right, pan right and button 0x24. The
+    // second byte stays empty.
     let controls = 3 + routers;
-    for (byte, bit, c) in [(0, 2, 1), (0, 5, 4), (1, 0, 0), (1, 1, 2), (1, 2, 3), (1, 3, 5)] {
-        r[controls + byte] |= u8::from(down(COMMAND_KEYS.start() + c)) << bit;
+    for c in 0..6 {
+        r[controls] |= u8::from(down(COMMAND_KEYS.start() + c)) << c;
     }
     r
 }
@@ -349,7 +352,7 @@ mod tests {
         }
         pressed[11] = 1; // command 1
         pressed[15] = 1; // command 5
-        assert_eq!(standard_keys_report(&pressed, 40), [0x20, 0x81, 0b0011_0001, 0x81, 0x01, 0, 0, 0x80, 0b0010_0000, 0b0001]);
+        assert_eq!(standard_keys_report(&pressed, 40), [0x20, 0x81, 0b0011_0001, 0x81, 0x01, 0, 0, 0x80, 0b0001_0001, 0]);
         assert_eq!(standard_keys_report(&[0; 256], 20), [0x20, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(keys_in(Protocol::HumanWare, &pressed, 40).len(), 1 + KEYS_PAYLOAD);
         assert_eq!(Protocol::of(REP_CELLS), Some(Protocol::HumanWare));

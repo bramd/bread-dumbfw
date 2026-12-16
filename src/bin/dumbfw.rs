@@ -55,6 +55,12 @@ struct Model {
     short: &'static str,   // on the status line: 3 cells on 20-cell models
 }
 
+impl Model {
+    fn is_bi40x(&self) -> bool {
+        self.eeprom == "_HWBI40"
+    }
+}
+
 const MODELS: &[Model] = &[
     Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X" },
     Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "20X" },
@@ -672,7 +678,25 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn failed(&self) {
-        notice("bluetooth failed");
+        // This is the service's own thread, and switching off waits for that to end.
+        std::thread::spawn(|| loop {
+            let mut st = fw().state.lock().unwrap();
+            if st.bluetooth_busy.is_none() {
+                // Who stops the service holds this, and may need the state for it.
+                match SERVICE.try_lock().map(|s| s.as_ref().is_some_and(Service::gave_up)) {
+                    Ok(true) => {
+                        return with_chip(&mut st, "bluetooth stopping", || {
+                            switch_chip(false);
+                            notice("bluetooth failed");
+                        })
+                    }
+                    Ok(false) => return, // stopped or started again meanwhile
+                    Err(_) => {}
+                }
+            }
+            drop(st);
+            msleep(100);
+        });
     }
 
     fn label(&self, address: &str) -> String {
@@ -1268,7 +1292,7 @@ fn power_off(why: &str, route: Option<sound::Route>) {
 /// once done so the next stick boot doesn't repeat it.
 fn emmc_job(t: &str, model: &Model) {
     // shortcut: BI 40X only, until a tester's model has booted this way.
-    if model.eeprom != "_HWBI40" {
+    if !model.is_bi40x() {
         say!("emmc: {t} ignored: only tried on the BI 40X");
         return notice("emmc: bi40x only");
     }
@@ -1291,7 +1315,7 @@ fn emmc_job(t: &str, model: &Model) {
 /// `dumbfw-emmc-install` does, and turns the reader off: the next power-on starts it.
 fn upgrade(model: &Model, route: Option<sound::Route>) {
     say("emmc: upgrade asked");
-    if model.eeprom != "_HWBI40" {
+    if !model.is_bi40x() {
         return notice("emmc: bi40x only");
     }
     if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
@@ -1418,7 +1442,7 @@ fn main() {
     fw().state.lock().unwrap().info.model = model.short;
     // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
     // back to stock. The built-in key map is only right for the BI 40X.
-    let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != KEYMAP_BUILTIN || model.eeprom == "_HWBI40");
+    let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != KEYMAP_BUILTIN || model.is_bi40x());
     if !home_known {
         say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
     }
@@ -1457,12 +1481,12 @@ fn main() {
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
     // Deep sleep only where it was tried: other models have other wake-up lines.
-    let rtc = if is_reader && model.eeprom == "_HWBI40" { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
+    let rtc = if is_reader && model.is_bi40x() { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
     let charger = if is_reader { sys::i2c_open("i2c@f0014000", 0x6a) } else { None };
     // Stock's PowerManager.xml for the BI 40X: charging is enabled by PA2 low. Unset, the
     // pin's reset pull-up keeps the charger off. Other models have no such entry.
-    let charge_off_pin = if is_reader && model.eeprom == "_HWBI40" { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
-    if is_reader && model.eeprom == "_HWBI40" && charge_off_pin.is_none() {
+    let charge_off_pin = if is_reader && model.is_bi40x() { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
+    if is_reader && model.is_bi40x() && charge_off_pin.is_none() {
         say("cannot drive PA2: the battery won't charge");
     }
     let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
@@ -1470,7 +1494,7 @@ fn main() {
     let mut power_now = None;
     let mut charge_control = Charger::default();
     // Which USB-C controller: only a TUSB320's current mode is used for charging.
-    let usbc_known = is_reader && model.eeprom == "_HWBI40" && {
+    let usbc_known = is_reader && model.is_bi40x() && {
         let name = tusb.as_ref().map_or("absent".into(), |t| charger::usbc_name(&(0..8).map(|r| sys::i2c_read_byte(t, r)).collect::<Vec<_>>()));
         let known = charger::usbc_known(&name);
         say!("USB-C controller: {name}{}", if known { "" } else { ", not the TUSB320 we know: its current offer is not used" });
@@ -1481,7 +1505,7 @@ fn main() {
     say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
     // Other models have another chip, or other pins.
-    if is_reader && model.eeprom == "_HWBI40" {
+    if is_reader && model.is_bi40x() {
         let mut st = fw().state.lock().unwrap();
         match Hosts::load(settings::PART) {
             Ok(hosts) => {
@@ -1511,7 +1535,7 @@ fn main() {
     let mut usbc_retry = false;
     let mut role_check = usbc::RoleCheck::default();
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
-    let mut device_only = (model.eeprom == "_HWBI40" && tusb.is_some()).then(usbc::DeviceOnly::default);
+    let mut device_only = (model.is_bi40x() && tusb.is_some()).then(usbc::DeviceOnly::default);
     let mut cable_at_start = None;
     // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
     // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
@@ -1537,12 +1561,12 @@ fn main() {
     let mut last_wanted: Option<Wanted> = None;
     // The BI 40X's USB-C chip pulls PB15 low when its state changes, as in stock's DT: it is
     // read then and each minute. Other models, or without the line, on every pass.
-    let usbc_irq = tusb.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
+    let usbc_irq = tusb.as_ref().filter(|_| model.is_bi40x()).and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
     say(if usbc_irq.is_some() { "USB-C: read on its interrupt" } else { "USB-C: read on every pass" });
     // The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
     // charging is done or a fault comes. That line also wakes it from deep sleep, so the
     // kernel has it as a key of the wake-up device.
-    let mut charger_irq = charger.as_ref().filter(|_| model.eeprom == "_HWBI40").and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
+    let mut charger_irq = charger.as_ref().filter(|_| model.is_bi40x()).and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
     say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
     // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
     // the beat. Once at the start too, for one that came during boot.
@@ -1709,9 +1733,7 @@ fn main() {
                 }
             }
         }
-        if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
-            keys.slot_chord(&mut Real, now());
-        }
+        keys.held(&mut Real, now());
         if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
             keys.upgrade_chord = None;
             upgrade(model, route);
@@ -1908,7 +1930,7 @@ fn main() {
                     }
                 }
             }
-            if let Some(chip) = charger.as_ref().filter(|_| model.eeprom == "_HWBI40") {
+            if let Some(chip) = charger.as_ref().filter(|_| model.is_bi40x()) {
                 let offer = if last_attach == 2 && usbc_known { usbc_offer } else { None };
                 for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer), minute, charger_changed) {
                     say(&line);
