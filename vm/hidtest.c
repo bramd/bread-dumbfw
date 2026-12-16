@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -355,6 +357,34 @@ static void airplane_chord(long ms)
 
 /* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
  * Bluetooth off and the keyboard on. */
+/* Takes the keyboard's channel, so that the firmware's service can't. */
+static int take_channel(void)
+{
+    struct {
+        unsigned short family, psm;
+        unsigned char address[6];
+        unsigned short cid;
+        unsigned char type;
+    } a = {.family = AF_BLUETOOTH, .psm = 17};
+    int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET, 0 /* L2CAP */);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 1))
+        printf("take_channel: %s\n", strerror(errno));
+    return fd;
+}
+
+/* How many files the firmware may have open: with 0 its polls fail, and so does its service's
+ * socket. Returns what it was. */
+static rlim_t allow_files(rlim_t files)
+{
+    struct rlimit limit;
+    if (prlimit(1, RLIMIT_NOFILE, NULL, &limit))
+        printf("prlimit: %s\n", strerror(errno));
+    rlim_t was = limit.rlim_cur;
+    limit.rlim_cur = files;
+    prlimit(1, RLIMIT_NOFILE, &limit, NULL);
+    return was;
+}
+
 static void switch_test(void)
 {
     tap(KEYBOARD_KEY - 1, 50);
@@ -406,6 +436,40 @@ static void switch_test(void)
     check_says("bluetooth on", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
+
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    int taken = take_channel();
+    sleep_ms(3500);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth failed", 20000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "no service: bluetooth stays off");
+    close(taken);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    rlim_t files = allow_files(0);
+    tap(BLUETOOTH_KEY - 1, 50); /* does nothing, but ends the polls that go on */
+    check_says("bluetooth failed", 10000);
+    allow_files(files);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the service gave up: bluetooth is off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    if (system("touch /tmp/fakechip-crash"))
+        printf("touch failed\n");
+    sleep_ms(1000);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 30000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the chip died while on: it still goes off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
