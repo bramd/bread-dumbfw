@@ -73,8 +73,8 @@ reserved and ignored.
 The new driver is woken by its interrupt and polls every 20 ms while keys are
 in use. It accepts events only after both I2C messages complete. On open it
 resets the FIFO for new firmware, or drains and discards pending events for
-old firmware with a strict loop bound. Failed or incomplete transfers cannot
-confirm installation.
+old firmware with a strict loop bound. Failed or incomplete transfers give no
+keys.
 
 ## EEPROM
 
