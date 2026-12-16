@@ -106,7 +106,7 @@ everything in CI, without privileges or KVM.
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
   Like the real driver it refuses writes until the model is set (`vm/bread-model.sh`).
-- A `uinput` keypad emits the same `MSC_SCAN` events as the patched keypad driver.
+- A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
 
@@ -239,7 +239,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      braille start it again, also while power keeps the cells off. It doesn't run while the
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.
-6. **Plug the stick back in** to add the whole session's log to `dumbfw-log.txt`. After
+6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again.
 7. **Hold Home for 2 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
@@ -662,9 +662,10 @@ Chosen:
   read.
   - The mode can only change with nothing attached: as host, the chip lets go of the cable
     for a moment (Rd and Rp off).
-  - Before a reboot or power-off, and after a crash, it goes back to its PORT pin, as stock
-    finds it after power-on. A watchdog reset skips that: stock then keeps the port device
-    only until the chip loses power.
+  - Before a reboot or power-off, and after a crash, it goes back to its PORT pin with Rd
+    and Rp on, as stock finds it after power-on. At a watchdog restart
+    `device/usbc/usbc.c` does that. After a kernel panic nothing does: the chip keeps its
+    registers until it loses power.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the

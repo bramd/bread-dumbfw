@@ -70,11 +70,11 @@ QWERTY scan 95 is `KEY_ENTER` (28). Other nonzero scans become `KEY_UNKNOWN`
 (240), allowing the recovery gate to cancel on another key. Scan zero is
 reserved and ignored.
 
-The new driver polls every 20 ms while its evdev device is open. It accepts
-events only after both I2C messages complete. On open it resets the FIFO for
-new firmware, or drains and discards pending events for old firmware with a
-strict loop bound. Failed or incomplete transfers cannot confirm installation.
-This avoids replaying a queued Enter press into a new confirmation prompt.
+The new driver is woken by its interrupt and polls every 20 ms while keys are
+in use. It accepts events only after both I2C messages complete. On open it
+resets the FIFO for new firmware, or drains and discards pending events for
+old firmware with a strict loop bound. Failed or incomplete transfers give no
+keys.
 
 ## EEPROM
 

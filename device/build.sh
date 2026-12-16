@@ -54,6 +54,13 @@ mkdir -p "$linux/drivers/misc/dumbfw-radio"
 cp "$HERE/radio/radio.c" "$linux/drivers/misc/dumbfw-radio/"
 echo 'obj-y += radio.o' >"$linux/drivers/misc/dumbfw-radio/Makefile"
 grep -q dumbfw-radio "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-radio/' >>"$linux/drivers/misc/Makefile"
+# The BI 40X's USB-C chip back to its PORT pin when the watchdog restarts.
+cp "$HERE/usbc/usbc-bi40.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+echo '#include "usbc-bi40.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
+mkdir -p "$linux/drivers/misc/dumbfw-usbc"
+cp "$HERE/usbc/usbc.c" "$linux/drivers/misc/dumbfw-usbc/"
+echo 'obj-y += usbc.o' >"$linux/drivers/misc/dumbfw-usbc/Makefile"
+grep -q dumbfw-usbc "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-usbc/' >>"$linux/drivers/misc/Makefile"
 cat "$LEAVEN/src/boards/recovery.config" "$HERE/device.config" >"$WORK/dev-kernel.fragment"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$WORK/dev-kernel.fragment $kmake allnoconfig >/dev/null

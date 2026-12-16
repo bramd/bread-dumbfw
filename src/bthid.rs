@@ -514,10 +514,17 @@ impl Session {
     }
 
     /// False when it failed: that is logged, seldom because some are tried again and again.
+    /// Command failures count toward the give-up threshold, as a dead or wedged chip fails
+    /// here — with a management status error or the "no answer from the kernel" timeout —
+    /// while its management socket stays readable-clean.
     fn command(&mut self, what: &str, opcode: u16, params: &[u8]) -> bool {
         let result = self.mgmt.command(opcode, params);
-        if let Err(e) = &result {
-            say_seldom!("bluetooth: {what}: {e}");
+        match &result {
+            Err(e) => {
+                self.mgmt_errors += 1;
+                say_seldom!("bluetooth: {what}: {e}");
+            }
+            Ok(_) => self.mgmt_errors = 0,
         }
         result.is_ok()
     }
@@ -730,7 +737,11 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            if let Stage::Up(_) = self.clients[i].stage {
+            // The report is already off the queue, so don't drop it. When `told_up` is set
+            // (silent replacement, before the interrupt channel is up), park it in
+            // `to_interrupt` until `flush` sends it. On first connect `told_up` is unset and
+            // `up()` resyncs via `connected(true)`, so we don't park.
+            if matches!(self.clients[i].stage, Stage::Up(_)) || self.clients[i].told_up {
                 self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
             }
         }
@@ -909,10 +920,11 @@ impl Session {
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
         match self.mgmt.event(Duration::ZERO) {
-            Ok(event) => {
+            Ok(Some(event)) => {
                 self.mgmt_errors = 0;
-                event
+                Some(event)
             }
+            Ok(None) => None,
             Err(e) => {
                 self.mgmt_errors += 1;
                 say_seldom!("bluetooth: {e}");

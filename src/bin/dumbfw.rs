@@ -848,25 +848,31 @@ fn usbc_termination(chip: &File, off: bool) -> io::Result<()> {
     sys::i2c_write_byte(chip, usbc::REG_TERMINATION, t)
 }
 
+/// Rd and Rp on, if they were off; returns whether they were. The chip keeps them off
+/// until it loses power, so after a crash while letting go of a cable no cable attaches.
+fn usbc_rd_rp_on(chip: &File) -> bool {
+    let off = sys::i2c_read_byte(chip, usbc::REG_TERMINATION).is_some_and(|t| t & usbc::DISABLE_RD_RP != 0);
+    off && usbc_termination(chip, false).is_ok()
+}
+
 /// The USB-C chip back to its PORT pin, as stock finds it after power-on: it keeps its
 /// mode until it loses power. With a cable in, it lets go of it for the write.
 fn usbc_back_to_port_pin() {
     let Some(chip) = sys::i2c_open("i2c@f801c000", 0x60) else { return };
-    let Some(control) = sys::i2c_read_byte(&chip, usbc::REG_CONTROL).filter(|&c| usbc::is_device_only(c)) else { return };
-    let attached = tusb_attached(Some(&chip)) > 0;
-    if attached && usbc_termination(&chip, true).is_ok() {
-        for _ in 0..20 {
-            if tusb_attached(Some(&chip)) == 0 {
-                break;
+    if let Some(control) = sys::i2c_read_byte(&chip, usbc::REG_CONTROL).filter(|&c| usbc::is_device_only(c)) {
+        if tusb_attached(Some(&chip)) > 0 && usbc_termination(&chip, true).is_ok() {
+            for _ in 0..20 {
+                if tusb_attached(Some(&chip)) == 0 {
+                    break;
+                }
+                msleep(50);
             }
-            msleep(50);
         }
+        let r = sys::i2c_write_byte(&chip, usbc::REG_CONTROL, usbc::port_mode(control));
+        say!("USB-C: back to its PORT pin: {r:?}");
     }
-    let r = sys::i2c_write_byte(&chip, usbc::REG_CONTROL, usbc::port_mode(control));
-    if attached {
-        let _ = usbc_termination(&chip, false);
-    }
-    say!("USB-C: back to its PORT pin: {r:?}");
+    // Also if the main loop had them off to let go of a cable.
+    usbc_rd_rp_on(&chip);
 }
 
 /// Before a reboot or power-off.
@@ -1373,9 +1379,7 @@ fn log_to_stick(title: &str) -> bool {
 }
 
 fn save_stick_log(path: &str, title: &str) {
-    let _ = dumbfw::append_file(path, format!("\n==== dumbfw {title} ====\n").as_bytes());
-    let _ = dumbfw::append_file(path, dumbfw::log_text().as_bytes());
-    dumbfw::dump_kernel_log(path);
+    dumbfw::save_log(path, title);
     // Every Bluetooth packet of the session, for Wireshark; a new one each time.
     let _ = dumbfw::linklog::write_trace(&format!("{STICK}/dumbfw-hci.btsnoop"));
 }
@@ -1478,6 +1482,9 @@ fn main() {
     std::thread::spawn(usb::out_thread);
     std::thread::spawn(usb::in_thread);
     let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
+    if tusb.as_ref().is_some_and(usbc_rd_rp_on) {
+        say("USB-C: Rd and Rp were off, left so by a crash: on again");
+    }
     let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
     // Deep sleep only where it was tried: other models have other wake-up lines.
@@ -1814,6 +1821,8 @@ fn main() {
             usbc_retry = a < 0 && last_attach >= 0;
             if usbc_retry {
                 a = last_attach;
+                // Not the old offer: after 10 s unreadable the charger drops it.
+                usbc_offer = None;
             } else {
                 usbc_offer = offer;
             }

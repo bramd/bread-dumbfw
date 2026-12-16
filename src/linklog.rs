@@ -584,6 +584,7 @@ impl Trace {
             3 if p.len() >= 2 => match p[0] {
                 0x07 => keep = keep.min(9),
                 0x18 => blank(p, 8, 24),
+                0x33 => blank(p, 8, 12),
                 0x3b => blank(p, 8, 12),
                 // Our name read back: the answer's header and status only.
                 0x0e if p.len() >= 6 && h16(p, 3) == 0x0c14 => keep = 6,
@@ -864,6 +865,28 @@ mod tests {
         assert!(!contains(&t.data, &[9, 8, 7, 6, 5, 4]));
         assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
         assert!(contains(&t.data, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]));
+    }
+
+    #[test]
+    fn ssp_numeric_comparison_passkey_is_blankable() {
+        let mut t = Trace::new();
+        // User Confirmation Request (0x33) and its sibling User Passkey Notification
+        // (0x3b) both carry a 4-byte passkey after the BD_ADDR, at packet bytes 8..12.
+        // 123456, as the fake chip sends it (vm/fakechip.c).
+        let passkey: [u8; 4] = 123_456u32.to_le_bytes();
+        let mut confirm = vec![0x33, 10];
+        confirm.extend(ADDRESS);
+        confirm.extend(passkey);
+        t.add(3, 0, &confirm, 1);
+        let mut notify = vec![0x3b, 10];
+        notify.extend(ADDRESS);
+        notify.extend(passkey);
+        t.add(3, 0, &notify, 2);
+        // Neither event leaves the passkey in the trace, yet both are kept whole
+        // (header and BD_ADDR slot) with the address replaced by the stand-in.
+        assert!(!contains(&t.data, &passkey), "SSP passkey survived scrubbing");
+        assert!(!contains(&t.data, &ADDRESS));
+        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
     }
 
     #[test]

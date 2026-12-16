@@ -37,8 +37,8 @@ WHOLE_READER_MV = 48
 
 
 def samples(lines):
-    """(boot, seconds, volts, percent, state) per gauge line. Each stick save repeats the
-    session from boot, so repeated lines are dropped; time going back means a new boot."""
+    """(boot, seconds, volts, percent, state) per gauge line. Older firmware repeats the
+    session from boot at each stick save, so repeated lines are dropped; time going back means a new boot."""
     seen, boot, last = set(), 0, -1.0
     for line in lines:
         m = LINE.match(line.rstrip("\n"))
