@@ -817,6 +817,15 @@ static void slots_test(int buttons)
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
+    scan(123, 1);
+    scan(51, 1);
+    check_says("bluetooth off", 4000); /* with the keys still down */
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "home and command 1 held: said once");
+    scan(51, 0);
+    scan(123, 0);
+    sleep_ms(500);
+    check_shows(BRAILLE_DISPLAY, "and nothing more when released");
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
@@ -947,11 +956,12 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
     scan(123, 1);
     scan(124, 1);
-    sleep_ms(3300);
+    check_says("pairing", 4000); /* with the keys still down */
+    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
     scan(124, 0);
     scan(123, 0);
-    check_says("pairing", 1000);
-    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
+    sleep_ms(500);
+    check_shows(SLOT(BT5, "⣉", "⣮⣵"), "and nothing more when released");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);

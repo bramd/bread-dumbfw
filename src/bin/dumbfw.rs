@@ -1721,9 +1721,7 @@ fn main() {
                 }
             }
         }
-        if keys.slot_key.is_some_and(|(t, since)| t != Target::Usb && now() - since >= PAIRING_HOLD) {
-            keys.slot_chord(&mut Real, now());
-        }
+        keys.held(&mut Real, now());
         if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
             keys.upgrade_chord = None;
             upgrade(model, route);
