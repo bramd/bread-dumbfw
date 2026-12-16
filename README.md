@@ -237,7 +237,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      braille start it again, also while power keeps the cells off. It doesn't run while the
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.
-6. **Plug the stick back in** to add the whole session's log to `dumbfw-log.txt`. After
+6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again.
 7. **Hold Home for 2 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
