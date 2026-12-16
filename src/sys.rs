@@ -105,9 +105,8 @@ pub fn open_watchdog() -> Option<File> {
     Some(f)
 }
 
-/// Cuts power through the shutdown controller, as the bootloader's `shutdowncmd`
-/// does (stock powers off by resetting into it). SHDW_MR, which the power button
-/// wakes through, is left as the bootloader set it. Returns only on failure.
+/// Cuts power through the shutdown controller, as the bootloader's `shutdowncmd` does.
+/// Leaves SHDW_MR, which the power button wakes through, as it is. Returns only on failure.
 pub fn power_off() -> io::Error {
     sync();
     let mem = match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem") {
