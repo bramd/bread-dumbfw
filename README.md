@@ -199,9 +199,10 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      minutes without a device, stops it: `pairing stopped`. With Bluetooth off it only says
      `bluetooth off`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
-     yet, the firmware takes over the five most recently connected, the last one in `bt1`.
-     After that each firmware keeps its own keys: a device paired in one has to pair again
-     in the other. The PC sees one reader, as both use the chip's own address.
+     yet, the firmware takes over the five most recently connected, the last one in `bt1`;
+     the reader still starts on USB. After that each firmware keeps its own keys: a device
+     paired in one has to pair again in the other. The PC sees one reader, as both use the
+     chip's own address.
    - The reader looks for the slot's device for 2 minutes after you choose the slot or
      Bluetooth goes on. When a device has disconnected, the reader waits, as calling it at
      once could wake a PC that just went to sleep. Choosing the slot again calls it, and so
@@ -214,8 +215,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
    - A PC that is plugged in takes over if the slot in use isn't connected.
-   - The connection in use is remembered when the reader restarts. A PC that is already
-     plugged in doesn't take over from it in the first 10 s, unless Bluetooth is off.
+   - The connection in use is remembered when the reader restarts, unless Bluetooth is off
+     or airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
+     take over from it in the first 10 s.
 
    On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In

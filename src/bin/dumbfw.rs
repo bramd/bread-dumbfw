@@ -1508,9 +1508,13 @@ fn main() {
     if is_reader && model.is_bi40x() {
         let mut st = fw().state.lock().unwrap();
         match Hosts::load(settings::PART) {
-            Ok(hosts) => {
-                say!("slots: {} active", hosts.active().name());
+            Ok(mut hosts) => {
                 st.hosts_on_disk = Some(hosts.to_text());
+                // A slot can't be used with Bluetooth off: USB, as when it goes off later.
+                if !st.settings.bluetooth || st.settings.airplane {
+                    hosts.select(Target::Usb);
+                }
+                say!("slots: {} active", hosts.active().name());
                 st.hosts = hosts;
             }
             Err(e) => {
