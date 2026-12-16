@@ -602,7 +602,7 @@ static void standard_usb_test(int perkins_off)
     check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0x40}), "standard: thumb next is d-pad right", NULL);
     scan(63, 0);
     scan(51, 1); /* command 1: a screen reader control, as stock */
-    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
 
