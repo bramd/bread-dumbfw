@@ -45,7 +45,7 @@ for t in $tests; do
     if [ "$r" != PASS ]; then
         failed=$((failed + 1))
         echo "---- $t: failing checks and the end of its output ($results/$t.txt)"
-        tr -d '\r' <"$results/$t.txt" | grep -aE 'FAIL|RESULT' | head -40
+        tr -d '\r' <"$results/$t.txt" | grep -aE 'FAIL|RESULT|BAD|device [0-9]+: ' | head -40
         tr -d '\r' <"$results/$t.txt" | tail -60
         echo "---- end of $t"
     fi

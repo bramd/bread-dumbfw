@@ -394,13 +394,13 @@ resets the reader to stock.
 - **The standard protocol** (usage page 0x41, `hid::standard_descriptor`), a second
   top-level collection in the same report descriptor, as stock's, with report ID 0x20:
   - input: dots 1-8; Space; Pan Left and Right (thumb left and right); D-pad Left and
-    Right (thumb previous and next); a Router Key per cell; and the command keys as the
-    buttons of stock's two Screen Reader Controls collections. Both space bars are Space.
-  - Those buttons' numbers are VoiceOver's commands; other screen readers see plain
-    buttons. Which command key stock puts on which isn't known, so: C1 and C3 move up and
-    down (0x41, 0x42), C2 and C5 the rotor up and down (0x23, 0x24), C4 and C6 stop and
-    start interacting (0x35, 0x34). The d-pad and pan keys in those collections stay
-    unused, as the thumb keys are in the braille buttons already.
+    Right (thumb previous and next); a Router Key per cell; and the command keys in the
+    first of stock's two Screen Reader Controls collections. Both space bars are Space.
+  - As in stock 2.6, whose terminal gives each key the bit of its code: C1 to C3 are the
+    left controls' D-pad Left, Pan Left and button 0x23, C4 to C6 the right controls'
+    D-pad Right, Pan Right and button 0x24. The second collection stays empty.
+    With 40 cells and VoiceOver on iOS, stock sends two or more command keys at once as
+    dots with Space instead; dumbfw doesn't.
   - The same report twice in a row isn't sent, as from a second space bar while the first
     is down: a host might take it for a new press.
   - output: a byte per cell, the 8-dot cell usage 0x04 as stock and Apple use it.
