@@ -274,6 +274,10 @@ Bluetooth use, compare normal sessions on battery over the same stretch of charg
 The next line, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
+A minute in which Bluetooth came on includes loading the chip's firmware: about 15,000
+interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
+interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet. The power
+test's voltages leave out the first 10 s after each switch, and with them the loading.
 
 **Power test:** takes 1 hour and 18 minutes, unattended.
 
