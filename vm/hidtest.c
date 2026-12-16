@@ -343,20 +343,8 @@ static void sleep_test(int buttons, const char *line1)
 #define BLUETOOTH_KEY 82
 #define KEYBOARD_KEY 95
 
-/* Airplane mode: Home with both space bars. */
-static void airplane_chord(long ms)
-{
-    scan(123, 1);
-    scan(49, 1);
-    scan(50, 1);
-    sleep_ms(ms);
-    scan(50, 0);
-    scan(49, 0);
-    scan(123, 0);
-}
-
-/* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
- * Bluetooth off and the keyboard on. */
+/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
+ * keyboard on. */
 /* Takes the keyboard's channel, so that the firmware's service can't. */
 static int take_channel(void)
 {
@@ -417,25 +405,6 @@ static void switch_test(void)
     check_says("bluetooth on", 2000);
     sleep_ms(3000);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
-
-    airplane_chord(2500);
-    sleep_ms(1000);
-    check_shows(STATUS("⣤", "⣮⣵"), "airplane chord for 2.5 s does nothing");
-    airplane_chord(100);
-    check_says("airplane mode on", 5000);
-    sleep_ms(3000);
-    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth off");
-    tap(BLUETOOTH_KEY, 50);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth stays off");
-    airplane_chord(100);
-    check_says("airplane mode off", 5000);
-    sleep_ms(2000);
-    check_says("airplane mode off", 0);
-    check_says("bluetooth on", 5000);
-    sleep_ms(3500);
-    check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
@@ -1033,20 +1002,8 @@ static void slots_test(int buttons)
     home_command(5, 100);
     check_shows(SAYS(BT5, EMPTY), "back to slot 5");
 
-    airplane_chord(100);
-    check_says("airplane mode on", 5000);
-    sleep_ms(500);
     home_command(2, 100);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "airplane mode: slot 2, bluetooth stays off");
-    home_command(2, 3300);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    airplane_chord(100);
-    check_says("airplane mode off", 5000);
-    sleep_ms(7000);
-    check_shows(SLOT(BT2, "⣶", "⣮⣵"), "slot 2 kept its device");
+    sleep_ms(500);
     home_command(5, 100); /* saved though the reader restarts right away */
     check_shows(SAYS(BT5, EMPTY), "slot 5");
 }
@@ -1066,8 +1023,6 @@ static void failure_test(void)
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");
-    airplane_chord(100);
-    check_says("airplane mode on unsaved", 5000);
 }
 
 static int has_arg(int argc, char **argv, const char *name)

@@ -3,7 +3,7 @@
 # 1. Without stock's profile partition: default settings, the BRLTTY test.
 # 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
 #    so it must come out byte for byte the same.
-# 3. Switching the keyboard, Bluetooth and airplane mode, saved in stock's file.
+# 3. Switching the keyboard and Bluetooth, saved in stock's file.
 # 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
@@ -135,7 +135,7 @@ debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$pro
 was=$(features "$profile")
 make_stick
 run switches $with_profile
-[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 15 ] || bad "not 15 settings saved"
+[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 13 ] || bad "not 13 settings saved"
 # Off cuts the chip's power, so every on loads the firmware; the one
 # after the crash takes two attempts. One off isn't in this log: the service gave up because
 # the test let the firmware open no files, /dev/kmsg included.
@@ -156,7 +156,8 @@ echo "== slots"
 make_tree
 slots=$tree/userprofile/dumbfw-slots.txt
 printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$slots"
-sed -i '/Bluetooth/s/true/false/' "$config"
+# Stock's airplane mode keeps Bluetooth off at the start, until it is switched on.
+sed -i '/Airplane/s/false/true/' "$config"
 make_profile
 make_stick
 run slots $with_profile
@@ -175,7 +176,7 @@ if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; th
 loads=$(grep -c 'fakechip: bluetooth runs' "$log")
 offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
 [ "$offs" -ge 40 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
-compare '/Bluetooth/s/false/true/' "$profile" || bad "bluetooth not saved as on"
+compare '/Airplane/s/true/false/' "$profile" || bad "airplane mode not ended by bluetooth on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 ;;
 

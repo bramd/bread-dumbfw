@@ -44,7 +44,6 @@ enum Action {
     /// The status line, or back to the braille.
     Status,
     Perkins,
-    Airplane,
     Select(Target),
     Pair(usize),
     PairActive,
@@ -68,7 +67,6 @@ fn action(codes: &[u8], held: bool) -> Option<(Action, f64)> {
     Some(match (count(HOME_CODE) > 0, count(SPACE_CODE), &commands[..], buttons, held) {
         (true, 0, [], NONE, false) => (Action::Status, SHORT),
         (true, 1, [], NONE, false) => (Action::Perkins, SHORT),
-        (true, 2, [], NONE, false) => (Action::Airplane, SHORT),
         (true, 0, [c], NONE, _) => match (Target::nth((c - COMMAND_KEYS.start()) as usize)?, held) {
             (target, false) => (Action::Select(target), f64::INFINITY),
             (Target::Slot(slot), true) => (Action::Pair(slot), HOLD),
@@ -136,7 +134,6 @@ pub trait Firmware {
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool);
     fn pair(&mut self, slot: usize);
     fn toggle_bluetooth(&mut self);
-    fn toggle_airplane(&mut self);
     fn toggle_perkins(&mut self);
     fn switch(&mut self, switch: Switch);
     fn cells_off(&mut self);
@@ -207,7 +204,6 @@ impl Keys {
                 self.show(fw, host_view);
             }
             Action::Perkins => fw.toggle_perkins(),
-            Action::Airplane => fw.toggle_airplane(),
             Action::Select(target) => self.select(fw, target),
             Action::Pair(slot) => {
                 fw.pair(slot);
@@ -296,21 +292,12 @@ impl Keys {
             // stuck, there must still be an exit.
             let recent: Vec<usize> = (0..SCANS).filter(|&s| s != scan && self.scan_down[s] && time - self.down_since[s] < CHORD).collect();
             let chords = |&s: &usize| COMMAND_KEYS.contains(&self.map[s]) || matches!(self.map[s], VOLUME_DOWN_CODE | VOLUME_UP_CODE | POWER_CODE);
+            // Not a space that was down before Home: it is the host's.
             let mut scans: Vec<usize> = recent.iter().copied().filter(chords).collect();
-            // One space that was down before Home is the host's.
-            let spaces: Vec<usize> = self.down_scans(SPACE_CODE).collect();
-            if spaces.len() == 2 {
-                scans.extend(spaces);
-            }
             scans.push(scan);
             self.gesture = Some(Gesture { scans, since: time, other: !recent.is_empty(), muted, done: false });
         } else if let Some(g) = &mut self.gesture {
             g.scans.push(scan);
-            // With the other space down, even from before Home, it is both.
-            if code == SPACE_CODE {
-                let other = (0..SCANS).find(|&s| s != scan && self.map[s] == SPACE_CODE && self.scan_down[s] && !g.scans.contains(&s));
-                g.scans.extend(other);
-            }
             (g.since, g.done) = (time, false);
             g.muted |= muted;
         } else {
@@ -448,9 +435,6 @@ mod tests {
         }
         fn toggle_bluetooth(&mut self) {
             self.did.push("bluetooth".into());
-        }
-        fn toggle_airplane(&mut self) {
-            self.did.push("airplane".into());
         }
         fn toggle_perkins(&mut self) {
             self.did.push("perkins".into());
@@ -664,14 +648,15 @@ mod tests {
     }
 
     #[test]
-    fn both_spaces_with_home_switch_airplane_mode_and_one_before_home_is_the_hosts() {
+    fn both_spaces_with_home_do_nothing_and_one_before_home_is_the_hosts() {
         let (mut k, mut fw) = (keys(), Fake::default());
-        for order in [[HOME, SPACE, SPACE2], [SPACE, SPACE2, HOME], [SPACE, HOME, SPACE2]] {
-            order.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 0.0));
-            order.iter().for_each(|&s| key(&mut k, &mut fw, s, false, 0.5));
-            assert_eq!(std::mem::take(&mut fw.did), ["airplane"], "{order:?}");
-            assert!(fw.host.is_empty());
+        for scan in [HOME, SPACE, SPACE2] {
+            key(&mut k, &mut fw, scan, true, 0.0);
         }
+        for scan in [SPACE, SPACE2, HOME] {
+            key(&mut k, &mut fw, scan, false, 0.5);
+        }
+        assert!(fw.did.is_empty() && fw.host.is_empty());
         key(&mut k, &mut fw, SPACE, true, 1.0);
         key(&mut k, &mut fw, HOME, true, 1.1);
         assert_eq!(fw.host, [SPACE_CODE]);

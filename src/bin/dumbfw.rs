@@ -271,7 +271,6 @@ impl Shared {
         match (self.bluetooth, self.bluetooth_busy) {
             (None, _) => Some("no bluetooth yet"),
             (_, Some(busy)) => Some(busy),
-            _ if self.settings.airplane => Some("airplane mode is on"),
             _ => None,
         }
     }
@@ -515,7 +514,7 @@ fn with_chip(st: &mut Shared, busy: &'static str, work: impl FnOnce() + Send + '
 fn set_up_bluetooth() {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
-    let on = st.settings.bluetooth && !st.settings.airplane;
+    let on = st.settings.bluetooth;
     with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth busy" }, move || {
         match Chip::open() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
@@ -533,7 +532,7 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
     let mut st = fw().state.lock().unwrap();
     let (cells, bt) = match wanted {
         Some(w) => (w.cells, w.bluetooth),
-        None => (true, st.settings.bluetooth && !st.settings.airplane),
+        None => (true, st.settings.bluetooth),
     };
     if cells {
         st.wake();
@@ -723,12 +722,7 @@ fn select(target: Target, look_after: f64) {
     }
     st.hosts.select_from(target, now() + look_after);
     st.show(false);
-    let airplane = slot && st.settings.airplane;
-    if airplane {
-        st.notice("airplane mode is on");
-    } else {
-        st.connection_notice();
-    }
+    st.connection_notice();
 }
 
 /// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
@@ -801,44 +795,6 @@ fn save_hosts() {
             st.hosts_due.get_or_insert(now() + wait);
         }
     }
-}
-
-/// Stock's Bluetooth setting stays as it is, so Bluetooth returns with airplane mode off.
-fn toggle_airplane() {
-    let mut st = fw().state.lock().unwrap();
-    if let Some(busy) = st.bluetooth_busy {
-        drop(st);
-        return notice(busy);
-    }
-    let on = !st.settings.airplane;
-    let chip_on = st.bluetooth == Some(true);
-    let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
-    with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, move || {
-        if on && chip_on && !switch_chip(false) {
-            return notice("airplane mode failed");
-        }
-        fw().state.lock().unwrap().settings.airplane = on;
-        if on {
-            to_usb();
-        }
-        let text = if on { "airplane mode on" } else { "airplane mode off" };
-        notice(text);
-        let shown_until = now() + 3.0;
-        save(settings::AIRPLANE, |s| s.airplane, text);
-        if !restart {
-            return;
-        }
-        if !switch_chip(true) {
-            return notice("bluetooth failed");
-        }
-        // After the message about airplane mode, and without keeping the chip busy.
-        std::thread::spawn(move || {
-            msleep(((shown_until - now()).max(0.0) * 1000.0) as u64);
-            if fw().state.lock().unwrap().bluetooth == Some(true) {
-                notice("bluetooth on");
-            }
-        });
-    });
 }
 
 /// Rd and Rp of the USB-C chip off (it lets go of the cable) or on again.
@@ -1038,10 +994,6 @@ impl Firmware for Real {
         toggle_bluetooth();
     }
 
-    fn toggle_airplane(&mut self) {
-        toggle_airplane();
-    }
-
     fn toggle_perkins(&mut self) {
         toggle_perkins();
     }
@@ -1094,10 +1046,7 @@ impl Firmware for Real {
 /// that was plugged in at the start waits 10 s for the slot's device, but only if that can
 /// come: Bluetooth is on. `cable_at_start` is unknown without the USB-C controller.
 fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
-    let bluetooth = {
-        let st = fw().state.lock().unwrap();
-        st.settings.bluetooth && !st.settings.airplane
-    };
+    let bluetooth = fw().state.lock().unwrap().settings.bluetooth;
     may_take_over(since_ready, cable_at_start, bluetooth)
 }
 
