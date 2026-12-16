@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! When the cells go to sleep. Sleeping is only the cells and their voltage off: the keys,
-//! the connection and everything else go on, and drain the battery almost as fast. So after
-//! longer without activity the whole reader switches off, whatever is connected. In between it
-//! goes into deep sleep (suspend.rs), but only without a cable.
+//! When the cells go to sleep. That is only the cells and their voltage: everything else goes
+//! on and drains the battery almost as fast. So without a cable the reader then goes into deep
+//! sleep (suspend.rs), and after longer it switches off, whatever is connected.
 
 /// Seconds from cells off to deep sleep: stock's.
 const DEEP_AFTER: f64 = 180.0;
@@ -45,9 +44,8 @@ impl Sleep {
         self.activity(now)
     }
 
-    /// When something is next due: awake, the cells going off unless something keeps them
-    /// awake; asleep, switching off and deep sleep, each only while still ahead (a cable or
-    /// Bluetooth can hold deep sleep off, and not every run switches off).
+    /// When something is next due: awake, the cells going off; asleep, deep sleep and
+    /// switching off, each only while still ahead, as a cable or Bluetooth can hold them off.
     pub fn due_at(&self, now: f64) -> f64 {
         if !self.asleep {
             return self.timeout.map_or(f64::INFINITY, |t| self.active + t);

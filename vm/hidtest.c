@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -358,6 +360,34 @@ static void airplane_chord(long ms)
 
 /* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
  * Bluetooth off and the keyboard on. */
+/* Takes the keyboard's channel, so that the firmware's service can't. */
+static int take_channel(void)
+{
+    struct {
+        unsigned short family, psm;
+        unsigned char address[6];
+        unsigned short cid;
+        unsigned char type;
+    } a = {.family = AF_BLUETOOTH, .psm = 17};
+    int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET, 0 /* L2CAP */);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 1))
+        printf("take_channel: %s\n", strerror(errno));
+    return fd;
+}
+
+/* How many files the firmware may have open: with 0 its polls fail, and so does its service's
+ * socket. Returns what it was. */
+static rlim_t allow_files(rlim_t files)
+{
+    struct rlimit limit;
+    if (prlimit(1, RLIMIT_NOFILE, NULL, &limit))
+        printf("prlimit: %s\n", strerror(errno));
+    rlim_t was = limit.rlim_cur;
+    limit.rlim_cur = files;
+    prlimit(1, RLIMIT_NOFILE, &limit, NULL);
+    return was;
+}
+
 static void switch_test(void)
 {
     tap(KEYBOARD_KEY - 1, 50);
@@ -422,6 +452,40 @@ static void switch_test(void)
     check_says("bluetooth on", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
+
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    int taken = take_channel();
+    sleep_ms(3500);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth failed", 20000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "no service: bluetooth stays off");
+    close(taken);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    rlim_t files = allow_files(0);
+    tap(BLUETOOTH_KEY - 1, 50); /* does nothing, but ends the polls that go on */
+    check_says("bluetooth failed", 10000);
+    allow_files(files);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the service gave up: bluetooth is off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    if (system("touch /tmp/fakechip-crash"))
+        printf("touch failed\n");
+    sleep_ms(1000);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 30000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the chip died while on: it still goes off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
@@ -618,7 +682,7 @@ static void standard_usb_test(int perkins_off)
     check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0x40}), "standard: thumb next is d-pad right", NULL);
     scan(63, 0);
     scan(51, 1); /* command 1: a screen reader control, as stock */
-    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0, 0, 0, 0, 0, 0x01}), "standard: command 1", NULL);
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
 
@@ -833,6 +897,15 @@ static void slots_test(int buttons)
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
+    scan(123, 1);
+    scan(51, 1);
+    check_says("bluetooth off", 4000); /* with the keys still down */
+    sleep_ms(3500);
+    check_shows(BRAILLE_DISPLAY, "home and command 1 held: said once");
+    scan(51, 0);
+    scan(123, 0);
+    sleep_ms(500);
+    check_shows(BRAILLE_DISPLAY, "and nothing more when released");
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
@@ -963,11 +1036,12 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
     scan(123, 1);
     scan(124, 1);
-    sleep_ms(3300);
+    check_says("pairing", 4000); /* with the keys still down */
+    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
     scan(124, 0);
     scan(123, 0);
-    check_says("pairing", 1000);
-    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
+    sleep_ms(500);
+    check_shows(SLOT(BT5, "⣉", "⣮⣵"), "and nothing more when released");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);

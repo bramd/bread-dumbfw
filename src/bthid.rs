@@ -106,10 +106,16 @@ impl Service {
             let broken = !session.run(&stopped);
             session.close();
             if broken {
+                stopped.store(true, Ordering::Relaxed);
                 reader.failed();
             }
         });
         Ok(Service { stop, thread })
+    }
+
+    /// It stopped by itself, and called `failed`.
+    pub fn gave_up(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// Before the radio goes off. Every device has been reported as gone by then.
@@ -323,9 +329,8 @@ struct Session {
     tuned: Vec<u16>,
     monitor: Option<linklog::Monitor>,
     diagnosis: Diagnosis,
-    /// Devices whose channels we refuse for a while: one we just sent away, which would come
-    /// back at once, and one whose key we refused, while it may still have a link. With
-    /// when that started and until when.
+    /// Devices whose channels we refuse for a while, from when until when: one we just sent
+    /// away, which would come back at once, and one whose key we refused.
     shunned: Vec<(String, Instant, Instant)>,
     /// Errors in a row on the management socket.
     mgmt_errors: u32,

@@ -62,9 +62,8 @@ fn log_kernel() {
     log.push_str("---\n");
 }
 
-/// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
-/// goes stale. The last lines saved find the place again; stamps alone don't, as the
-/// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
+/// What came after `anchor`, the last lines saved; everything if they are gone. The kernel's
+/// log is a ring, so a position goes stale, and many lines share a time stamp (10 ms ticks).
 fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
     match all.rfind(anchor) {
         Some(at) if !anchor.is_empty() => &all[at + anchor.len()..],
@@ -561,15 +560,21 @@ fn serve_sdp(listener: Listener, stop: &AtomicBool) {
 }
 
 /// Echoes over the air: delay and loss of a real link.
-fn ping(peer: Peer, number: usize, stop: &AtomicBool) {
-    // At once, while there is a connection: otherwise this would make one.
+fn ping(device: u16, peer: Peer, number: usize, stop: &AtomicBool) {
+    // Opened during pairing, the kernel makes a connection request for service 0 of it once
+    // encryption is on, and the echoes go to the wrong channel. Without a link it would make one.
+    loop {
+        match bluez::link(device, &bluez::address_text(&peer)) {
+            Ok(link) if link.encrypted => break,
+            Ok(_) if !stop.load(Ordering::Relaxed) => msleep(100),
+            Ok(_) => return log!("device {number}: echo: never encrypted"),
+            Err(e) => return log!("device {number}: echo: {e}"),
+        }
+    }
     let mut echo = match Echo::new(&peer) {
         Ok(e) => e,
         Err(e) => return log!("device {number}: echo: {e}"),
     };
-    msleep(3000); // pairing first
-    // Pairing can take longer on a busy machine: until the first echo, none count as lost.
-    let pairing_until = Instant::now() + Duration::from_secs(10);
     let (mut times, mut lost, mut i) = (Vec::new(), 0, 0u8);
     while times.len() + lost < 100 {
         if stop.load(Ordering::Relaxed) || lost == 5 {
@@ -580,7 +585,6 @@ fn ping(peer: Peer, number: usize, stop: &AtomicBool) {
         let data: Vec<u8> = (0..44).map(|b| b ^ i).collect();
         match echo.ping(&data, Duration::from_secs(1)) {
             Ok(Some(t)) => times.push(t),
-            Ok(None) if times.is_empty() && Instant::now() < pairing_until => {}
             Ok(None) => lost += 1,
             Err(e) => {
                 log!("device {number}: echo: {e}");
@@ -602,13 +606,14 @@ fn let_pair(mgmt: &mut Mgmt, services: Option<Listener>) -> Result<String, Strin
         .and_then(|c| c.split_whitespace().find_map(|w| w.strip_prefix("bttest_pair=")?.parse().ok()))
         .unwrap_or(PAIR_SECONDS);
     let stop = AtomicBool::new(false);
+    let device = mgmt.device();
     std::thread::scope(|threads| {
         if let Some(listener) = services {
             threads.spawn(|| serve_sdp(listener, &stop));
         }
         let result = watch_pairing(mgmt, seconds, |peer, number| {
             let stop = &stop;
-            threads.spawn(move || ping(peer, number, stop));
+            threads.spawn(move || ping(device, peer, number, stop));
         });
         stop.store(true, Ordering::Relaxed);
         feed(60);
