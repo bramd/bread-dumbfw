@@ -674,7 +674,25 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn failed(&self) {
-        notice("bluetooth failed");
+        // This is the service's own thread, and switching off waits for that to end.
+        std::thread::spawn(|| loop {
+            let mut st = fw().state.lock().unwrap();
+            if st.bluetooth_busy.is_none() {
+                // Who stops the service holds this, and may need the state for it.
+                match SERVICE.try_lock().map(|s| s.as_ref().is_some_and(Service::gave_up)) {
+                    Ok(true) => {
+                        return with_chip(&mut st, "bluetooth stopping", || {
+                            switch_chip(false);
+                            notice("bluetooth failed");
+                        })
+                    }
+                    Ok(false) => return, // stopped or started again meanwhile
+                    Err(_) => {}
+                }
+            }
+            drop(st);
+            msleep(100);
+        });
     }
 
     fn label(&self, address: &str) -> String {

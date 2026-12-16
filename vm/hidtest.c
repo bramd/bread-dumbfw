@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -355,6 +357,35 @@ static void airplane_chord(long ms)
 
 /* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
  * Bluetooth off and the keyboard on. */
+/* Takes the keyboard's channel, so that the firmware's service can't. */
+static int take_channel(void)
+{
+    struct {
+        unsigned short family, psm;
+        unsigned char address[6];
+        unsigned short cid;
+        unsigned char type;
+    } a = {.family = AF_BLUETOOTH, .psm = 17};
+    int fd = socket(AF_BLUETOOTH, SOCK_SEQPACKET, 0 /* L2CAP */);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || listen(fd, 1))
+        printf("take_channel: %s\n", strerror(errno));
+    return fd;
+}
+
+/* poll fails in a process that may have no files open: so does the service's socket. */
+static void fail_polls(long ms)
+{
+    struct rlimit was, none;
+    if (prlimit(1, RLIMIT_NOFILE, NULL, &was))
+        printf("prlimit: %s\n", strerror(errno));
+    none = was;
+    none.rlim_cur = 0;
+    prlimit(1, RLIMIT_NOFILE, &none, NULL);
+    tap(BLUETOOTH_KEY - 1, 50); /* does nothing, but ends the polls that go on */
+    sleep_ms(ms);
+    prlimit(1, RLIMIT_NOFILE, &was, NULL);
+}
+
 static void switch_test(void)
 {
     tap(KEYBOARD_KEY - 1, 50);
@@ -406,6 +437,38 @@ static void switch_test(void)
     check_says("bluetooth on", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
+
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 5000);
+    int taken = take_channel();
+    sleep_ms(3500);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth failed", 20000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "no service: bluetooth stays off");
+    close(taken);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    fail_polls(100);
+    check_says("bluetooth failed", 10000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the service gave up: bluetooth is off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
+
+    if (system("touch /tmp/fakechip-crash"))
+        printf("touch failed\n");
+    sleep_ms(1000);
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth off", 30000);
+    sleep_ms(3500);
+    check_shows(STATUS("⠤", "⣮⣵"), "the chip died while on: it still goes off");
+    tap(BLUETOOTH_KEY, 50);
+    check_says("bluetooth on", 20000);
+    sleep_ms(3500);
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
