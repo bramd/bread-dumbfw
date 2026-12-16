@@ -372,18 +372,17 @@ static int take_channel(void)
     return fd;
 }
 
-/* poll fails in a process that may have no files open: so does the service's socket. */
-static void fail_polls(long ms)
+/* How many files the firmware may have open: with 0 its polls fail, and so does its service's
+ * socket. Returns what it was. */
+static rlim_t allow_files(rlim_t files)
 {
-    struct rlimit was, none;
-    if (prlimit(1, RLIMIT_NOFILE, NULL, &was))
+    struct rlimit limit;
+    if (prlimit(1, RLIMIT_NOFILE, NULL, &limit))
         printf("prlimit: %s\n", strerror(errno));
-    none = was;
-    none.rlim_cur = 0;
-    prlimit(1, RLIMIT_NOFILE, &none, NULL);
-    tap(BLUETOOTH_KEY - 1, 50); /* does nothing, but ends the polls that go on */
-    sleep_ms(ms);
-    prlimit(1, RLIMIT_NOFILE, &was, NULL);
+    rlim_t was = limit.rlim_cur;
+    limit.rlim_cur = files;
+    prlimit(1, RLIMIT_NOFILE, &limit, NULL);
+    return was;
 }
 
 static void switch_test(void)
@@ -451,8 +450,10 @@ static void switch_test(void)
     check_says("bluetooth on", 20000);
     sleep_ms(3500);
 
-    fail_polls(100);
+    rlim_t files = allow_files(0);
+    tap(BLUETOOTH_KEY - 1, 50); /* does nothing, but ends the polls that go on */
     check_says("bluetooth failed", 10000);
+    allow_files(files);
     sleep_ms(3500);
     check_shows(STATUS("⠤", "⣮⣵"), "the service gave up: bluetooth is off");
     tap(BLUETOOTH_KEY, 50);
