@@ -680,6 +680,9 @@ Chosen:
 - **One beat for the safety nets:** the main loop's 10 s and the Bluetooth thread's look
   in case something was missed fall on whole multiples of 10 s since boot, and the minute's
   reads on one of them, so the CPU wakes once for all of them.
+- **The cells' SPI with DMA** (`device/dts/spi-dma.dtsi`, as in the SoC's own DT; leaven
+  and stock leave it out): one interrupt per 40-cell frame instead of about 40. With only
+  USB in use, the CPU was woken about half as often.
 - **Asking the radio chip about links** soon after a link comes, then hourly instead of
   each 10 s: with quiet links that was all the traffic on its serial line.
 
@@ -692,8 +695,6 @@ Not chosen, for later:
 - **More DDR power-down:** outside cpuidle too, a shorter target residency for RAM_SR, or the
   fast power-down exit. The DDR is already in power-down 97-99% of the time, so less than a
   milliwatt is left, not worth changing kernel defaults.
-- **DMA for the cells:** their SPI has none (as in stock's DT), so each 40-cell frame is
-  about 40 interrupts, now the largest source.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)
