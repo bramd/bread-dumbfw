@@ -464,8 +464,7 @@ pub fn stop_here() -> ! {
 }
 
 /// A panic in PID 1 would hang the reader, so log it, show it and reboot to stock.
-/// `cleanup` runs right after the log line, for hardware that must not stay on: logged
-/// first, as it talks to chips and may hang.
+/// `cleanup`, for hardware that must not stay on, runs after the log line as it may hang.
 pub fn install_panic_hook(cleanup: fn()) {
     std::panic::set_hook(Box::new(move |info| {
         say!("panic: {info}");

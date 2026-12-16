@@ -3,10 +3,9 @@
 //! (recovery), charge mode and restarts (stock) are left alone.
 //!
 //! Each image gets its own folder, `dumbfw-` and the start of its `SHA256SUMS`'s hash.
-//! An upgrade fills a new folder next to the active one, checks it, and switches with one
-//! write of the bootloader's environment, which U-Boot keeps twice (`fw_env.config`), so a
-//! cut-off write leaves the old one: the image in use is never half old, half new. The
-//! folder it came from stays as a fallback until the next upgrade removes it.
+//! An upgrade fills and checks a new folder, then switches with one write of the bootloader's
+//! environment. U-Boot keeps that twice (`fw_env.config`), so a cut-off write leaves the old
+//! image in use. The old folder stays as a fallback until the next upgrade.
 use crate::{run, say, sys};
 use std::fs;
 use std::path::Path;
@@ -28,17 +27,19 @@ const OUR_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpi
 /// which ours replaces. U-Boot waits for it: the time adds to the boot.
 const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
 
-/// `fw_setenv -s` script lines. Bootargs as stock's bootToProd, so the restart marker
-/// binds and Home still reaches stock; `dumbfwdir=` tells us which folder booted.
-/// Boots that never reach our main loop (which resets dumbfwtries) count: two of the
-/// active folder, then two of the one before it (`dumbfwold`), then stock. A failed load
-/// falls through to the next. The switch to `dumbfwold` is saved by U-Boot itself, so it
-/// sticks even when the firmware there is older than folders per image and only resets
-/// the tries. `dumbfwold` always has a folder, the active one if there is
-/// no other, so its tries never load from the partition's root. Only what the
-/// stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script error here
-/// would stop a plain power-on in U-Boot. The folders themselves (`dumbfwdir`, `dumbfwold`) are not
-/// here: they are state, set by an install.
+/// `fw_setenv -s` script lines, without the folders (`dumbfwdir`, `dumbfwold`): an install
+/// sets those.
+/// - Bootargs as stock's bootToProd, so the restart marker binds and Home still reaches
+///   stock; `dumbfwdir=` tells us which folder booted.
+/// - Boots that never reach our main loop (which resets dumbfwtries) count: two of the active
+///   folder, then two of the one before it (`dumbfwold`), then stock. A failed load falls
+///   through to the next.
+/// - U-Boot itself saves the switch to `dumbfwold`, so it sticks even when the firmware there
+///   predates folders per image and only resets the tries.
+/// - `dumbfwold` always names a folder, if need be the active one, so its tries never load
+///   from the partition's root.
+/// - Only commands the stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script
+///   error here would stop a plain power-on in U-Boot.
 pub fn env_script() -> Vec<(&'static str, &'static str)> {
     vec![
         // The RAM disk first: stock's own root has a zImage and dtb, but none.
@@ -209,10 +210,10 @@ fn free_bytes() -> Option<u64> {
     (unsafe { libc::statvfs(path.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
 }
 
-/// Copies the image from `src` (the stick) into a folder of its own, next to the active
-/// one, and checks it after a remount (so the eMMC is read, not the page cache). Folders
-/// of earlier images go first, the active one excepted; stock's own files are never
-/// touched. A failed copy removes its folder again. `feed` keeps the watchdog quiet.
+/// Copies the image from `src` (the stick) into a folder of its own, and checks it after a
+/// remount (so the eMMC is read, not the page cache). First removes the folders of earlier
+/// images, except the active one; never touches stock's own files. A failed copy removes its
+/// folder again. `feed` keeps the watchdog quiet.
 fn copy_image(src: &str, name: &str, sums: &[(String, String)], active: Option<&str>, feed: &dyn Fn()) -> Result<(), String> {
     let dir = format!("{MNT}/{name}");
     let size: u64 = sums.iter().chain([&("SHA256SUMS".to_string(), String::new())]).filter_map(|(f, _)| fs::metadata(format!("{src}/{f}")).ok()).map(|m| m.len()).sum();
@@ -317,8 +318,8 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// What a good boot from `booted` writes: the tries back to 0, this firmware's own
-/// variables, and the folder that booted as the active one. Also the line for the log
-/// when this is the fallback: U-Boot switched to it after two failed tries.
+/// variables, and that folder as the active one. Also a line for the log if U-Boot fell back
+/// to it after two failed tries.
 fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>) {
     let mut lines = script_changes(env);
     let tries: u32 = env("dumbfwtries").and_then(|t| t.parse().ok()).unwrap_or(0);

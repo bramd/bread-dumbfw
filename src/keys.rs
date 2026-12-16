@@ -160,13 +160,24 @@ impl Keys {
         }
     }
 
+    /// The main loop asks this while keys are down: chords that were held long enough act at
+    /// once, and their release then does nothing more.
+    pub fn held(&mut self, fw: &mut dyn Firmware, time: f64) {
+        if self.slot_key.is_some_and(|(t, since)| t != Target::Usb && time - since >= PAIRING_HOLD) {
+            self.slot_chord(fw, time);
+        }
+        if self.bluetooth_chord.is_some_and(|since| time - since >= PAIRING_HOLD) {
+            self.bluetooth_chord_done(fw, time);
+        }
+    }
+
     /// Whether a key is down or a chord waits for its time: the main loop then looks often.
     pub fn busy(&self) -> bool {
         self.scan_down.contains(&true) || self.slot_key.is_some() || self.upgrade_chord.is_some() || self.bluetooth_chord.is_some()
     }
 
-    /// Home or volume down was released: briefly together they switch Bluetooth, held they pair
-    /// the active slot. On USB there is nothing to pair.
+    /// Home or volume down was released, or held long enough: briefly together they switch
+    /// Bluetooth, held they pair the active slot. On USB there is nothing to pair.
     fn bluetooth_chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
         match self.bluetooth_chord.take() {
             Some(since) if time - since >= PAIRING_HOLD => {
@@ -356,6 +367,7 @@ mod tests {
     const COMMAND1: usize = 4;
     const HOME: usize = 5;
     const VOLUME_UP: usize = 6;
+    const VOLUME_DOWN: usize = 7;
 
     /// Records what the keys asked for; keys pressed go to the host.
     #[derive(Default)]
@@ -425,6 +437,7 @@ mod tests {
         let mut k = Keys::default();
         (k.map[DOT1], k.map[DOT2], k.map[SPACE]) = (1, 2, SPACE_CODE);
         (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
+        k.map[VOLUME_DOWN] = VOLUME_DOWN_CODE;
         k
     }
 
@@ -492,6 +505,28 @@ mod tests {
         key(&mut k, &mut fw, HOME, false, 4.1);
         key(&mut k, &mut fw, DOT1, true, 5.0);
         assert_eq!(fw.calls, 1);
+    }
+
+    #[test]
+    fn chords_held_long_enough_act_before_their_release() {
+        for second in [COMMAND1, VOLUME_DOWN] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            key(&mut k, &mut fw, HOME, true, 0.0);
+            key(&mut k, &mut fw, second, true, 0.1);
+            k.held(&mut fw, PAIRING_HOLD);
+            assert!(fw.did.is_empty(), "too early: {:?}", fw.did);
+            k.held(&mut fw, 0.1 + PAIRING_HOLD);
+            k.held(&mut fw, 0.3 + PAIRING_HOLD);
+            key(&mut k, &mut fw, second, false, 4.0);
+            key(&mut k, &mut fw, HOME, false, 4.1);
+            assert_eq!(fw.did, ["pair 0"]);
+        }
+        let (mut k, mut fw) = (keys(), Fake::default());
+        key(&mut k, &mut fw, HOME, true, 0.0);
+        key(&mut k, &mut fw, VOLUME_DOWN, true, 0.1);
+        k.held(&mut fw, 1.0);
+        key(&mut k, &mut fw, VOLUME_DOWN, false, 1.1);
+        assert_eq!(fw.did, ["bluetooth"]);
     }
 
     #[test]

@@ -135,12 +135,13 @@ debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$pro
 was=$(features "$profile")
 make_stick
 run switches $with_profile
-[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 10 ] || bad "not 10 settings saved"
+[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 15 ] || bad "not 15 settings saved"
 # Off cuts the chip's power, so every on loads the firmware; the one
-# after the crash takes two attempts.
+# after the crash takes two attempts. One off isn't in this log: the service gave up because
+# the test let the firmware open no files, /dev/kmsg included.
 loads=$(grep -c 'fakechip: bluetooth runs' "$log")
 offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
-[ "$offs" -ge 3 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
+[ "$offs" -ge 3 ] && [ "$loads" = $((offs + 2)) ] || bad "the firmware was loaded $loads times for $offs offs"
 [ "$(grep 'fakechip: power' "$log" | tail -1 | tr -d '\r')" = 'fakechip: power off' ] || bad "the chip was left on"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 [ "$(features "$profile")" = "$was" ] || bad "other file system features: $(features "$profile"), was $was"

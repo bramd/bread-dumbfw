@@ -61,6 +61,7 @@ static struct {
     bool coming; /* connects with the key it has */
     unsigned kernel_cid[3];
     long long opens_at; /* HID, a moment after encryption: the air takes time */
+    long long encrypts_at; /* after pairing: late, so that what must wait for it shows */
 } phones[2];
 #define phone phones[who].here
 #define pairing phones[who].pairing
@@ -456,9 +457,8 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         memset(e + 6, 0x77, 16);
         e[22] = 7;
         event(0x18, e, 23);
-        event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
         bonded = true;
-        phone_opens(SDP);
+        phones[who].encrypts_at = now_ms() + 300;
         break;
     case 0x0c2d:
         complete(opcode, (unsigned char[]){HANDLE, 0, 4}, 3);
@@ -564,6 +564,11 @@ static void phones_act(void)
             phone_comes(false);
         if (bonded && !phone && told(COME))
             phone_comes(true);
+        if (phones[who].encrypts_at && now_ms() >= phones[who].encrypts_at) {
+            phones[who].encrypts_at = 0;
+            event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
+            phone_opens(SDP);
+        }
         if (phones[who].opens_at && now_ms() >= phones[who].opens_at) {
             phones[who].opens_at = 0;
             phone_opened = true;
