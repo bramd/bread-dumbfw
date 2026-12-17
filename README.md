@@ -144,6 +144,17 @@ On the stick:
 The built-in key map is the BI 40X's, recorded on a real reader. For other models, put
 `dumbfw-keymap.txt` from the key tester on the stick too.
 
+**Marker files** on the stick, all empty:
+
+| File | Read | Does | Afterwards |
+|---|---|---|---|
+| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | leaven's mark of a dumbfw stick: without it no log and the built-in key map | kept |
+| `dumbfw-emmc-install` | at boot | installs the eMMC boot (below) | deleted |
+| `dumbfw-emmc-uninstall` | at boot | removes it | deleted |
+| `dumbfw-sleep-test` | at boot | tests deep sleep (Design decisions) | deleted |
+| `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
+| `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
+
 1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
@@ -535,13 +546,15 @@ services they ask for.
     longer than its device allows, as the chip must keep both timetables: a PC that gives up
     after 2 s dropped it within a minute or so, every time, whichever side led the other link.
     The battery showed no gain either. With only one link sniff would likely work.
-  - **The log** says per connection who leads and who called, how much went in and out per
-    service, every channel request, and what the chip reports of the link (mode, packets, QoS,
-    quality, channels), soon after it comes and then hourly.
-  - **`dumbfw-hci.btsnoop`**, written with the log, has every Bluetooth packet of the session
-    for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys, PINs,
-    passkeys and names are blanked, and data keeps only its headers, so nothing typed or read
-    is in it.
+  - **The log** says per connection who leads and who called, and what the chip reports of
+    the link (mode, packets, QoS, quality, channels), soon after it comes and then hourly.
+  - **The trace**, only with `dumbfw-hci-trace` on the stick: the kernel then copies every
+    packet to a socket that wakes the Bluetooth thread each time, and the chip's report of
+    each packet sent wakes it too. The log then also has every channel request and how much
+    went in and out per service, and `dumbfw-hci.btsnoop`, written with the log, has every
+    packet for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
+    PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
+    read is in it.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo

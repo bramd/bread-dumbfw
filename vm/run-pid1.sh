@@ -127,6 +127,7 @@ want 'dumbfw: bluetooth: wifi asleep after' "$log"
 want 'dumbfw: bluetooth: page scan standard, every 2560 ms' "$log"
 want 'dumbfw: bluetooth: ble off' "$log"
 want 'dumbfw: bluetooth: we lead every link' "$log"
+if grep -q 'bluetooth: trace on' "$log"; then bad "a trace without the marker"; fi
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;
 
@@ -163,7 +164,9 @@ printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s 
 sed -i '/Bluetooth/s/true/false/' "$config"
 make_profile
 make_stick
+mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run slots $with_profile
+want 'dumbfw: bluetooth: trace on' "$log"
 debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
 printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt3 06:05:04:03:02:02 secret two\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\nkey 06:05:04:03:02:02 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
 # Two connections at a time: the first stays connected in the background while the

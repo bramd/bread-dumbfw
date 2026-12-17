@@ -6,6 +6,7 @@ use crate::hci::op::{READ_ADDRESS, READ_BUFFERS as BUFFER_SIZE, READ_FEATURES as
 use crate::bluez::{address_text, check, half as h16, hci_command, hci_socket, FLOW_SPEC, PACKET_TYPE, QOS_SETUP, WRITE_PAGE_SCAN_ACTIVITY};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::os::fd::{AsRawFd, RawFd};
 
@@ -75,20 +76,27 @@ fn policy(p: u16) -> String {
 
 impl LinkLog {
     pub fn open(device: u16) -> io::Result<LinkLog> {
+        let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
+        let log = LinkLog { socket: s, dead: false.into() };
+        log.filter(false)?;
+        Ok(log)
+    }
+
+    /// The events read. `sent`: also Number of Completed Packets, which comes for nearly every
+    /// packet we send, so only with the trace.
+    pub fn filter(&self, sent: bool) -> io::Result<()> {
         const SOL_HCI: libc::c_int = 0;
         const HCI_FILTER: libc::c_int = 2;
         const EVENT_PACKETS: u32 = 1 << 4;
-        let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
         // struct hci_ufilter: packet types, events (a bit each, 64), opcode.
         let mut filter = [0u8; 16];
         filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
-        let mut events = 0u64;
-        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        let mut events = if sent { 1u64 << 0x13 } else { 0 };
+        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         filter[4..12].copy_from_slice(&events.to_le_bytes());
-        check(unsafe { libc::setsockopt(s.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) })?;
-        Ok(LinkLog { socket: s, dead: false.into() })
+        check(unsafe { libc::setsockopt(self.socket.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) }).map(drop)
     }
 
     fn command(&self, opcode: u16, params: &[u8]) -> io::Result<()> {
@@ -502,6 +510,18 @@ struct Trace {
 }
 
 static TRACE: Mutex<Trace> = Mutex::new(Trace::new());
+/// `TRACE_MARKER` was on the stick: the monitor socket is opened and every packet traced.
+static TRACING: AtomicBool = AtomicBool::new(false);
+/// On the stick at boot, or when it goes in later: the trace from then on, until switched off.
+pub const TRACE_MARKER: &str = "dumbfw-hci-trace";
+
+pub fn trace_from_now() {
+    TRACING.store(true, Ordering::Relaxed);
+}
+
+pub fn tracing() -> bool {
+    TRACING.load(Ordering::Relaxed)
+}
 const TRACE_MAX: usize = 8 << 20;
 /// btsnoop counts µs from year 0; the time since boot is kept as it is.
 const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;

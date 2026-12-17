@@ -328,6 +328,7 @@ struct Session {
     /// Links tuned.
     tuned: Vec<u16>,
     monitor: Option<linklog::Monitor>,
+    monitor_tried: bool,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while, from when until when: one we just sent
     /// away, which would come back at once, and one whose key we refused.
@@ -444,7 +445,8 @@ impl Session {
             links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
             tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
             tuned: Vec::new(),
-            monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
+            monitor: None,
+            monitor_tried: false,
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
             mgmt_errors: 0,
@@ -467,6 +469,7 @@ impl Session {
     /// Until told to stop. False when it can't go on.
     fn run(&mut self, stop: &AtomicBool) -> bool {
         while !stop.load(Ordering::Relaxed) {
+            self.trace();
             self.follow();
             self.wait();
             self.send();
@@ -780,6 +783,19 @@ impl Session {
     }
 
     /// Logs what the chip says about links: news at once, answers to `diagnose` together.
+    /// The monitor socket, and counting the packets sent, wake this thread for every packet:
+    /// only for a trace.
+    fn trace(&mut self) {
+        if !self.monitor_tried && linklog::tracing() {
+            self.monitor_tried = true;
+            self.monitor = linklog::Monitor::open(self.mgmt.device()).map_err(|e| say!("bluetooth: no monitor: {e}")).ok();
+            say!("bluetooth: trace {}", if self.monitor.is_some() { "on" } else { "failed" });
+            if let Some(Err(e)) = self.links.as_ref().map(|l| l.filter(true)) {
+                say!("bluetooth: packets sent not counted: {e}");
+            }
+        }
+    }
+
     fn link_events(&mut self) {
         let Some(links) = &self.links else { return };
         let mut notes = Vec::new();
@@ -861,7 +877,7 @@ impl Session {
     }
 
     /// Soon after a new link and hourly while connected: asks the chip about every link and
-    /// itself, and logs the answers, the packets sent and how busy we were.
+    /// itself, and logs the answers, the packets sent (with the trace) and how busy we were.
     fn diagnose(&mut self) {
         let now = Instant::now();
         if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
@@ -905,7 +921,8 @@ impl Session {
             links.ask_link(*handle, first);
             let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
             let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
-            self.diagnosis.add(self.reader.label(address), format!("link {handle}, {sent} packets sent, {data}"));
+            let counts = if linklog::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
+            self.diagnosis.add(self.reader.label(address), format!("link {handle}{counts}"));
         }
         links.ask_chip();
         let d = &mut self.diagnosis;
