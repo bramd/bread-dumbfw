@@ -35,6 +35,9 @@ for d in $DTBS; do
     echo '#include "keypad-irq.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
     cp "$HERE/dts/tcb-timer.dtsi" "$linux/arch/arm/boot/dts/microchip/"
     echo '#include "tcb-timer.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
+    # The cells' SPI with DMA. leaven leaves it out.
+    cp "$HERE/dts/spi-dma.dtsi" "$linux/arch/arm/boot/dts/microchip/"
+    echo '#include "spi-dma.dtsi"' >>"$linux/arch/arm/boot/dts/microchip/$d.dts"
 done
 # The BI 40X has a clock chip of its own; like stock, leave the SoC's alone there.
 printf '\n&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };\n&i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };\n' >>"$linux/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dts"
@@ -75,6 +78,10 @@ for codec in $codecs; do
 done
 $kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
 grep -q sama5d3-macb "$WORK/dev-kernel/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dtb" || { echo "no Ethernet node: deep sleep would only be standby" >&2; exit 1; }
+for d in $DTBS; do
+    "$WORK/dev-kernel/scripts/dtc/dtc" -q -I dtb -O dts "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" |
+        grep -A20 'spi@f8008000 {' | grep -q 'dma-names = "tx\\0rx"' || { echo "$d: the cells' SPI has no DMA" >&2; exit 1; }
+done
 for codec in $codecs; do
     ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
 done

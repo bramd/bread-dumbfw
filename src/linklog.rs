@@ -2,9 +2,11 @@
 //! connected: what the chip says about links, and what it knows of them when asked.
 //! Everything comes as text for the log; devices are known by their link's handle.
 
+use crate::hci::op::{READ_ADDRESS, READ_BUFFERS as BUFFER_SIZE, READ_FEATURES as LOCAL_FEATURES, READ_LE_HOST as LE_HOST};
 use crate::bluez::{address_text, check, half as h16, hci_command, hci_socket, FLOW_SPEC, PACKET_TYPE, QOS_SETUP, WRITE_PAGE_SCAN_ACTIVITY};
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::os::fd::{AsRawFd, RawFd};
 
@@ -21,6 +23,9 @@ pub enum Note {
     Made { handle: u16, address: String, text: String },
     /// A link ended.
     Gone { handle: u16 },
+    /// A link to this device didn't come, with the chip's status: when it called, nothing
+    /// else says so.
+    Failed { address: String, status: u8 },
 }
 
 /// HCI events, as the chip sends them, on a raw socket.
@@ -49,7 +54,6 @@ const TX_POWER: u16 = 0x0c2d;
 const SUPERVISION_TIMEOUT: u16 = 0x0c36;
 const INQUIRY_SCAN_TYPE: u16 = 0x0c42;
 const PAGE_SCAN_TYPE: u16 = 0x0c46;
-const BUFFER_SIZE: u16 = 0x1005;
 const AFH_ASSESSMENT: u16 = 0x0c48;
 const FAILED_CONTACTS: u16 = 0x1401;
 const LINK_QUALITY: u16 = 0x1403;
@@ -72,20 +76,27 @@ fn policy(p: u16) -> String {
 
 impl LinkLog {
     pub fn open(device: u16) -> io::Result<LinkLog> {
+        let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
+        let log = LinkLog { socket: s, dead: false.into() };
+        log.filter(false)?;
+        Ok(log)
+    }
+
+    /// The events read. `sent`: also Number of Completed Packets, which comes for nearly every
+    /// packet we send, so only with the trace.
+    pub fn filter(&self, sent: bool) -> io::Result<()> {
         const SOL_HCI: libc::c_int = 0;
         const HCI_FILTER: libc::c_int = 2;
         const EVENT_PACKETS: u32 = 1 << 4;
-        let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
         // struct hci_ufilter: packet types, events (a bit each, 64), opcode.
         let mut filter = [0u8; 16];
         filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
-        let mut events = 0u64;
-        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        let mut events = if sent { 1u64 << 0x13 } else { 0 };
+        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         filter[4..12].copy_from_slice(&events.to_le_bytes());
-        check(unsafe { libc::setsockopt(s.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) })?;
-        Ok(LinkLog { socket: s, dead: false.into() })
+        check(unsafe { libc::setsockopt(self.socket.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) }).map(drop)
     }
 
     fn command(&self, opcode: u16, params: &[u8]) -> io::Result<()> {
@@ -109,8 +120,8 @@ impl LinkLog {
     /// Asks how the chip itself is set: scanning, paging, buffers.
     pub fn ask_chip(&self) {
         // Our address, so the trace can hide it.
-        let _ = self.command(0x1009, &[]);
-        for op in [SCAN_ENABLE, PAGE_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_ACTIVITY, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE, AFH_ASSESSMENT] {
+        let _ = self.command(READ_ADDRESS, &[]);
+        for op in [SCAN_ENABLE, PAGE_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_ACTIVITY, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE, AFH_ASSESSMENT, LOCAL_FEATURES, LE_HOST] {
             let _ = self.command(op, &[]);
         }
     }
@@ -152,8 +163,11 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
     let len = p.len();
     match code {
         0x03 if len >= 11 => {
-            (p[0] == 0).then_some(())?;
-            Some(Note::Made { handle: h16(p, 1) & 0x0fff, address: address_text(&p[3..9]), text: format!("link made, encrypted {}", p[10]) })
+            let address = address_text(&p[3..9]);
+            Some(match p[0] {
+                0 => Note::Made { handle: h16(p, 1) & 0x0fff, address, text: format!("link made, encrypted {}", p[10]) },
+                status => Note::Failed { address, status },
+            })
         }
         0x05 if len >= 3 && p[0] == 0 => Some(Note::Gone { handle: h16(p, 1) & 0x0fff }),
         0x08 if len >= 4 => link(h16(p, 1), format!("encryption {} (status {:02x})", p[3], p[0])),
@@ -199,9 +213,13 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
     }
 }
 
+fn yes(on: bool) -> &'static str {
+    if on { "yes" } else { "no" }
+}
+
 /// An answer to one of our questions.
 fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
-    const OURS: [u16; 23] = [AFH_ASSESSMENT, QOS_SETUP, FLOW_SPEC, PACKET_TYPE, WRITE_PAGE_SCAN_ACTIVITY, ROLE_DISCOVERY, LINK_POLICY, SUPERVISION_TIMEOUT, FLUSH_TIMEOUT, TX_POWER, RSSI, LINK_QUALITY, FAILED_CONTACTS, AFH_MAP, KEY_SIZE, SCAN_ENABLE, PAGE_SCAN_ACTIVITY, INQUIRY_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE];
+    const OURS: [u16; 25] = [LE_HOST, LOCAL_FEATURES, AFH_ASSESSMENT, QOS_SETUP, FLOW_SPEC, PACKET_TYPE, WRITE_PAGE_SCAN_ACTIVITY, ROLE_DISCOVERY, LINK_POLICY, SUPERVISION_TIMEOUT, FLUSH_TIMEOUT, TX_POWER, RSSI, LINK_QUALITY, FAILED_CONTACTS, AFH_MAP, KEY_SIZE, SCAN_ENABLE, PAGE_SCAN_ACTIVITY, INQUIRY_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE];
     if status != 0 {
         return OURS.contains(&op).then(|| Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
     }
@@ -233,9 +251,15 @@ fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
         INQUIRY_SCAN_TYPE => chip(1, &|| format!("inquiry scan {}", if r[0] == 1 { "interlaced" } else { "standard" })),
         DEFAULT_LINK_POLICY => chip(2, &|| format!("links allow {}", policy(h16(r, 0)))),
         PAGE_TIMEOUT => chip(2, &|| format!("calls for {}", ms(h16(r, 0)))),
-        AFH_ASSESSMENT => chip(1, &|| format!("measures channels itself: {}", if r[0] == 1 { "yes" } else { "no" })),
+        LE_HOST => chip(2, &|| format!("ble host {}", if r[0] != 0 { "on" } else { "off" })),
+        AFH_ASSESSMENT => chip(1, &|| format!("measures channels itself: {}", yes(r[0] == 1))),
         WRITE_PAGE_SCAN_ACTIVITY => chip(0, &|| "page scan set".into()),
         BUFFER_SIZE => chip(7, &|| format!("acl buffers {} of {} bytes", h16(r, 3), h16(r, 0))),
+        // LMP feature bits 9, 18 and 58: whether the sending power is ever turned down.
+        LOCAL_FEATURES => chip(8, &|| format!(
+            "can do {:02x?}: power control requests {}, power control {}, enhanced power control {}",
+            &r[..8], yes(r[1] & 0x02 != 0), yes(r[2] & 0x04 != 0), yes(r[7] & 0x04 != 0)
+        )),
         _ => None,
     }
 }
@@ -486,6 +510,18 @@ struct Trace {
 }
 
 static TRACE: Mutex<Trace> = Mutex::new(Trace::new());
+/// `TRACE_MARKER` was on the stick: the monitor socket is opened and every packet traced.
+static TRACING: AtomicBool = AtomicBool::new(false);
+/// On the stick at boot, or when it goes in later: the trace from then on, until switched off.
+pub const TRACE_MARKER: &str = "dumbfw-hci-trace";
+
+pub fn trace_from_now() {
+    TRACING.store(true, Ordering::Relaxed);
+}
+
+pub fn tracing() -> bool {
+    TRACING.load(Ordering::Relaxed)
+}
 const TRACE_MAX: usize = 8 << 20;
 /// btsnoop counts µs from year 0; the time since boot is kept as it is.
 const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;
@@ -528,7 +564,7 @@ fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
             0x07 | 0x12 | 0x36 => 3,
             0x03 | 0x2c => 5,
             // Read BD_ADDR: our own.
-            0x0e if p.len() >= 6 && h16(p, 3) == 0x1009 => 6,
+            0x0e if p.len() >= 6 && h16(p, 3) == READ_ADDRESS => 6,
             _ => return None,
         },
         _ => return None,
@@ -638,6 +674,7 @@ mod tests {
             Some(Note::Link { text, .. } | Note::Chip { text, .. } | Note::Device { text, .. } | Note::Made { text, .. }) => text,
             Some(Note::Sent(links)) => format!("{links:?}"),
             Some(Note::Gone { handle }) => format!("gone {handle}"),
+            Some(Note::Failed { status, .. }) => format!("failed {status:02x}"),
             None => "none".into(),
         }
     }
@@ -654,6 +691,12 @@ mod tests {
         }
         assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x13])), "gone 12");
         assert_eq!(text(event(0x05, &[0x0c, 0x0c, 0x00, 0x13])), "none", "a failed disconnect");
+        // Role Switch Failed: who it was, to tell a device in a slot from others.
+        let failed = [0x35, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x01, 0x00];
+        match event(0x03, &failed) {
+            Some(Note::Failed { address, status }) => assert_eq!((address, status), (address_text(&failed[3..9]), 0x35)),
+            _ => panic!("no failed link"),
+        }
     }
 
     #[test]
@@ -701,6 +744,7 @@ mod tests {
         afh.push(0x7f);
         assert_eq!(text(event(0x0e, &afh)), "hops on 79 of 79 channels (afh 1)");
         assert_eq!(text(event(0x0e, &[1, 0x1c, 0x0c, 0])), "page scan set");
+        assert_eq!(text(event(0x0e, &[1, 0x6c, 0x0c, 0, 0, 0])), "ble host off");
         assert_eq!(text(event(0x0e, &[1, 0x07, 0x08, 0x2d])), "0807 failed 2d");
         assert_eq!(text(event(0x0e, &[1, 0x0c, 0x08, 0, 1, 0, 0x05, 0])), "allows role switch+sniff");
     }

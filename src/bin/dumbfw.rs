@@ -1378,6 +1378,14 @@ fn log_to_stick(title: &str) -> bool {
     true
 }
 
+/// The Bluetooth trace, if the stick asks for it. The marker stays: it asks again each time.
+fn trace_if_asked() {
+    if !dumbfw::linklog::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::linklog::TRACE_MARKER)).exists() {
+        dumbfw::linklog::trace_from_now();
+        say("bluetooth: trace asked for by the stick");
+    }
+}
+
 fn save_stick_log(path: &str, title: &str) {
     dumbfw::save_log(path, title);
     // Every Bluetooth packet of the session, for Wireshark; a new one each time.
@@ -1467,6 +1475,7 @@ fn main() {
         // Deleted first: a reader that hangs must not do it again at the next start.
         let asked = format!("{STICK}/{SLEEP_TEST}");
         sleep_test = Path::new(&asked).exists() && fs::remove_file(&asked).map_err(|e| say!("{SLEEP_TEST}: {e}")).is_ok();
+        trace_if_asked();
         if let Some(t) = emmc::trigger(STICK) {
             emmc_job(t, model);
         }
@@ -1518,9 +1527,13 @@ fn main() {
     if is_reader && model.is_bi40x() {
         let mut st = fw().state.lock().unwrap();
         match Hosts::load(settings::PART) {
-            Ok(hosts) => {
-                say!("slots: {} active", hosts.active().name());
+            Ok(mut hosts) => {
                 st.hosts_on_disk = Some(hosts.to_text());
+                // A slot can't be used with Bluetooth off: USB, as when it goes off later.
+                if !st.settings.bluetooth || st.settings.airplane {
+                    hosts.select(Target::Usb);
+                }
+                say!("slots: {} active", hosts.active().name());
                 st.hosts = hosts;
             }
             Err(e) => {
@@ -1892,6 +1905,7 @@ fn main() {
                 log_saved = false;
             } else if !log_saved && dumbfw::mount_stick() {
                 save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
+                trace_if_asked();
                 let marker = format!("{STICK}/dumbfw-power-test");
                 let wanted = Path::new(&marker).exists();
                 // On a charger there is no drain to measure; its last read can be a minute old,

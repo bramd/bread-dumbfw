@@ -6,7 +6,7 @@
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 
-use crate::bluez::{op, Mgmt};
+use crate::bluez::{self, op, Mgmt};
 use crate::hci::{self, Hci};
 use crate::radio::{self, Image, Radio, Tty, Uart};
 use crate::{msleep, say, sys};
@@ -115,6 +115,17 @@ impl Chip {
             }
             late = true;
         }
+        // WiFi is never used: its half of the firmware sleeps from now on. Without the SDIO
+        // side (unbound next) nothing wakes it. Sent only once both halves are up: the
+        // firmware status said ready (WiFi, in `load_sdio`) and Bluetooth answered its
+        // reset. Tested on the reader: asleep within a millisecond at every start. If it
+        // fails, Bluetooth still comes on: no answer costs at most 2 s, and the log says why.
+        let asleep = Instant::now();
+        match radio::wifi_deep_sleep(&mut sdio) {
+            Ok(0) => say!("bluetooth: wifi asleep after {} ms", asleep.elapsed().as_millis()),
+            Ok(result) => say!("bluetooth: wifi refused deep sleep, result {result:#06x}"),
+            Err(e) => say!("bluetooth: wifi deep sleep: {e}"),
+        }
         // The rest goes over the serial port, which the tester showed to work without the SDIO side.
         drop(sdio);
         bind_sdio(false);
@@ -126,6 +137,22 @@ impl Chip {
         let number = sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))? as u16;
         self.hci = Some(number);
         let mut mgmt = Mgmt::open_ready(number, Duration::from_secs(10))?;
+        // The kernel writes these itself whenever it sets page scan, at each power-on too,
+        // so they need no setting again.
+        match mgmt.command(op::SET_DEF_SYSTEM_CONFIG, &bluez::page_scan_config()) {
+            Ok(_) => say!("bluetooth: page scan {}", bluez::PAGE_SCAN_TEXT),
+            Err(e) => say!("bluetooth: page scan defaults: {e}"),
+        }
+        // BLE is never used: the chip then needs no LE host state. Its answer shows in the
+        // chip line ("ble host off").
+        match mgmt.command(op::SET_LE, &[0]) {
+            Ok(_) => say!("bluetooth: ble off"),
+            Err(e) => say!("bluetooth: ble off: {e}"),
+        }
+        match bluez::lead(number) {
+            Ok(()) => say!("bluetooth: we lead every link"),
+            Err(e) => say!("bluetooth: leading: {e}"),
+        }
         mgmt.command(op::SET_POWERED, &[1]).map_err(|e| format!("power on: {e}"))?;
         Ok(())
     }

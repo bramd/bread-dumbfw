@@ -41,6 +41,7 @@ struct radio_block {
 #define RADIO_READ	_IOWR('r', 2, struct radio_reg)
 #define RADIO_WRITE	_IOW('r', 3, struct radio_reg)
 #define RADIO_SEND	_IOW('r', 4, struct radio_block)
+#define RADIO_RECV	_IOW('r', 5, struct radio_block)
 
 #define BLOCK_SIZE_SDIO	256
 #define MAX_SEND	4096
@@ -90,6 +91,21 @@ static long radio_do(struct sdio_func *func, unsigned int cmd, void __user *arg)
 		sdio_claim_host(func);
 		ret = sdio_writesb(func, block.addr, data, block.len);
 		sdio_release_host(func);
+		kfree(data);
+		return ret;
+	case RADIO_RECV:
+		if (copy_from_user(&block, arg, sizeof(block)))
+			return -EFAULT;
+		if (!block.len || block.len > MAX_SEND || block.len % BLOCK_SIZE_SDIO)
+			return -EINVAL;
+		data = kzalloc(block.len, GFP_KERNEL);
+		if (!data)
+			return -ENOMEM;
+		sdio_claim_host(func);
+		ret = sdio_readsb(func, data, block.addr, block.len);
+		sdio_release_host(func);
+		if (!ret && copy_to_user(u64_to_user_ptr(block.data), data, block.len))
+			ret = -EFAULT;
 		kfree(data);
 		return ret;
 	}

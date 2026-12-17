@@ -426,8 +426,8 @@ impl Hosts {
         })?
     }
 
-    /// The devices paired in stock, the most recently connected in bt1, which is then the
-    /// active slot. Stock's files are only read.
+    /// The devices paired in stock, the most recently connected in bt1. USB stays the active
+    /// target, as nothing has been chosen here yet. Stock's files are only read.
     fn from_stock(dir: &str) -> Hosts {
         let mut hosts = Hosts::default();
         let devices = match stock_devices(dir) {
@@ -440,9 +440,6 @@ impl Hosts {
         for (slot, (address, name, key)) in devices.iter().take(SLOTS).enumerate() {
             hosts.devices[slot] = Some(Device::new(address, name));
             hosts.keys.push((address.clone(), *key));
-        }
-        if !devices.is_empty() {
-            hosts.active = Target::Slot(0);
         }
         // A count only: names and addresses stay out of the log.
         crate::say!("slots: {} of stock's pairings taken over, {} left out", devices.len().min(SLOTS), devices.len().saturating_sub(SLOTS));
@@ -732,7 +729,7 @@ mod tests {
         let h = Hosts::from_stock(d);
         let in_slots: Vec<String> = h.devices.iter().map(|d| d.as_ref().map_or(String::new(), |d| d.name.clone())).collect();
         assert_eq!(in_slots, ["Device 6", "Device 5", "Device 4", "Device 2", "Device 1"]);
-        assert_eq!((h.active(), h.keys().len()), (Slot(0), 5));
+        assert_eq!((h.active(), h.keys().len()), (Usb, 5));
         assert_eq!(h.keys()[0].1.value, [6; 16]);
         assert_eq!(h.keys()[0].0, address(6));
         // Saved and read again as our own.

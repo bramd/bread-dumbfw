@@ -29,8 +29,16 @@ DISPLAY_SCALE = 1.17  # stock's CapacityScaling, as the firmware shows it
 VOLTS = re.compile(r"^\[\s*([\d.]+)\] volts load=(\w+) on=(\w+) power=(\S+) 02=(\S*)")
 IN_TEST = re.compile(r"test=(cpu|cells|bluetooth|keypad)$")
 SETTLE = 10  # seconds left out after each switch
-# The voltage falls up to 2.5 mV in a minute; plugging a stick in or out moves it over 10.
+# Plugging a stick in or out moves the voltage over 10 mV for good; a heavy load ripples by
+# more than 5 within a minute, and the battery falls up to 2.5 mV in one. So a minute counts
+# unless the means of STEP s before and after some moment differ by STEADY_MV.
 STEADY_MV = 5
+STEP = 5
+
+
+def steady(mv):
+    """No lasting jump: ripple averages out over STEP samples."""
+    return all(abs(sum(mv[k : k + STEP]) - sum(mv[k - STEP : k])) / STEP < STEADY_MV for k in range(STEP, len(mv) - STEP + 1))
 # How far unplugging a full BI 40X pulled the voltage down, so the whole reader's load. One
 # reader, once, and it includes some settling: good for a rough share only.
 WHOLE_READER_MV = 48
@@ -105,7 +113,7 @@ def power_test(lines):
             continue
         seen.add(line)
         mv = [int(w, 16) * 78.125e-3 for w in m[5].split(",")[SETTLE:] if re.fullmatch("[0-9a-f]{4}", w)]
-        usable = mv and m[4] == "Some(false)" and max(mv) - min(mv) < STEADY_MV
+        usable = mv and m[4] == "Some(false)" and steady(mv)
         halves.append((float(m[1]), m[2], m[3] == "true", sum(mv) / len(mv) if usable else None))
     drops = defaultdict(list)
     for before, on, after in zip(halves, halves[1:], halves[2:]):
@@ -196,6 +204,15 @@ def test():
     words[30:] = [f"{int(w, 16) + 0x90:04x}" for w in words[30:]]
     assert len(power_test(lines[:4] + [f"{start}02={','.join(words)}\n"] + lines[5:])["cpu"]) == 8
     assert not power_test([line.replace("Some(false)", "Some(true)") for line in lines])
+    # A heavy load whose voltage dips 8 mV more every third second still counts.
+    heavy = []
+    for half in range(21):
+        start = len(heavy) * 60
+        on = half % 2
+        words = [round((3900 - (start + s) * 1.5 / 60 - on * (20 + 8 * (s % 3 == 0))) / 1.25) * 16 for s in range(60)]
+        heavy.append(f"[{start + 60:8.3f}] volts load=bluetooth on={str(on == 1).lower()} power=Some(false) 02={','.join(f'{w:04x}' for w in words)}\n")
+    d = power_test(heavy)["bluetooth"]
+    assert len(d) == 10 and abs(sum(d) / 10 - 22.7) < 0.3, d
     gauge = [f"[{60 * m:8.3f}] gauge 02=c9e0 04={0x5000 - 32 * m:04x} power=Some(false) test={'cpu' if m < 21 else 'cells'}\n" for m in range(42)]
     assert [round(m) for m, *_ in whole_tests(gauge + gauge)] == [41] and not table(gauge)[0]
     print("ok")
