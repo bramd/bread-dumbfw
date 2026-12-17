@@ -328,6 +328,7 @@ struct Session {
     /// Links tuned.
     tuned: Vec<u16>,
     monitor: Option<linklog::Monitor>,
+    monitor_tried: bool,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while, from when until when: one we just sent
     /// away, which would come back at once, and one whose key we refused.
@@ -444,7 +445,8 @@ impl Session {
             links: linklog::LinkLog::open(number).map_err(|e| say!("bluetooth: no link events: {e}")).ok(),
             tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
             tuned: Vec::new(),
-            monitor: linklog::Monitor::open(number).map_err(|e| say!("bluetooth: no monitor: {e}")).ok(),
+            monitor: None,
+            monitor_tried: false,
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
             mgmt_errors: 0,
@@ -467,6 +469,7 @@ impl Session {
     /// Until told to stop. False when it can't go on.
     fn run(&mut self, stop: &AtomicBool) -> bool {
         while !stop.load(Ordering::Relaxed) {
+            self.trace();
             self.follow();
             self.wait();
             self.send();
@@ -514,10 +517,17 @@ impl Session {
     }
 
     /// False when it failed: that is logged, seldom because some are tried again and again.
+    /// Command failures count toward the give-up threshold, as a dead or wedged chip fails
+    /// here — with a management status error or the "no answer from the kernel" timeout —
+    /// while its management socket stays readable-clean.
     fn command(&mut self, what: &str, opcode: u16, params: &[u8]) -> bool {
         let result = self.mgmt.command(opcode, params);
-        if let Err(e) = &result {
-            say_seldom!("bluetooth: {what}: {e}");
+        match &result {
+            Err(e) => {
+                self.mgmt_errors += 1;
+                say_seldom!("bluetooth: {what}: {e}");
+            }
+            Ok(_) => self.mgmt_errors = 0,
         }
         result.is_ok()
     }
@@ -730,7 +740,11 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            if let Stage::Up(_) = self.clients[i].stage {
+            // The report is already off the queue, so don't drop it. When `told_up` is set
+            // (silent replacement, before the interrupt channel is up), park it in
+            // `to_interrupt` until `flush` sends it. On first connect `told_up` is unset and
+            // `up()` resyncs via `connected(true)`, so we don't park.
+            if matches!(self.clients[i].stage, Stage::Up(_)) || self.clients[i].told_up {
                 self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
             }
         }
@@ -768,6 +782,19 @@ impl Session {
         up.next().or(known).map_or(format!("link {handle}"), |a| self.reader.label(a))
     }
 
+    /// The monitor socket, and counting the packets sent, wake this thread for every packet:
+    /// only for a trace.
+    fn trace(&mut self) {
+        if !self.monitor_tried && linklog::tracing() {
+            self.monitor_tried = true;
+            self.monitor = linklog::Monitor::open(self.mgmt.device()).map_err(|e| say!("bluetooth: no monitor: {e}")).ok();
+            say!("bluetooth: trace {}", if self.monitor.is_some() { "on" } else { "failed" });
+            if let Some(Err(e)) = self.links.as_ref().map(|l| l.filter(true)) {
+                say!("bluetooth: packets sent not counted: {e}");
+            }
+        }
+    }
+
     /// Logs what the chip says about links: news at once, answers to `diagnose` together.
     fn link_events(&mut self) {
         let Some(links) = &self.links else { return };
@@ -800,6 +827,13 @@ impl Session {
                     }
                 }
                 linklog::Note::Gone { handle } => self.known_links.retain(|l| l.0 != handle),
+                // Only for a device in a slot, so others nearby can't fill the log. When we
+                // called, "not reached" says it already; 02 is a call we cancelled.
+                linklog::Note::Failed { address, status } => {
+                    if status != 0x02 && self.reader.wanted().keys.iter().any(|k| k.0 == address) && self.client(&address).is_none() {
+                        say_seldom!("bluetooth: {} link failed, status {status:02x}", self.reader.label(&address));
+                    }
+                }
                 linklog::Note::Link { handle, text, now: true } if !self.ours(handle) => say_seldom!("bluetooth: a link not ours: {text}"),
                 linklog::Note::Link { handle, text, now: true } if is_mode(&text) => {
                     // A link that sleeps and wakes: each mode once.
@@ -836,14 +870,14 @@ impl Session {
         for h in &handles {
             if !self.tuned.contains(h) {
                 tuning.link(*h);
-                say!("bluetooth: link {h} tuned: single slots, a turn every 10 ms");
+                say!("bluetooth: link {h} tuned: single slots, a turn every {} ms", bluez::LATENCY_US / 1000);
             }
         }
         self.tuned = handles;
     }
 
     /// Soon after a new link and hourly while connected: asks the chip about every link and
-    /// itself, and logs the answers, the packets sent and how busy we were.
+    /// itself, and logs the answers, the packets sent (with the trace) and how busy we were.
     fn diagnose(&mut self) {
         let now = Instant::now();
         if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
@@ -887,7 +921,8 @@ impl Session {
             links.ask_link(*handle, first);
             let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
             let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
-            self.diagnosis.add(self.reader.label(address), format!("link {handle}, {sent} packets sent, {data}"));
+            let counts = if linklog::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
+            self.diagnosis.add(self.reader.label(address), format!("link {handle}{counts}"));
         }
         links.ask_chip();
         let d = &mut self.diagnosis;
@@ -902,10 +937,11 @@ impl Session {
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
         match self.mgmt.event(Duration::ZERO) {
-            Ok(event) => {
+            Ok(Some(event)) => {
                 self.mgmt_errors = 0;
-                event
+                Some(event)
             }
+            Ok(None) => None,
             Err(e) => {
                 self.mgmt_errors += 1;
                 say_seldom!("bluetooth: {e}");

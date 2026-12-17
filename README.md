@@ -106,7 +106,7 @@ everything in CI, without privileges or KVM.
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
   Like the real driver it refuses writes until the model is set (`vm/bread-model.sh`).
-- A `uinput` keypad emits the same `MSC_SCAN` events as the patched keypad driver.
+- A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
 
@@ -143,6 +143,17 @@ On the stick:
 
 The built-in key map is the BI 40X's, recorded on a real reader. For other models, put
 `dumbfw-keymap.txt` from the key tester on the stick too.
+
+**Marker files** on the stick, all empty:
+
+| File | Read | Does | Afterwards |
+|---|---|---|---|
+| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | leaven's mark of a dumbfw stick: without it no log and the built-in key map | kept |
+| `dumbfw-emmc-install` | at boot | installs the eMMC boot (below) | deleted |
+| `dumbfw-emmc-uninstall` | at boot | removes it | deleted |
+| `dumbfw-sleep-test` | at boot | tests deep sleep (Design decisions) | deleted |
+| `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
+| `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
 1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
@@ -195,9 +206,10 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      minutes without a device, stops it: `pairing stopped`. With Bluetooth off it only says
      `bluetooth off`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
-     yet, the firmware takes over the five most recently connected, the last one in `bt1`.
-     After that each firmware keeps its own keys: a device paired in one has to pair again
-     in the other. The PC sees one reader, as both use the chip's own address.
+     yet, the firmware takes over the five most recently connected, the last one in `bt1`;
+     the reader still starts on USB. After that each firmware keeps its own keys: a device
+     paired in one has to pair again in the other. The PC sees one reader, as both use the
+     chip's own address.
    - The reader looks for the slot's device for 2 minutes after you choose the slot or
      Bluetooth goes on. When a device has disconnected, the reader waits, as calling it at
      once could wake a PC that just went to sleep. Choosing the slot again calls it, and so
@@ -210,8 +222,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
    - A PC that is plugged in takes over if the slot in use isn't connected.
-   - The connection in use is remembered when the reader restarts. A PC that is already
-     plugged in doesn't take over from it in the first 10 s, unless Bluetooth is off.
+   - The connection in use is remembered when the reader restarts, unless Bluetooth is off
+     or airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
+     take over from it in the first 10 s.
 
    On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
@@ -233,7 +246,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      braille start it again, also while power keeps the cells off. It doesn't run while the
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.
-6. **Plug the stick back in** to add the whole session's log to `dumbfw-log.txt`. After
+6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again.
 7. **Hold Home for 2 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
@@ -270,6 +283,10 @@ Bluetooth use, compare normal sessions on battery over the same stretch of charg
 The next line, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
+A minute in which Bluetooth came on includes loading the chip's firmware: about 15,000
+interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
+interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet. The power
+test's voltages leave out the first 10 s after each switch, and with them the loading.
 
 **Power test:** takes 1 hour and 18 minutes, unattended.
 
@@ -462,7 +479,9 @@ services they ask for.
   Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
-    Off cuts the chip's power.
+    Off ends the links properly, then cuts the chip's power.
+  - The firmware's WiFi half is sent to deep sleep, with the command Laird's driver sends when
+    WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
     stop answering.
   - A setting is saved only after the radio has really gone on or off.
@@ -498,20 +517,40 @@ services they ask for.
   - **Two devices at full speed.** A second link made braille on the first half as fast (a
     write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
-    report is under 54 bytes). Asking to lead didn't help, nor did page scan every 2.56 s
-    instead of 1.28 s.
+    report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
+    show the chip polls every 10 ms whatever is asked. Leading every link and page scan every
+    2.56 s (below) don't change the speed.
+  - **The reader leads every link:** when it calls, it allows no role switch; when a device
+    calls, it asks to lead (kernel link mode and default link policy, set at each start).
+    Stock asks to lead too, but allows a role switch.
+  - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
+    (management command Set Default System Configuration), so the kernel uses them whenever
+    it sets page scan.
+  - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
+    chip line in the log says so ("ble host off").
+  - **Sending power** stays at the chip's default, at most 11 dBm; its power control lowers
+    it per link when the other side receives it too strongly. A test build set the maximum
+    with vendor command 0xFCEE. The chip rounds it to its own steps (seen: 11, 5, -2, -6,
+    -10, -14 and -20 dBm) and refuses more than 11. Lower saves an estimated few tenths of a
+    mA per link, as the radio sends only a few percent of the time, and costs margin: at
+    -6 dBm links dropped or lagged a few meters away, at -20 dBm they needed resends all the
+    time and took up to minutes to come. 5 or -2 dBm could still be tried, set once at start
+    and followed by an HCI reset; changed while links are up, links slowed down or stopped
+    answering, and Windows dropped another device.
   - **No sniff**, the usual way to save power, in which a link only wakes every so many
     milliseconds. Tried on the connection not in use, it made the link in use go quiet for
     longer than its device allows, as the chip must keep both timetables: a PC that gives up
     after 2 s dropped it within a minute or so, every time, whichever side led the other link.
     The battery showed no gain either. With only one link sniff would likely work.
-  - **The log** says per connection who leads and who called, how much went in and out per
-    service, every channel request, and what the chip reports of the link (mode, packets, QoS,
-    quality, channels), soon after it comes and then hourly.
-  - **`dumbfw-hci.btsnoop`**, written with the log, has every Bluetooth packet of the session
-    for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys, PINs,
-    passkeys and names are blanked, and data keeps only its headers, so nothing typed or read
-    is in it.
+  - **The log** says per connection who leads and who called, and what the chip reports of
+    the link (mode, packets, QoS, quality, channels), soon after it comes and then hourly.
+  - **The trace**, only with `dumbfw-hci-trace` on the stick: the kernel then copies every
+    packet to a socket that wakes the Bluetooth thread each time, and the chip's report of
+    each packet sent wakes it too. The log then also has every channel request and how much
+    went in and out per service, and `dumbfw-hci.btsnoop`, written with the log, has every
+    packet for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
+    PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
+    read is in it.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
@@ -640,6 +679,8 @@ Chosen:
   second fewer while no key is used. The controller holds PC3 low while any key is down, and
   a second key doesn't change it (measured on the BI 40X), so the driver polls every 20 ms
   while keys are in use, until 200 ms without events.
+  - The controller itself draws little: holding it in reset barely changed the drain, so
+    its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
   DT). Both, and the battery, are also read each minute. Other models read their USB-C chip
   four times a second, to notice a quick change of cables.
@@ -655,9 +696,10 @@ Chosen:
   read.
   - The mode can only change with nothing attached: as host, the chip lets go of the cable
     for a moment (Rd and Rp off).
-  - Before a reboot or power-off, and after a crash, it goes back to its PORT pin, as stock
-    finds it after power-on. A watchdog reset skips that: stock then keeps the port device
-    only until the chip loses power.
+  - Before a reboot or power-off, and after a crash, it goes back to its PORT pin with Rd
+    and Rp on, as stock finds it after power-on. At a watchdog restart
+    `device/usbc/usbc.c` does that. After a kernel panic nothing does: the chip keeps its
+    registers until it loses power.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
@@ -673,6 +715,9 @@ Chosen:
 - **One beat for the safety nets:** the main loop's 10 s and the Bluetooth thread's look
   in case something was missed fall on whole multiples of 10 s since boot, and the minute's
   reads on one of them, so the CPU wakes once for all of them.
+- **The cells' SPI with DMA** (`device/dts/spi-dma.dtsi`, as in the SoC's own DT; leaven
+  and stock leave it out): one interrupt per 40-cell frame instead of about 40. With only
+  USB in use, the CPU was woken about half as often.
 - **Asking the radio chip about links** soon after a link comes, then hourly instead of
   each 10 s: with quiet links that was all the traffic on its serial line.
 
@@ -685,8 +730,6 @@ Not chosen, for later:
 - **More DDR power-down:** outside cpuidle too, a shorter target residency for RAM_SR, or the
   fast power-down exit. The DDR is already in power-down 97-99% of the time, so less than a
   milliwatt is left, not worth changing kernel defaults.
-- **DMA for the cells:** their SPI has none (as in stock's DT), so each 40-cell frame is
-  about 40 interrupts, now the largest source.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)

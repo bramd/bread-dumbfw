@@ -260,6 +260,19 @@ fn switch_lines(env: &dyn Fn(&str) -> Option<String>, new: &str, active: Option<
     lines
 }
 
+/// The one write a reinstall of the already-active image makes: our variables, and a
+/// fresh count of tries when it is not already zero. The folder is whole (checked just
+/// before), so it is not switched; but the counter may have climbed during a transient
+/// run of failed boots, and leaving it makes the next plain power-on boot stock. Like
+/// `switch_lines`, a successful install restores a bootable state.
+fn reinstall_lines(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let mut lines = script_changes(env);
+    if env("dumbfwtries").as_deref() != Some("0") {
+        lines.push(("dumbfwtries".into(), "0".into()));
+    }
+    lines
+}
+
 /// The folder in use: the environment says, or an older install had just the one.
 fn active_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     if env("testRecoveryButton").as_deref() != Some(OUR_HOOK) {
@@ -286,7 +299,7 @@ pub fn install(src: &str, feed: &dyn Fn()) -> Result<(), String> {
         // Already in use: it can't be replaced in place, only found whole.
         mounted(true, || check_files(&format!("{MNT}/{name}"), &sums, feed)).map_err(|e| format!("{name} is in use and damaged: {e}"))?;
         say!("emmc: {name} is already in use");
-        let changes = script_changes(&getenv);
+        let changes = reinstall_lines(&getenv);
         return if changes.is_empty() { Ok(()) } else { setenv(&changes) };
     }
     copy_image(src, &name, &sums, active.as_deref(), feed)?;
@@ -491,6 +504,39 @@ mod tests {
         assert_eq!(set["dumbfwdir"], "dumbfw-22222222");
         assert_eq!(set["dumbfwold"], "dumbfw-11111111");
         assert_eq!(set["dumbfwtries"], "0");
+    }
+
+    #[test]
+    fn a_reinstall_of_the_active_image_resets_the_tries_when_stuck() {
+        // Stuck on stock: U-Boot's ladder climbed dumbfwtries to 4 and switched dumbfwdir to
+        // dumbfwold. With only one image, both point at it, so reinstalling it finds the
+        // already-in-use branch. The files are intact (a transient load failure, not
+        // damage), so check_files passes; the reinstall must reset the counter or the next
+        // plain power-on boots stock forever.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "4")]));
+        assert_eq!(active_dir(&env).as_deref(), Some("dumbfw-11111111"), "the already-in-use branch is taken");
+        assert!(script_changes(&env).is_empty(), "without the fix the branch wrote nothing at all");
+        assert_eq!(reinstall_lines(&env), [("dumbfwtries".to_string(), "0".to_string())]);
+    }
+
+    #[test]
+    fn a_reinstall_leaves_the_tries_alone_when_they_are_already_zero() {
+        // A healthy reinstall of the active image writes nothing: the counter is already 0
+        // and our variables are already in place.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "0")]));
+        assert!(reinstall_lines(&env).is_empty());
+    }
+
+    #[test]
+    fn a_reinstall_still_writes_script_changes() {
+        // A reinstall does not skip our own variables: a newer boot script lands with it,
+        // alongside the reset of the tries.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3"), ("dumbfwvibrate", "gpio set 59; sleep 0.5; gpio clear 59")]));
+        let lines = reinstall_lines(&env);
+        let set: HashMap<_, _> = lines.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(set["dumbfwvibrate"], VIBRATE);
+        assert_eq!(set["dumbfwtries"], "0");
+        assert_eq!(set.len(), 2, "only the changed variable and the tries: {set:?}");
     }
 
     #[test]

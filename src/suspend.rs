@@ -38,10 +38,16 @@ fn set_alarm(rtc: &File, minutes: u32) -> Option<()> {
     sys::i2c_write_byte(rtc, CONTROL, control | INTCN | A2).ok()
 }
 
+/// INTCN too: without it, as after a power loss, the chip puts 32 kHz on the wake-up line,
+/// an interrupt at each edge.
+fn alarm_off(control: u8) -> u8 {
+    (control & !A2) | INTCN
+}
+
 /// Off, and its line high again: the next alarm only wakes by pulling it low.
-fn clear_alarm(rtc: &File) -> Option<()> {
+pub fn clear_alarm(rtc: &File) -> Option<()> {
     let control = sys::i2c_read_byte(rtc, CONTROL)?;
-    sys::i2c_write_byte(rtc, CONTROL, control & !A2).ok()?;
+    sys::i2c_write_byte(rtc, CONTROL, alarm_off(control)).ok()?;
     let status = sys::i2c_read_byte(rtc, STATUS)?;
     sys::i2c_write_byte(rtc, STATUS, status & !A2).ok()
 }
@@ -95,5 +101,11 @@ mod tests {
         assert_eq!(later(0x30, 0x19, 1439), Some((0x29, 0x19)));
         // 12-hour mode, and a chip that doesn't answer well.
         assert_eq!((later(0x30, 0x47, 2), later(0xff, 0xff, 2), later(0x60, 0x01, 2)), (None, None, None));
+    }
+
+    #[test]
+    fn alarm_off_quiets_the_wake_line() {
+        // As after a power loss, and with the alarm on.
+        assert_eq!((alarm_off(0x18), alarm_off(INTCN | A2)), (0x1c, INTCN));
     }
 }

@@ -19,6 +19,7 @@ pub mod op {
     pub const SET_CONNECTABLE: u16 = 0x0007;
     pub const SET_BONDABLE: u16 = 0x0009;
     pub const SET_SIMPLE_PAIRING: u16 = 0x000b;
+    pub const SET_LE: u16 = 0x000d;
     pub const SET_CLASS: u16 = 0x000e;
     pub const SET_NAME: u16 = 0x000f;
     pub const ADD_UUID: u16 = 0x0010;
@@ -32,6 +33,7 @@ pub mod op {
     pub const CONFIRM_REFUSE: u16 = 0x001d;
     pub const SET_SECURE_CONNECTIONS: u16 = 0x002d;
     pub const GET_CONNECTION_INFO: u16 = 0x0031;
+    pub const SET_DEF_SYSTEM_CONFIG: u16 = 0x004c;
 }
 
 /// Management events. After each comes the peer: address and address type, 7 bytes.
@@ -338,8 +340,9 @@ pub const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
 /// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
 /// which may NOT be used.)
 const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
-/// What every link asks: best effort, 10 ms at most between turns.
-const LATENCY_US: u32 = 10_000;
+/// What every link asks: best effort, 10 ms at most between turns. (The chip polls every
+/// 10 ms whatever is asked: 20, 25 and 40 ms measured the same.)
+pub const LATENCY_US: u32 = 10_000;
 const TOKEN_RATE: u32 = 8000;
 
 /// What keeps a second device from slowing the first. Not part of the link log: it must
@@ -373,6 +376,42 @@ impl LinkTuning {
             let _ = hci_command(&self.0, FLOW_SPEC, &flow);
         }
     }
+}
+
+/// We lead every link. The kernel's link mode, HCI_LM_ACCEPT | HCI_LM_MASTER: no role
+/// switch when we call, the lead asked for when a device calls.
+const LINK_MODE_LEAD: u32 = 0x8001;
+/// The chip's default link policy: hold and sniff, no role switch. Each power-on, the kernel
+/// writes its own, with role switch. Ours stays because `lead` runs after the firmware load,
+/// while the chip is still up from the kernel's setup, so `SET_POWERED` doesn't run that again.
+/// A power-on without `lead` before it would bring role switch back.
+const LINK_POLICY_LEAD: u32 = 0x0006;
+
+pub fn lead(device: u16) -> io::Result<()> {
+    let s = hci_raw(device)?;
+    // hci_dev_req: the device, then at 4 the option.
+    const HCISETLINKPOL: u32 = 0x4004_48e1;
+    const HCISETLINKMODE: u32 = 0x4004_48e2;
+    for (request, option) in [(HCISETLINKMODE, LINK_MODE_LEAD), (HCISETLINKPOL, LINK_POLICY_LEAD)] {
+        let mut req = [0u8; 8];
+        req[..2].copy_from_slice(&device.to_le_bytes());
+        req[4..].copy_from_slice(&option.to_le_bytes());
+        check(unsafe { libc::ioctl(s.as_raw_fd(), request as _, req.as_ptr()) })?;
+    }
+    Ok(())
+}
+
+/// Page scan as the kernel's defaults (mgmt_config.c): standard, not interlaced; every
+/// 2.56 s (R2) instead of 1.28 s; for 11.25 ms, the shortest. In slots of 0.625 ms.
+const PAGE_SCAN: [(u16, u16); 3] = [(0x0000, 0), (0x0001, 0x1000), (0x0002, 0x0012)];
+pub const PAGE_SCAN_TEXT: &str = "standard, every 2560 ms for 11.25 ms";
+
+/// SET_DEF_SYSTEM_CONFIG's parameters: type, length and value of each.
+pub fn page_scan_config() -> Vec<u8> {
+    PAGE_SCAN.iter().flat_map(|&(kind, value)| {
+        let ([k0, k1], [v0, v1]) = (kind.to_le_bytes(), value.to_le_bytes());
+        [k0, k1, 2, v0, v1]
+    }).collect()
 }
 
 pub fn link(device: u16, address: &str) -> io::Result<Link> {
@@ -529,6 +568,12 @@ mod tests {
     fn link_tuning_is_what_was_measured() {
         assert_eq!(ONE_SLOT, 0x3318);
         assert_eq!(LATENCY_US, 10_000);
+        assert_eq!((LINK_MODE_LEAD, LINK_POLICY_LEAD), (0x8001, 0x0006));
+    }
+
+    #[test]
+    fn page_scan_defaults() {
+        assert_eq!(page_scan_config(), [0, 0, 2, 0, 0, 1, 0, 2, 0, 0x10, 2, 0, 2, 0x12, 0]);
     }
 
     #[test]

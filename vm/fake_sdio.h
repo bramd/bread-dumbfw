@@ -34,6 +34,9 @@ static struct sdio_func fake_func = { .vendor = 0x02df, .device = 0x9141, .card 
 static u8 fake_regs[256];
 static u32 fake_want = 16, fake_chunks;
 static bool fake_payload, fake_done, fake_bad, fake_erred;
+/* The answer to a command, once the firmware runs: waits on the command port. */
+static u8 fake_answer[16];
+static bool fake_answered;
 
 static void sdio_claim_host(struct sdio_func *f) { }
 static void sdio_release_host(struct sdio_func *f) { }
@@ -49,6 +52,9 @@ static u8 sdio_readb(struct sdio_func *f, u32 addr, int *err)
 	case 0xf9: return fake_want >> 8;
 	case 0xe8: return fake_done ? 0xdc : 0;
 	case 0xe9: return fake_done ? 0xfe : 0;
+	case 0x0c: return fake_answered ? 0x40 : 0;
+	case 0xc0: return fake_answered ? sizeof(fake_answer) : 0;
+	case 0xc1: return 0;
 	}
 	return fake_regs[addr];
 }
@@ -60,7 +66,7 @@ static void sdio_writeb(struct sdio_func *f, u8 value, u32 addr, int *err)
 		memset(fake_regs, 0, sizeof(fake_regs));
 		fake_want = 16;
 		fake_chunks = 0;
-		fake_payload = fake_done = fake_bad = fake_erred = false;
+		fake_payload = fake_done = fake_bad = fake_erred = fake_answered = false;
 	} else if (addr > 0xff) {
 		*err = -EIO;
 	} else {
@@ -74,6 +80,14 @@ static int sdio_writesb(struct sdio_func *f, u32 addr, void *data, int len)
 
 	while (fake_hang)
 		msleep(1000);
+	/* A command to the running firmware: answered with its code and result 0. */
+	if (addr == 0x18000 && fake_done && len >= 256) {
+		memset(fake_answer, 0, sizeof(fake_answer));
+		fake_answer[2] = 1;
+		put_unaligned_le16(get_unaligned_le16(data + 4) | 0x8000, fake_answer + 4);
+		fake_answered = true;
+		return 0;
+	}
 	if (addr != 0x10000 || fake_done || fake_bad || len < fake_want)
 		return -EIO;
 	if (++fake_chunks == 5 && !fake_erred) {
@@ -94,5 +108,14 @@ static int sdio_writesb(struct sdio_func *f, u32 addr, void *data, int len)
 	} else {
 		fake_bad = true;
 	}
+	return 0;
+}
+
+static int sdio_readsb(struct sdio_func *f, void *data, u32 addr, int len)
+{
+	if (addr != 0x18000 || !fake_answered || len < sizeof(fake_answer))
+		return -EIO;
+	memcpy(data, fake_answer, sizeof(fake_answer));
+	fake_answered = false;
 	return 0;
 }
