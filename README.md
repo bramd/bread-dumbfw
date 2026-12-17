@@ -660,6 +660,8 @@ Chosen:
   second fewer while no key is used. The controller holds PC3 low while any key is down, and
   a second key doesn't change it (measured on the BI 40X), so the driver polls every 20 ms
   while keys are in use, until 200 ms without events.
+  - The controller itself draws little: holding it in reset barely changed the drain, so
+    its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
   DT). Both, and the battery, are also read each minute. Other models read their USB-C chip
   four times a second, to notice a quick change of cables.
