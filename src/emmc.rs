@@ -23,6 +23,10 @@ const REQUIRED: [&str; 3] = ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.
 const STOCK_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run bootToOSNormal; fi";
 const OUR_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run testDumbfw; fi";
 
+/// `boot` on the cells at power-on, as stock's bootToOSNormal shows `Starting` with its own
+/// U-Boot command, before the kernel loads. Base64 of the cells ⠃⠕⠕⠞.
+const MESSAGE: &str = "brdisp message 0 AxUVHg==; brdisp enable 0";
+
 /// The vibration motor at power-on, shorter than stock's own `vibrate250` on its normal boot,
 /// which ours replaces. U-Boot waits for it: the time adds to the boot.
 const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
@@ -38,14 +42,15 @@ const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
 ///   predates folders per image and only resets the tries.
 /// - `dumbfwold` always names a folder, if need be the active one, so its tries never load
 ///   from the partition's root.
-/// - Only commands the stock U-Boot already ran for us (test -lt, setexpr, saveenv): a script
-///   error here would stop a plain power-on in U-Boot.
+/// - Only commands the stock U-Boot already ran on a plain power-on (test -lt, setexpr,
+///   saveenv, brdisp, gpio): a script error here would stop it in U-Boot.
 pub fn env_script() -> Vec<(&'static str, &'static str)> {
     vec![
         // The RAM disk first: stock's own root has a zImage and dtb, but none.
         ("dumbfwload", "fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && fatload mmc 0:2 0x21000000 ${dumbfwdir}/${dtb_name} && fatload mmc 0:2 0x22000000 ${dumbfwdir}/zImage && bootz 0x22000000 0x23000000 0x21000000"),
+        ("dumbfwmessage", MESSAGE),
         ("dumbfwvibrate", VIBRATE),
-        ("bootToDumbfw", "run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc dumbfwdir=${dumbfwdir}; run dumbfwload"),
+        ("bootToDumbfw", "run dumbfwmessage; run dumbfwvibrate; setenv bootargs mem=${mem} ${console} ${partitions} boot_type_addr=${boot_type_addr} cells_model=${cells_model} root=/dev/ram0 ro rootwait dumbfwsrc=emmc dumbfwdir=${dumbfwdir}; run dumbfwload"),
         ("testDumbfw", "if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; if test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi; run bootToOSNormal"),
         ("testRecoveryButton", OUR_HOOK),
     ]
@@ -393,6 +398,24 @@ mod tests {
         e
     }
 
+    fn base64(bytes: &[u8]) -> String {
+        const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | ((b as u32) << (16 - 8 * i)));
+            for i in 0..4 {
+                out.push(if i <= chunk.len() { ABC[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn base64_as_stock_writes_its_messages() {
+        // startingMsg in stock's environment: ⡎⠞⠁⠗⠞⠊⠝⠛, "Starting".
+        assert_eq!(base64(&[0x4e, 0x1e, 0x01, 0x17, 0x1e, 0x0a, 0x1d, 0x1b]), "Th4BFx4KHRs=");
+    }
+
     #[test]
     fn hook_changes_only_the_plain_power_on() {
         assert_eq!(STOCK_HOOK.replace("run bootToOSNormal; fi", "run testDumbfw; fi"), OUR_HOOK);
@@ -403,7 +426,10 @@ mod tests {
         let env: HashMap<_, _> = env_script().into_iter().collect();
         assert!(env["bootToDumbfw"].contains("boot_type_addr=${boot_type_addr}"));
         assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc dumbfwdir=${dumbfwdir};"));
-        assert!(env["bootToDumbfw"].starts_with("run dumbfwvibrate; "));
+        assert!(env["bootToDumbfw"].starts_with("run dumbfwmessage; run dumbfwvibrate; "));
+        // As stock's bootToOSNormal: the message, then the cells on.
+        let cells = [0x03, 0x15, 0x15, 0x1e]; // ⠃⠕⠕⠞
+        assert_eq!(env["dumbfwmessage"], format!("brdisp message 0 {}; brdisp enable 0", base64(&cells)));
         assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
         let test = env["testDumbfw"];
         assert!(test.starts_with("if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; "));

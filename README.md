@@ -735,8 +735,8 @@ Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as
 The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
 then on:
 
-- **Power on** vibrates for 0.125 s (stock: 0.25 s) and boots dumbfw from the eMMC in about
-  a second, without a stick.
+- **Power on** shows `boot` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
+  both from U-Boot, and boots dumbfw from the eMMC in about a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
