@@ -10,9 +10,9 @@ use crate::{partition, text_cells};
 pub const SLOTS: usize = 5;
 /// On the cells while connected, until the screen reader sends braille.
 pub const FALLBACK: &str = "braille display";
-/// Bluetooth devices connected at a time: the active one, and one more that stays connected
-/// in the background, its braille kept, so that going back to it is instant.
-pub const CONNECTIONS: usize = 2;
+/// Bluetooth devices connected at a time: the active one, and two more that stay connected
+/// in the background, their braille kept, so that going back to one is instant.
+pub const CONNECTIONS: usize = 3;
 /// A screen reader gets this long to send braille. Until then its connection counts as in use.
 const SETTLING: f64 = 30.0;
 /// Pairing stops by itself after this.
@@ -214,9 +214,8 @@ impl Hosts {
         self.hosts[target.index()].protocol
     }
 
-    /// In every slot it is in.
     pub fn set_device_connected(&mut self, address: &str, connected: bool, now: f64) {
-        for slot in self.slots_of(address) {
+        if let Some(slot) = self.slot_of(address) {
             self.set_connected(slot, connected);
             self.hosts[slot.index()].since = now;
         }
@@ -234,8 +233,8 @@ impl Hosts {
         self.active_address() == Some(address) || others.len() < CONNECTIONS
     }
 
-    /// How much a connected device should stay when a third one comes: 2 for the active slot's,
-    /// 1 for one a screen reader uses or that just connected, 0 for one that sits idle.
+    /// How much a connected device should stay when one too many comes: 2 for the active
+    /// slot's, 1 for one a screen reader uses or that just connected, 0 for one that sits idle.
     pub fn keep(&self, address: &str, now: f64) -> u8 {
         let active = match self.active {
             Target::Slot(s) => self.devices[s].as_ref().is_some_and(|d| d.address == address),
@@ -251,7 +250,7 @@ impl Hosts {
     /// The slot to go to for a device that connected by itself. None if it is the active one,
     /// while a PC is in use on USB or another device in the active slot, and while pairing.
     pub fn taken_over_by(&self, address: &str, now: f64) -> Option<Target> {
-        let slots = self.slots_of(address);
+        let slot = self.slot_of(address);
         let in_use = match self.active {
             Target::Usb => self.connected(Target::Usb),
             Target::Slot(s) => {
@@ -260,7 +259,7 @@ impl Hosts {
                 other && h.connected && (h.wrote || now - h.since < SETTLING)
             }
         };
-        if in_use || self.pairing.is_some() || slots.contains(&self.active) { None } else { slots.first().copied() }
+        if in_use || self.pairing.is_some() || slot == Some(self.active) { None } else { slot }
     }
 
     /// Whether a PC that is plugged in may take over: not from a device that is connected,
@@ -316,12 +315,20 @@ impl Hosts {
         self.pairing.take().is_some()
     }
 
-    /// A device has paired; returns whether we were still waiting for one.
+    /// A device has paired; returns whether we were still waiting for one. A device in
+    /// another slot moves: one slot per device.
     pub fn paired(&mut self, address: &str, name: &str, key: LinkKey) -> bool {
         let Some((slot, _)) = self.pairing.take() else { return false };
-        let connected = self.slots_of(address).first().is_some_and(|&s| self.connected(s));
+        match self.slot_of(address) {
+            // Its connection and braille move along.
+            Some(old) => {
+                let host = std::mem::replace(&mut self.hosts[old.index()], Host::new());
+                self.devices[old.index()] = None;
+                self.hosts[slot] = host;
+            }
+            None => self.set_connected(Target::Slot(slot), false),
+        }
         self.devices[slot] = Some(Device::new(address, name));
-        self.set_connected(Target::Slot(slot), connected);
         self.keys.retain(|k| k.0 != address);
         self.keys.push((address.into(), key));
         true
@@ -334,7 +341,7 @@ impl Hosts {
 
     /// The device has ended the pairing.
     pub fn remove_device(&mut self, address: &str) {
-        for slot in self.slots_of(address) {
+        if let Some(slot) = self.slot_of(address) {
             self.set_connected(slot, false);
             self.devices[slot.index()] = None;
         }
@@ -355,9 +362,9 @@ impl Hosts {
         &self.keys
     }
 
-    /// Every slot this device is in.
-    pub fn slots_of(&self, address: &str) -> Vec<Target> {
-        (0..SLOTS).filter(|&s| self.devices[s].as_ref().is_some_and(|d| d.address == address)).map(Target::Slot).collect()
+    /// The slot this device is in: pairing moves it, so there is one at most.
+    pub fn slot_of(&self, address: &str) -> Option<Target> {
+        (0..SLOTS).find(|&s| self.devices[s].as_ref().is_some_and(|d| d.address == address)).map(Target::Slot)
     }
 
     /// Of the device in the active slot, if we have its key.
@@ -648,17 +655,26 @@ mod tests {
         }
         let known = |h: &Hosts| h.keys().iter().map(|k| k.0.clone()).collect::<Vec<_>>();
         assert_eq!((known(&h), h.active_address()), (vec![B.into(), A.into()], Some(A)));
-        assert_eq!(h.slots_of(A), [Slot(0), Slot(2)]);
+        // Paired again in another slot: it moved.
+        assert_eq!((h.slot_of(A), h.devices[0].is_none()), (Some(Slot(2)), true));
         let back = Hosts::from_text(&h.to_text());
         assert!(back.keys == h.keys && back.devices == h.devices);
         h.start_pairing(0, 0.0);
         assert_eq!((known(&h).len(), h.active_address()), (2, None));
-        h.set_connected(Slot(2), true);
+        h.set_device_connected(A, true, 50.0);
+        h.write(Slot(2), 0, &[1]);
         assert!(h.paired(A, "PC", KEY) && h.connected(Slot(0))); // it already was
+        assert_eq!((h.slot_of(A), h.connected(Slot(2))), (Some(Slot(0)), false));
+        // Its braille and time move along: with another slot active it is in use, not the
+        // first to go.
+        assert_eq!((h.hosts[0].wrote, h.hosts[0].since, h.hosts[2].wrote), (true, 50.0, false));
+        h.select(Slot(1));
+        assert_eq!(h.keep(A, 100.0), 1);
+        h.select(Slot(0));
         assert!(h.set_name(A, "laptop") && !h.set_name(A, "laptop") && !h.set_name("", "x"));
         assert_eq!(h.device_name(), Some("laptop"));
         h.remove_device(A);
-        assert_eq!((known(&h), h.connected(Slot(0)), h.slots_of(A)), (vec![B.to_string()], false, vec![]));
+        assert_eq!((known(&h), h.connected(Slot(0)), h.slot_of(A)), (vec![B.to_string()], false, None));
         h.start_pairing(1, 0.0);
         assert!(h.keys().is_empty());
         // Without a key, or with a damaged one, there is nothing to connect with.
@@ -670,35 +686,37 @@ mod tests {
     fn devices_that_connect_by_themselves() {
         let mut h = Hosts::default();
         const C: &str = "00:00:5E:00:53:0C";
-        for (slot, address) in [(0, A), (1, B), (2, A), (3, C)] {
+        const D: &str = "00:00:5E:00:53:0D";
+        for (slot, address) in [(0, A), (1, B), (3, C), (4, D)] {
             h.start_pairing(slot, 0.0);
             h.paired(address, "PC", KEY);
         }
-        h.select(Slot(4));
+        h.select(Usb); // not connected: nobody in use
         assert!(h.may_connect(A, 100.0) && h.may_connect(B, 100.0));
         assert_eq!((h.taken_over_by(A, 100.0), h.taken_over_by(B, 100.0)), (Some(Slot(0)), Some(Slot(1))));
         h.set_device_connected(A, true, 100.0);
-        assert!(h.connected(Slot(0)) && h.connected(Slot(2)));
+        assert!(h.connected(Slot(0)));
         assert!(h.may_connect(A, 110.0)); // again: the old connection may be dead
-        // Room for a second, in the background.
-        assert!(h.may_connect(B, 110.0));
+        // Room for two more, in the background.
+        assert!(h.may_connect(B, 110.0) && h.may_connect(C, 110.0));
         h.set_device_connected(B, true, 110.0);
-        // A third: their screen readers get some time to start, and then keep the connections.
-        assert!(!h.may_connect(C, 120.0) && h.may_connect(C, 141.0));
+        h.set_device_connected(C, true, 110.0);
+        // A fourth: their screen readers get some time to start, and then keep the connections.
+        assert!(!h.may_connect(D, 120.0) && h.may_connect(D, 141.0));
         h.write(Slot(0), 0, &[1]);
-        assert!(h.may_connect(C, 141.0));
-        // If one has to go for C: B, idle, before A, in use.
-        assert_eq!((h.keep(A, 141.0), h.keep(B, 141.0), h.keep(C, 141.0)), (1, 0, 0));
+        h.write(Slot(3), 0, &[1]);
+        assert!(h.may_connect(D, 141.0));
+        // If one has to go for D: B, idle, before A and C, in use.
+        assert_eq!((h.keep(A, 141.0), h.keep(B, 141.0), h.keep(C, 141.0), h.keep(D, 141.0)), (1, 0, 1, 0));
         h.write(Slot(1), 0, &[1]);
-        assert!(!h.may_connect(C, 141.0));
+        assert!(!h.may_connect(D, 141.0));
         h.select(Slot(1)); // now we want it
         assert_eq!((h.keep(A, 141.0), h.keep(B, 141.0)), (1, 2));
         assert!(h.may_connect(B, 131.0));
         assert_eq!(h.taken_over_by(B, 131.0), None);
-        h.select(Slot(2));
-        assert_eq!(h.taken_over_by(A, 131.0), None); // also in this slot
         // Not from a device in use: let in while the reader was free, it may not take over.
-        // Slot 2's own braille never came, so there it may.
+        // Slot 2 is empty, so there it may.
+        h.select(Slot(2));
         assert_eq!(h.taken_over_by(B, 131.0), Some(Slot(1)));
         h.select(Slot(0));
         assert_eq!(h.taken_over_by(B, 131.0), None);

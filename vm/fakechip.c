@@ -9,8 +9,10 @@
  * protocol instead, as an iPhone: it sends VoiceOver's identifier, writes "p2" with report
  * 0x20 on the interrupt channel, and while a key is down writes the report's two button bytes.
  * Files that make something happen: CRASH, the running chip is deaf until its power has been
- * off; PHONE, with "later" the phone waits for this; LEAVE, the phone disconnects; COME, it
- * connects again; UNPLUG, it ends the pairing. With a 2 after it, the second phone.
+ * off; PHONE, with "later" the phone waits for this; LEAVE, the phone disconnects; LOST, its
+ * link times out; COME, it calls, which only works while the reader has page scan on;
+ * FORGET, it drops its key for the reader; UNPLUG, it ends the pairing. With a 2 after it,
+ * the second phone.
  * Usage: fakechip POWER_VALUE_FILE [dead|later] */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -35,6 +37,8 @@ struct radio_reg { __u32 addr, value; };
 #define PHONE "/tmp/fakechip-phone"
 #define LEAVE "/tmp/fakechip-leave"
 #define COME "/tmp/fakechip-come"
+#define LOST "/tmp/fakechip-lost"
+#define FORGET "/tmp/fakechip-forget"
 #define UNPLUG "/tmp/fakechip-unplug"
 #define HELPER_PAYLOAD 256 /* the most in a helper block; firmware has larger ones */
 
@@ -53,12 +57,13 @@ static long long asked_at;
 static unsigned char packet[2048];
 static unsigned packet_len;
 static unsigned char name[248];
-static bool loopback, visible;
+static bool loopback, visible, connectable;
 static int who; /* the phone that this is about: 0 or 1 */
 static struct {
     bool here, pairing, bonded;
     bool opened; /* the channels, not the reader */
     bool coming; /* connects with the key it has */
+    bool forgot; /* has no key for the reader */
     unsigned kernel_cid[3];
     long long opens_at; /* HID, a moment after encryption: the air takes time */
     long long encrypts_at; /* after pairing: late, so that what must wait for it shows */
@@ -293,7 +298,7 @@ static void phone_comes(bool again)
 {
     coming = again;
     if (!again)
-        pairing = bonded = false;
+        pairing = bonded = phones[who].forgot = false;
     event(0x04, (unsigned char[]){1 + who, 2, 3, 4, 5, 6, 0x0c, 2, 0x5a, 1}, 10);
 }
 
@@ -397,7 +402,7 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x040c:
         complete(opcode, someone, 6);
         memset(e + 100, 0x77, 16);
-        e[0] = opcode == 0x040b && !memcmp(p + 6, e + 100, 16) ? 0 : 6;
+        e[0] = opcode == 0x040b && !memcmp(p + 6, e + 100, 16) && !phones[who].forgot ? 0 : 6;
         say("link key %s", e[0] ? "wrong" : "right");
         e[1] = HANDLE;
         if (!coming) {
@@ -483,12 +488,13 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         complete(opcode, name, sizeof name);
         break;
     case 0x0c03: /* reset */
-        visible = phones[0].here = phones[1].here = false;
+        visible = connectable = phones[0].here = phones[1].here = false;
         complete(opcode, zeros, 0);
         break;
     case 0x0c1a:
         complete(opcode, zeros, 0);
         visible = p[0] & 1;
+        connectable = p[0] & 2;
         who = 0;
         if (visible && !phone && !later)
             phone_comes(false);
@@ -562,8 +568,14 @@ static void phones_act(void)
     for (who = 0; who < 2; who++) {
         if (visible && !phone && later && told(PHONE))
             phone_comes(false);
-        if (bonded && !phone && told(COME))
-            phone_comes(true);
+        if (bonded && !phone && told(COME)) {
+            if (connectable)
+                phone_comes(true);
+            else
+                say("phone %d calls, nobody answers", who + 1);
+        }
+        if (told(FORGET))
+            phones[who].forgot = true;
         if (phones[who].encrypts_at && now_ms() >= phones[who].encrypts_at) {
             phones[who].encrypts_at = 0;
             event(0x08, (unsigned char[]){0, HANDLE, 0, 2}, 4);
@@ -579,6 +591,10 @@ static void phones_act(void)
         if (phone && told(LEAVE)) {
             phone = false;
             event(0x05, (unsigned char[]){0, HANDLE, 0, 0x13}, 4);
+        }
+        if (phone && told(LOST)) {
+            phone = false;
+            event(0x05, (unsigned char[]){0, HANDLE, 0, 0x08}, 4);
         }
     }
     who = 0;
