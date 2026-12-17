@@ -403,6 +403,7 @@ static void switch_test(void)
     check_shows(STATUS("⣤", "⣮⣵"), "a routing key ends them, and does nothing else");
     tap(BATTERY_KEY + 3, 50);
     check_says("battery unknown", 2000);
+    tap(63, 50); /* a thumb key: there is no other page */
     sleep_ms(4000);
     check_says("battery unknown", 0); /* longer than other messages */
     tap(MODEL_KEY, 50);

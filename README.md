@@ -150,7 +150,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    braille. Once the link has held for half a second, the reader beeps rising for connected
    and falling for disconnected. Disconnected, the status line returns.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
-   line no key reaches the PC, and any thumb key switches between its two lines:
+   line no key reaches the PC, and the thumb keys go through its two lines: right and next
+   forward, left and previous back.
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
      battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
      names and gaps are shorter.
@@ -165,8 +166,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    nothing else. Other keys for the host go nowhere meanwhile.
 
    **See details** with a routing key above one of these on the first line. They show for
-   10 s. A comma at the end means there is more: any routing key shows that, and then the
-   status line again.
+   10 s. A comma at the end means there is another page: the thumb keys go through them as
+   through the lines. A routing key or Home goes back to the status line.
    - The model: full name, serial number, and the firmware's image on the eMMC, or
      `started from a stick`.
    - The battery: its charge and voltage.

@@ -15,7 +15,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, THUMB_KEYS, VOLUME_UP_CODE};
+use dumbfw::keys::{thumb_forward, Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, VOLUME_UP_CODE};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -90,7 +90,7 @@ struct Shared {
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     message: Option<(String, f64)>, // over everything else, until then
-    more: Vec<String>,              // what a routing key shows after that message
+    pages: Vec<String>,             // of that message, the one shown first
     asked: Option<Switch>,          // the main loop has the chips that know the details
     shown: Option<[u8; 40]>,        // on the cells now
     display_failed: bool,           // the last write
@@ -123,7 +123,7 @@ impl Shared {
             on_status: false,
             line: 0,
             message: None,
-            more: Vec::new(),
+            pages: Vec::new(),
             asked: None,
             shown: None,
             display_failed: false,
@@ -314,21 +314,34 @@ impl Shared {
 
     fn put_message(&mut self, text: &str, until: f64) {
         self.activity();
-        self.more.clear();
+        self.pages.clear();
         self.message = Some((text.into(), until));
         self.refresh();
         wake_main(); // for the time it ends
     }
 
-    /// Facts about the reader: a page, and the others with the routing keys. Not logged, as
-    /// the serial number is one.
+    /// Facts about the reader, in pages for the thumb keys. Not logged, as the serial number
+    /// is one.
     fn details(&mut self, facts: &[String]) {
-        let mut pages = status::pages(facts, cells());
-        if !pages.is_empty() {
-            let first = pages.remove(0);
-            self.put_message(&first, now() + DETAILS);
-            self.more = pages;
+        let pages = status::pages(facts, cells());
+        if let Some(first) = pages.first() {
+            self.put_message(first, now() + DETAILS);
+            self.pages = pages;
         }
+    }
+
+    /// The next or previous page of the message; returns whether it has more than one.
+    fn turn_page(&mut self, forward: bool) -> bool {
+        if self.pages.len() < 2 {
+            return false;
+        }
+        if forward {
+            self.pages.rotate_left(1);
+        } else {
+            self.pages.rotate_right(1);
+        }
+        self.message = Some((self.pages[0].clone(), now() + DETAILS));
+        true
     }
 
     /// The connection in use and its device. The log doesn't get names of devices.
@@ -357,10 +370,8 @@ impl Shared {
 
     /// Any other key pressed on the status; returns whether that changed what it shows.
     fn status_key(&mut self, code: u8) -> bool {
-        if !THUMB_KEYS.contains(&code) {
-            return false;
-        }
-        self.line = (self.line + 1) % status::LINES;
+        let Some(forward) = thumb_forward(code) else { return false };
+        self.line = (self.line + if forward { 1 } else { status::LINES - 1 }) % status::LINES;
         self.message = None;
         true
     }
@@ -1081,14 +1092,14 @@ impl Firmware for Real {
 
     fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
-        // What is under a message can't be seen: a routing key only takes it away, and
-        // other keys go nowhere while it is there.
+        // What is under a message can't be seen: a routing key only takes it away, the thumb
+        // keys turn its pages, and other keys go nowhere while it is there.
         if st.message.as_ref().is_some_and(|m| now() < m.1) {
             if ROUTING_KEYS.contains(&code) {
-                st.message = (!st.more.is_empty()).then(|| (st.more.remove(0), now() + DETAILS));
+                st.message = None;
                 return Press::Taken(true);
             }
-            return Press::Taken(false);
+            return Press::Taken(thumb_forward(code).is_some_and(|forward| st.turn_page(forward)));
         }
         if !st.host_view() {
             return match st.switch_at(code) {
