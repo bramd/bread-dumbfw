@@ -392,10 +392,7 @@ mod tests {
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
     }
 
-    /// Every EEPROM model string bread-model can print (see third_party/leaven's
-    /// bread-model.c and device/drivers/hardware.md) maps to a sound output: none of the
-    /// shipping models is without its only audible feedback. The HumanWare-branded Mantis
-    /// Q40 (`_HWQT40`) shares the QT40 board's piezo with its APH-branded twin `_APHQT40`.
+    /// All models in third_party/leaven's bread-model.c.
     #[test]
     fn every_shipping_model_has_a_route() {
         let models = [
