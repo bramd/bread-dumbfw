@@ -547,6 +547,23 @@ static void bluetooth_chord(void)
     scan(123, 0);
 }
 
+/* Waits until the firmware's log, from where it was read last, says a setting is saved:
+ * until then it refuses to switch Bluetooth again. */
+static int saved(int log)
+{
+    char line[1024];
+    for (long waited = 0; waited <= 10000; waited += 20) {
+        ssize_t n;
+        while ((n = read(log, line, sizeof line - 1)) >= 0 || errno == EPIPE) {
+            line[n < 0 ? 0 : n] = 0;
+            if (strstr(line, "settings: saved BluetoothEnabled"))
+                return 1;
+        }
+        sleep_ms(20);
+    }
+    return 0;
+}
+
 static void volume_up(int buttons)
 {
     struct input_event ev[] = {
@@ -857,15 +874,16 @@ static void slots_test(int buttons)
     braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠝");
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
+    int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
+    lseek(log, 0, SEEK_END);
     /* With Home and volume down: off goes to usb, whose PC has the routing keys. */
     for (int i = 0; i < 40; i++) {
         bluetooth_chord();
-        switched += display_matches(off, 3000);
-        sleep_ms(200); /* saving */
+        switched += display_matches(off, 3000) && saved(log);
         bluetooth_chord();
-        switched += display_matches(on, 3000);
-        sleep_ms(200);
+        switched += display_matches(on, 3000) && saved(log);
     }
+    close(log);
     check(switched == 80, "bluetooth off and on 40 times", NULL);
     home_command(4, 100);
     sleep_ms(3500);
