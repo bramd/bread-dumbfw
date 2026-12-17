@@ -80,7 +80,7 @@ struct Shared {
     last_key_report: Option<(String, Vec<u8>)>, // the last of those
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
-    cue: Option<sound::Cue>, // for the main loop to play
+    cues: Vec<sound::Cue>, // for the main loop to play
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
     hosts_on_disk: Option<String>, // as read at boot or last saved: the same again isn't written; None when unknown
@@ -113,7 +113,7 @@ impl Shared {
             last_key_report: None,
             holding: None,
             presses: 0,
-            cue: None,
+            cues: Vec::new(),
             hosts: Hosts::default(),
             hosts_due: None,
             hosts_on_disk: Some(Hosts::default().to_text()),
@@ -576,6 +576,12 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
     }
 }
 
+/// Heard only when the user switches Bluetooth, not at the start or around deep sleep.
+fn bluetooth_cue(on: bool) {
+    fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
+    wake_main();
+}
+
 fn toggle_bluetooth() {
     let mut st = fw().state.lock().unwrap();
     if let Some(text) = st.no_bluetooth() {
@@ -585,6 +591,7 @@ fn toggle_bluetooth() {
         return with_chip(&mut st, STARTING_TEXT, || {
             if turn_on_bluetooth() {
                 notice("bluetooth on");
+                bluetooth_cue(true);
                 save_bluetooth_on();
             }
         });
@@ -596,6 +603,7 @@ fn toggle_bluetooth() {
         fw().state.lock().unwrap().settings.bluetooth = false;
         to_usb();
         notice("bluetooth off");
+        bluetooth_cue(false);
         save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth off");
     });
 }
@@ -668,7 +676,7 @@ impl bthid::Reader for Bluetooth {
         if !st.hosts.slots_of(address).contains(&st.hosts.active()) {
             return;
         }
-        st.cue = Some(if connected { sound::Cue::Connected } else { sound::Cue::Disconnected });
+        st.cues.push(if connected { sound::Cue::BluetoothConnected } else { sound::Cue::BluetoothDisconnected });
         wake_main();
         // A message stays its 3 s, and the last one when the reader stops.
         let message = st.message.take();
@@ -852,6 +860,9 @@ fn toggle_airplane() {
         }
         let text = if on { "airplane mode on" } else { "airplane mode off" };
         notice(text);
+        if on && chip_on {
+            bluetooth_cue(false);
+        }
         let shown_until = now() + 3.0;
         save(settings::AIRPLANE, |s| s.airplane, text);
         if !restart {
@@ -860,6 +871,7 @@ fn toggle_airplane() {
         if !switch_chip(true) {
             return notice("bluetooth failed");
         }
+        bluetooth_cue(true);
         // After the message about airplane mode, and without keeping the chip busy.
         std::thread::spawn(move || {
             msleep(((shown_until - now()).max(0.0) * 1000.0) as u64);
@@ -1327,7 +1339,7 @@ fn test_deep_sleep(rtc: &File, gauge: Option<&File>) {
 fn power_off(why: &str, route: Option<sound::Route>) {
     announce(why);
     // Heard as soon as the hold counts, so the button can be let go.
-    play_and_wait(route, sound::Cue::Disconnected);
+    play_and_wait(route, sound::Cue::PowerOff);
     finish_up();
     feed_watchdog();
     let e = sys::power_off();
@@ -1507,7 +1519,7 @@ fn main() {
     }
     keys.map[VOLUME_UP_SCAN] = VOLUME_UP_CODE;
     let route = sound::route(model.eeprom);
-    // In the background: USB doesn't wait for it. No sound at start-up, only for connections.
+    // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
@@ -1594,6 +1606,7 @@ fn main() {
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
+    let mut charger_cue = sound::ChargerCue::default();
     let mut last_attach = -2;
     // A read of the USB-C chip that failed: the last state holds until the next beat.
     let mut usbc_retry = false;
@@ -1845,12 +1858,14 @@ fn main() {
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
             if let Some(b) = &beeper {
-                let _ = b.send(if usb_up { sound::Cue::Connected } else { sound::Cue::Disconnected });
+                let _ = b.send(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
             }
         }
-        settling = (connected && !usb_up) || usb_up != beeped_up;
-        if let (Some(b), Some(cue)) = (&beeper, fw().state.lock().unwrap().cue.take()) {
-            let _ = b.send(cue);
+        let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
+        if let Some(b) = &beeper {
+            for cue in cues {
+                let _ = b.send(cue);
+            }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
         let held = (keys.home_down && keys.home_alone && !keys.home_used && now() - keys.home_since >= 2.0)
@@ -2035,6 +2050,12 @@ fn main() {
                 st.sleep.charging(now());
             }
         }
+        // Not without the interrupt: the power is then known up to a minute late.
+        let cue = charger_cue.step(now(), power_now.filter(|_| charger_irq.is_some()), usb_up);
+        if let (Some(b), Some(cue)) = (&beeper, cue) {
+            let _ = b.send(cue);
+        }
+        settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
         let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));
         let step_over = power_test.as_ref().is_some_and(|t| t.over(now()));
         if let Some(t) = power_test.as_mut().filter(|t| t.sample_due(now())) {

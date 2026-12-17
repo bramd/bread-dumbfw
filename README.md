@@ -158,8 +158,10 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
-   braille. Once the link has held for half a second, the reader beeps rising for connected
-   and falling for disconnected. Disconnected, the status line returns.
+   braille. Once the link has held for half a second, the reader plays two rising notes for
+   connected and two falling ones for disconnected. Disconnected, the status line returns.
+   A charger gives a chord 3 s after it is plugged in, and a lower one when it is
+   unplugged; a computer only has its USB notes.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its two lines: right and next
    forward, left and previous back.
@@ -228,7 +230,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      Bluetooth goes on. When a device has disconnected, the reader waits, as calling it at
      once could wake a PC that just went to sleep. Choosing the slot again calls it, and so
      does any key except volume, Home and what is pressed with Home.
-   - The reader beeps as with USB when the device in use connects or disconnects.
+   - The reader plays three rising notes when the device in use connects and three falling
+     ones when it disconnects. Switching Bluetooth on gives the same high note twice, off
+     the same low note twice, also by airplane mode.
    - Two Bluetooth devices can be connected at a time, besides USB: the one in use, and one
      in the background. The background one gets no keys, but its braille is kept, so going
      back to it is instant.
@@ -265,7 +269,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 7. **Hold Home for 2 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
    leaven's own mapping of that key.
-8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
+8. **Hold power for 3 s** to switch the reader off: two quick low notes say it can be let
    go. Pressing power again starts stock.
 
 The reader also stops by itself:
@@ -569,7 +573,8 @@ services they ask for.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
-  ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`.
+  ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
+  marimba-like notes itself; the piezo plays them as plain beeps, and of a chord the top note.
 - **Power-off:** stock's kernel powers off by resetting into the bootloader, which writes
   `0xA5000001` to the shutdown controller (`shutdowncmd`), or boots stock in charge mode when
   USB power is present. We write that register directly.
@@ -601,7 +606,7 @@ Known limits:
   keypad driver delivers in the same 20 ms poll cancel out.
 - Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
   beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
-  names.
+  names. They have no charger sounds, as they read the charger only each minute.
 - BRLTTY is not tested on a real Linux host.
 
 ### Boot time
@@ -620,7 +625,7 @@ Chosen:
   kernel waits for built-in drivers before it starts the firmware. dumbfw loads the
   module in the background at once, and a beep waits up to 3 s for the card. Module
   support makes the kernel 95 KB bigger, the module adds 29 KB to the RAM disk.
-- No start-up sound: only connecting and disconnecting beep.
+- No start-up sound.
 - Pseudo terminals, JFS, GPT partitions and SysV IPC are left out.
 
 Reading from the stick and unpacking, in ms (kernel 6.2 MB, RAM disk 2.5 MB):
