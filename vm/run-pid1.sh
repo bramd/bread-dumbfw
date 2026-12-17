@@ -167,6 +167,7 @@ make_stick
 mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run slots $with_profile
 want 'dumbfw: bluetooth: trace on' "$log"
+want 'dumbfw: slots: usb active' "$log"
 debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
 printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt3 06:05:04:03:02:02 secret two\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\nkey 06:05:04:03:02:02 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
 # Two connections at a time: the first stays connected in the background while the
