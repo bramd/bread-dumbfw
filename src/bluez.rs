@@ -381,8 +381,10 @@ impl LinkTuning {
 /// We lead every link. The kernel's link mode, HCI_LM_ACCEPT | HCI_LM_MASTER: no role
 /// switch when we call, the lead asked for when a device calls.
 const LINK_MODE_LEAD: u32 = 0x8001;
-/// The link policy the kernel writes as the chip's default at each power-on: hold and
-/// sniff, no role switch.
+/// The chip's default link policy: hold and sniff, no role switch. Each power-on, the kernel
+/// writes its own, with role switch. Ours stays because `lead` runs after the firmware load,
+/// while the chip is still up from the kernel's setup, so `SET_POWERED` doesn't run that again.
+/// A power-on without `lead` before it would bring role switch back.
 const LINK_POLICY_LEAD: u32 = 0x0006;
 
 pub fn lead(device: u16) -> io::Result<()> {

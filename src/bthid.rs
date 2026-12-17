@@ -782,7 +782,6 @@ impl Session {
         up.next().or(known).map_or(format!("link {handle}"), |a| self.reader.label(a))
     }
 
-    /// Logs what the chip says about links: news at once, answers to `diagnose` together.
     /// The monitor socket, and counting the packets sent, wake this thread for every packet:
     /// only for a trace.
     fn trace(&mut self) {
@@ -796,6 +795,7 @@ impl Session {
         }
     }
 
+    /// Logs what the chip says about links: news at once, answers to `diagnose` together.
     fn link_events(&mut self) {
         let Some(links) = &self.links else { return };
         let mut notes = Vec::new();
@@ -828,9 +828,9 @@ impl Session {
                 }
                 linklog::Note::Gone { handle } => self.known_links.retain(|l| l.0 != handle),
                 // Only for a device in a slot, so others nearby can't fill the log. When we
-                // called, "not reached" says it already.
+                // called, "not reached" says it already; 02 is a call we cancelled.
                 linklog::Note::Failed { address, status } => {
-                    if self.reader.wanted().keys.iter().any(|k| k.0 == address) && self.client(&address).is_none() {
+                    if status != 0x02 && self.reader.wanted().keys.iter().any(|k| k.0 == address) && self.client(&address).is_none() {
                         say_seldom!("bluetooth: {} link failed, status {status:02x}", self.reader.label(&address));
                     }
                 }
