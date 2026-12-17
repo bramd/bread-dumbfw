@@ -813,7 +813,7 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except kernel code and device trees (`device/drivers/`,
-`device/radio/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
+`device/radio/`, `device/usbc/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
 `device/drivers/` comes from leaven; see its `README.md`. The built dumbfw and Bluetooth
 tester images also have Laird's Bluetooth firmware, with the licences from its release next
 to it. NXP's may not allow distributing it.
