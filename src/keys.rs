@@ -24,6 +24,10 @@ pub const SPACE_CODE: u8 = 10;
 pub const DOTS: std::ops::RangeInclusive<u8> = 2..=9;
 /// HumanWare codes of the thumb keys: previous, left, right, next.
 pub const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
+/// Where a thumb key goes on the status line: right and next forward, left and previous back.
+pub fn thumb_forward(code: u8) -> Option<bool> {
+    THUMB_KEYS.contains(&code).then(|| code >= THUMB_KEYS.start() + 2)
+}
 /// HumanWare codes of the routing keys, from the left.
 pub const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 /// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
@@ -462,6 +466,11 @@ mod tests {
 
     fn key(k: &mut Keys, fw: &mut Fake, scan: usize, down: bool, time: f64) {
         k.handle_scan(fw, scan, down, time);
+    }
+
+    #[test]
+    fn thumb_keys_go_both_ways() {
+        assert_eq!([16, 17, 18, 19, 20, 21].map(thumb_forward), [None, Some(false), Some(false), Some(true), Some(true), None]);
     }
 
     #[test]

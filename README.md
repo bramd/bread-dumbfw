@@ -161,7 +161,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    braille. Once the link has held for half a second, the reader beeps rising for connected
    and falling for disconnected. Disconnected, the status line returns.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
-   line no key reaches the PC, and any thumb key switches between its two lines:
+   line no key reaches the PC, and the thumb keys go through its two lines: right and next
+   forward, left and previous back.
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
      battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
      names and gaps are shorter.
@@ -174,6 +175,15 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 
    **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
    nothing else. Other keys for the host go nowhere meanwhile.
+
+   **See details** with a routing key above one of these on the first line. They show for
+   10 s. A comma at the end means there is another page: the thumb keys go through them as
+   through the lines. A routing key or Home goes back to the status line.
+   - The model: full name, serial number, and the firmware's image on the eMMC, or
+     `started from a stick`.
+   - The battery: its charge and voltage.
+   - The charging symbol, also while it is empty: `no external power`, or whether it charges
+     and with how much current, the kind of power source, its voltage and the input limit.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `unsaved` after the message
@@ -223,7 +233,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      connects, and you can go to it.
    - A PC that is plugged in takes over if the slot in use isn't connected.
    - The connection in use is remembered when the reader restarts, unless Bluetooth is off
-     or airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
+     or stock's airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
      take over from it in the first 10 s.
 
    On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
