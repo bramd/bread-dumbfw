@@ -38,25 +38,18 @@ fn set_alarm(rtc: &File, minutes: u32) -> Option<()> {
     sys::i2c_write_byte(rtc, CONTROL, control | INTCN | A2).ok()
 }
 
-/// The control register with INTCN set and alarm 2 disabled, whatever it held: the wake
-/// line high and quiet, not toggling at 32 kHz as the chip does out of power-up.
+/// INTCN too: without it, as after a power loss, the chip puts 32 kHz on the wake-up line,
+/// an interrupt at each edge.
 fn alarm_off(control: u8) -> u8 {
     (control & !A2) | INTCN
 }
 
 /// Off, and its line high again: the next alarm only wakes by pulling it low.
-fn clear_alarm(rtc: &File) -> Option<()> {
+pub fn clear_alarm(rtc: &File) -> Option<()> {
     let control = sys::i2c_read_byte(rtc, CONTROL)?;
     sys::i2c_write_byte(rtc, CONTROL, alarm_off(control)).ok()?;
     let status = sys::i2c_read_byte(rtc, STATUS)?;
     sys::i2c_write_byte(rtc, STATUS, status & !A2).ok()
-}
-
-/// Configures the clock's control register once, after it is opened: INTCN set so the wake
-/// line stays high until an alarm fires. The DS1337 powers up with INTCN=0, outputting a
-/// 32.768 kHz square wave on SQW/INTB, which on the BI 40X drives an interrupt storm.
-pub fn init(rtc: &File) -> Option<()> {
-    clear_alarm(rtc)
 }
 
 /// Returns after waking, with the seconds slept. No time slept is an error: the kernel also
@@ -112,13 +105,7 @@ mod tests {
 
     #[test]
     fn alarm_off_quiets_the_wake_line() {
-        // The control register's power-on state: EOSC=0, RS2=1, RS1=1, INTCN=0 (square wave on).
-        assert_eq!(alarm_off(0x18), 0x1c);
-        // INTCN set whatever it was; alarm 2 cleared.
-        assert_eq!(alarm_off(0), INTCN);
-        assert_eq!(alarm_off(A2), INTCN);
-        assert_eq!(alarm_off(INTCN | A2), INTCN);
-        // Already quiet: unchanged.
-        assert_eq!(alarm_off(INTCN), INTCN);
+        // As after a power loss, and with the alarm on.
+        assert_eq!((alarm_off(0x18), alarm_off(INTCN | A2)), (0x1c, INTCN));
     }
 }

@@ -1482,11 +1482,8 @@ fn main() {
     let (mut last_battery, mut empty_since) = (None, None);
     // Deep sleep only where it was tried: other models have other wake-up lines.
     let rtc = if is_reader && model.is_bi40x() { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
-    // The DS1337 powers up outputting a 32.768 kHz square wave on SQW/INTB, the wake line.
-    if let Some(rtc) = rtc.as_ref() {
-        if suspend::init(rtc).is_none() {
-            say("clock: cannot disable its square wave");
-        }
+    if rtc.as_ref().is_some_and(|rtc| suspend::clear_alarm(rtc).is_none()) {
+        say("clock: cannot quiet its wake-up line");
     }
     let charger = if is_reader { sys::i2c_open("i2c@f0014000", 0x6a) } else { None };
     // Stock's PowerManager.xml for the BI 40X: charging is enabled by PA2 low. Unset, the
