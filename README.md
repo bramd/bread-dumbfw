@@ -694,8 +694,9 @@ Chosen:
     for a moment (Rd and Rp off).
   - Before a reboot or power-off, and after a crash, it goes back to its PORT pin with Rd
     and Rp on, as stock finds it after power-on. At a watchdog restart
-    `device/usbc/usbc.c` does that. After a kernel panic nothing does: the chip keeps its
-    registers until it loses power.
+    `device/usbc/usbc.c` does that. After a kernel panic the chip keeps its registers until
+    it loses power, but at the firmware's next start it turns Rd and Rp back on if a crash
+    left them off.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
