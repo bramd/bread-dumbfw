@@ -35,9 +35,10 @@ pub const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
 /// Keys that go down within this many seconds before Home belong to its chord.
 pub const CHORD: f64 = 1.0;
 /// A chord held this long does its other action at once, and power switches off.
-pub const HOLD: f64 = 3.0;
-/// Home alone, held this long, is the exit, as it returns to the menu in stock.
-const EXIT_HOLD: f64 = 2.0;
+pub const HOLD: f64 = 2.0;
+/// Home alone, held this long, is the exit. Longer than the others: coming back from stock
+/// takes a minute.
+const EXIT_HOLD: f64 = 3.0;
 /// Home alone, Home with space, and power only work when released within this time: longer
 /// is a hold that was called off.
 const SHORT: f64 = 1.0;
@@ -698,8 +699,8 @@ mod tests {
             let (mut k, mut fw) = (keys(), Fake { asleep, ..Fake::default() });
             stuck.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 0.0));
             key(&mut k, &mut fw, HOME, true, 5.0);
-            assert_eq!(k.held(&mut fw, 6.9), None);
-            assert_eq!(k.held(&mut fw, 7.0), Some(Held::Exit), "{asleep} {stuck:?}");
+            assert_eq!(k.held(&mut fw, 7.9), None);
+            assert_eq!(k.held(&mut fw, 8.0), Some(Held::Exit), "{asleep} {stuck:?}");
         }
         // Not with another key, even one that is up again.
         for other in [DOT1, COMMAND1, VOLUME_UP] {

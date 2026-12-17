@@ -12,19 +12,87 @@ use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cue {
-    Connected,
-    Disconnected,
+    UsbConnected,
+    UsbDisconnected,
+    BluetoothConnected,
+    BluetoothDisconnected,
+    BluetoothOn,
+    BluetoothOff,
+    /// A charger, not a computer: that has its USB cues.
+    ChargerIn,
+    ChargerOut,
+    PowerOff,
+}
+
+/// Struck notes, as of a marimba: each fades out while the next ones sound.
+struct Tune {
+    hz: &'static [u32],
+    /// Between the starts of two notes; 0 for a chord.
+    gap_ms: u32,
+    /// Until a note is down to 1/e.
+    decay_ms: u32,
+    /// (multiple of the note's frequency, level)
+    partials: &'static [(u32, f64)],
 }
 
 impl Cue {
-    /// (Hz, ms) pairs: two rising for connect, falling for disconnect.
-    fn tones(self) -> &'static [(u32, u32)] {
-        match self {
-            Cue::Connected => &[(1568, 90), (2349, 120)],
-            Cue::Disconnected => &[(2349, 90), (1568, 120)],
+    /// Each kind has its own pattern: connections are melodies, two notes for USB and three
+    /// for Bluetooth; switching Bluetooth repeats a note; power is a chord.
+    fn tune(self) -> Tune {
+        const WOOD: &[(u32, f64)] = &[(1, 1.0), (4, 0.25)];
+        const WARM: &[(u32, f64)] = &[(1, 1.0), (2, 0.3), (3, 0.1)];
+        let (hz, gap_ms, decay_ms, partials): (&[u32], _, _, _) = match self {
+            Cue::UsbConnected => (&[784, 1047], 80, 70, WOOD),
+            Cue::UsbDisconnected => (&[1047, 784], 80, 70, WOOD),
+            Cue::BluetoothConnected => (&[523, 784, 1047], 80, 70, WOOD),
+            Cue::BluetoothDisconnected => (&[1047, 784, 523], 80, 70, WOOD),
+            Cue::BluetoothOn => (&[784, 784], 90, 50, WOOD),
+            Cue::BluetoothOff => (&[523, 523], 90, 50, WOOD),
+            Cue::ChargerIn => (&[523, 784], 0, 130, WARM),
+            Cue::ChargerOut => (&[392, 523], 0, 130, WARM),
+            Cue::PowerOff => (&[523, 392], 60, 60, WOOD),
+        };
+        Tune { hz, gap_ms, decay_ms, partials }
+    }
+}
+
+/// When a charger comes or goes. A computer gives power too, but its USB cues tell of that.
+#[derive(Default)]
+pub struct ChargerCue {
+    /// As last told, or as it was at the start.
+    told: Option<bool>,
+    power: bool,
+    since: f64,
+    computer: bool,
+}
+
+impl ChargerCue {
+    /// A computer's USB connects within this time; a slower one gets both cues.
+    const IN: f64 = 3.0;
+    /// Longer than the port lets go of a cable to change its mode (`usbc::DeviceOnly`).
+    const OUT: f64 = 1.5;
+
+    /// `power`: external power, None while unknown. `usb`: a computer has connected.
+    pub fn step(&mut self, now: f64, power: Option<bool>, usb: bool) -> Option<Cue> {
+        let power = power?;
+        let told = *self.told.get_or_insert(power);
+        if power != self.power {
+            (self.power, self.since) = (power, now);
         }
+        self.computer |= power && usb;
+        if power == told || now - self.since < if power { Self::IN } else { Self::OUT } {
+            return None;
+        }
+        self.told = Some(power);
+        let computer = if power { self.computer } else { std::mem::take(&mut self.computer) };
+        (!computer).then_some(if power { Cue::ChargerIn } else { Cue::ChargerOut })
+    }
+
+    /// Whether a change waits to be told: `step` must be called again soon.
+    pub fn waiting(&self) -> bool {
+        self.told.is_some_and(|told| told != self.power)
     }
 }
 
@@ -119,7 +187,10 @@ fn piezo(cue: Cue) -> io::Result<()> {
         crate::msleep(50);
     }
     let result = (|| {
-        for &(hz, ms) in cue.tones() {
+        let Tune { hz, gap_ms, .. } = cue.tune();
+        // One note at a time: of a chord the top one.
+        let notes = if gap_ms == 0 { &hz[hz.len() - 1..] } else { hz };
+        for (i, &hz) in notes.iter().enumerate() {
             // An unconfigured PWM has period 0. Otherwise stop and clear the duty
             // cycle first: the period must never drop below it.
             if crate::read_file(&format!("{PWM}/period")).is_some_and(|p| p != "0") {
@@ -130,7 +201,7 @@ fn piezo(cue: Cue) -> io::Result<()> {
             put("period", period)?;
             put("duty_cycle", period / 2)?;
             put("enable", 1)?;
-            crate::msleep(ms as u64);
+            crate::msleep(if i + 1 < notes.len() { gap_ms as u64 - 30 } else { 120 });
             put("enable", 0)?;
             crate::msleep(30);
         }
@@ -206,24 +277,41 @@ fn speaker(route: Route, cue: Cue) -> io::Result<()> {
 
 const RATE: u32 = 48000;
 
-/// 48 kHz, 16-bit stereo, with 5 ms fades so the tones don't click.
+/// 48 kHz, 16-bit stereo.
 pub fn tone_pcm(cue: Cue, lead_ms: usize) -> Vec<i16> {
     let silence = |ms: usize| std::iter::repeat_n(0i16, 2 * RATE as usize * ms / 1000);
-    // The tail keeps the end of the last tone from being cut when the amp powers down.
     let mut pcm: Vec<i16> = silence(lead_ms).collect();
-    for &(hz, ms) in cue.tones() {
-        let n = (RATE * ms / 1000) as usize;
-        let fade = (RATE / 200) as usize;
-        for i in 0..n {
-            let envelope = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
-            let t = i as f32 / RATE as f32;
-            let s = (0.15 * 32767.0 * envelope * (2.0 * std::f32::consts::PI * hz as f32 * t).sin()) as i16;
-            pcm.extend([s, s]);
-        }
-        pcm.extend(silence(30));
-    }
+    pcm.extend(struck(&cue.tune()).into_iter().flat_map(|s| [(s * 32767.0) as i16; 2]));
+    // The tail keeps the end of the last tone from being cut when the amp powers down.
     pcm.extend(silence(200));
     pcm
+}
+
+fn struck(tune: &Tune) -> Vec<f64> {
+    const PEAK: f64 = 0.25;
+    let samples = |ms: u32| (RATE * ms / 1000) as usize;
+    let mut out = vec![0.0; samples(tune.gap_ms * (tune.hz.len() as u32 - 1) + 5 * tune.decay_ms)];
+    let attack = samples(4) as f64;
+    for (k, &hz) in tune.hz.iter().enumerate() {
+        let note = &mut out[samples(tune.gap_ms * k as u32)..];
+        for &(multiple, level) in tune.partials {
+            // A fading sine from its two samples before: a sin() and exp() per sample would
+            // delay the cue on the reader. Higher partials fade sooner, as in a struck bar.
+            let step = 2.0 * std::f64::consts::PI * (hz * multiple) as f64 / RATE as f64;
+            let fade = (-f64::from(multiple).sqrt() / samples(tune.decay_ms) as f64).exp();
+            let (mut before, mut s) = (0.0, level * fade * step.sin());
+            for (i, o) in note.iter_mut().enumerate().skip(1) {
+                *o += s * (i as f64 / attack).min(1.0);
+                (before, s) = (s, 2.0 * fade * step.cos() * s - fade * fade * before);
+            }
+        }
+    }
+    let peak = out.iter().fold(0.0, |m: f64, s| m.max(s.abs()));
+    let (last, end_fade) = (out.len() - 1, samples(20) as f64);
+    for (i, s) in out.iter_mut().enumerate() {
+        *s *= PEAK / peak * ((last - i) as f64 / end_fade).min(1.0);
+    }
+    out
 }
 
 // <sound/asound.h> on armhf (see tests).
@@ -386,9 +474,58 @@ mod tests {
 
     #[test]
     fn tones_fade_in_and_out() {
-        let pcm = tone_pcm(Cue::Connected, 0);
-        assert_eq!(pcm[0], 0);
-        assert!(pcm.iter().any(|&s| s > 4500));
+        use Cue::*;
+        for cue in [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff] {
+            let pcm = tone_pcm(cue, 0);
+            let sound = &pcm[..pcm.len() - 2 * RATE as usize / 5];
+            assert_eq!((sound[0], sound[sound.len() - 1]), (0, 0));
+            let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap();
+            assert!((8000..=8192).contains(&peak), "{cue:?} {peak}");
+        }
+    }
+
+    #[test]
+    fn a_fading_sine_is_what_the_formula_says() {
+        let out = struck(&Tune { hz: &[1000], gap_ms: 0, decay_ms: 70, partials: &[(1, 1.0)] });
+        let at = |i: usize| (-(i as f64) / 3360.0).exp() * (2.0 * std::f64::consts::PI * i as f64 / 48.0).sin();
+        // After the attack and before the end fade; 12 is a quarter of a period.
+        assert!((out[4812] / out[972] - at(4812) / at(972)).abs() < 1e-6);
+    }
+
+    /// Runs steps of 0.25 s: (until, power, usb).
+    fn charger_cues(parts: &[(f64, Option<bool>, bool)]) -> Vec<(f64, Cue)> {
+        let (mut c, mut now, mut cues) = (ChargerCue::default(), 0.0, Vec::new());
+        for &(until, power, usb) in parts {
+            while now < until {
+                cues.extend(c.step(now, power, usb).map(|cue| (now, cue)));
+                now += 0.25;
+            }
+        }
+        assert!(!c.waiting());
+        cues
+    }
+
+    #[test]
+    fn a_charger_is_heard_but_a_computer_only_by_its_usb() {
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(charger_cues(&[(10.0, off, false), (20.0, on, false), (30.0, off, false)]), [(13.0, Cue::ChargerIn), (21.5, Cue::ChargerOut)]);
+        assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, on, true), (30.0, off, false)]), []);
+        // Its USB goes first, or long before, as when it sleeps.
+        assert_eq!(charger_cues(&[(10.0, off, false), (20.0, on, true), (25.0, on, false), (30.0, off, false)]), []);
+        // A charger after a computer.
+        assert_eq!(charger_cues(&[(10.0, on, true), (20.0, off, false), (30.0, on, false)]), [(23.0, Cue::ChargerIn)]);
+    }
+
+    #[test]
+    fn no_charger_cue_at_the_start_or_for_a_moment() {
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(charger_cues(&[(10.0, None, false), (20.0, on, false)]), []);
+        assert_eq!(charger_cues(&[(10.0, on, false), (11.0, off, false), (20.0, on, false), (25.0, None, false)]), []);
+        assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, off, false)]), []);
+    }
+
+    #[test]
+    fn routes() {
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
     }
 

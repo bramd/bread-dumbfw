@@ -702,7 +702,7 @@ static void standard_usb_test(int perkins_off)
 #define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
 static void phone_test(void)
 {
-    home_command(1, 3300);
+    home_command(1, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows("⠏⠁⠊⠗⠑⠙⠱ " PHONE_NAME, 5000), "a device pairs: its name", NULL);
@@ -775,13 +775,13 @@ static void phone_test(void)
 
     phone("unplug");
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "the device ends the pairing");
-    home_command(1, 3300);
+    home_command(1, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "pairs again", NULL);
 
     /* A second device, one connection at a time. */
-    home_command(3, 3300);
+    home_command(3, 2300);
     check_says("pairing", 1000);
     phone("phone2");
     check(shows(P2, 10000), "a second device pairs", NULL);
@@ -818,7 +818,7 @@ static void slots_test(int buttons)
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣮⣵"), "slot 2 again, bluetooth stays off");
-    home_command(2, 3300);
+    home_command(2, 2300);
     check_says("bluetooth off", 1000);
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
@@ -897,12 +897,12 @@ static void slots_test(int buttons)
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
-    sleep_ms(2500);
+    sleep_ms(1500);
     scan(124, 0);
     scan(123, 0);
     check_says("bluetooth on", 5000); /* on release: held longer it pairs */
     sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb, and no reboot");
+    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb");
 
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
@@ -916,14 +916,14 @@ static void slots_test(int buttons)
     check_says("perkins on", 2000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and space: home does nothing else");
-    home_space(50, 2500);
+    home_space(50, 3500);
     sleep_ms(500);
-    check_shows(BRAILLE_DISPLAY, "home and space for 2.5 s does nothing");
+    check_shows(BRAILLE_DISPLAY, "home and space for 3.5 s does nothing");
     home_space(50, 100);
     check_says("perkins off", 2000);
     sleep_ms(500);
-    home_command(1, 2500);
-    check_shows(SAYS(BT1, EMPTY), "held for 2.5 s: slot 1, and no reboot");
+    home_command(1, 1500);
+    check_shows(SAYS(BT1, EMPTY), "held for 1.5 s: slot 1");
     scan(123, 1);
     scan(52, 1);
     scan(53, 1);
@@ -935,15 +935,15 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "two command keys do nothing");
     command_home(3, 100);
     check_shows(SAYS(BT3, EMPTY), "command 3 before home");
-    command_home(1, 2500);
-    check_shows(SAYS(BT1, EMPTY), "held for 2.5 s: no reboot either");
-    command_home(3, 3300);
+    command_home(1, 1500);
+    check_shows(SAYS(BT1, EMPTY), "the same after command 1");
+    command_home(3, 2300);
     check_says("pairing", 1000);
     tap(41, 50);
     check_says("pairing stopped", 2000);
     scan(41, 1);
     scan(123, 1);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     scan(41, 0);
     command_home(1, 100);
@@ -953,14 +953,14 @@ static void slots_test(int buttons)
     scan(123, 1);
     sleep_ms(300);
     tap(41, 50);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "a key pressed while home is held: no reboot");
     scan(123, 1);
     sleep_ms(300);
     volume_up(buttons);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
@@ -1015,7 +1015,7 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT4, "⣤", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
-    home_command(5, 3300);
+    home_command(5, 2300);
     check_says("pairing", 1000);
     check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
@@ -1225,9 +1225,9 @@ reader_keys:;
     check_shows(line1, "home: first line again");
     tap(123, 100);
     check(display_matches(dots, 3000), "home: back to the host", NULL);
-    tap(123, 1400);
+    tap(123, 2500);
     sleep_ms(500);
-    check(display_matches(dots, 0), "home for 1.4 s does nothing", NULL);
+    check(display_matches(dots, 0), "home for 2.5 s does nothing", NULL);
     check(!next_key(&g1, &n1, &p1), "home and thumb keys are not sent", NULL);
     key_test("command 1 after the status", 51, 0, 11);
 
@@ -1308,7 +1308,7 @@ done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     fflush(stdout);
     if (has_arg(argc, argv, "--hold-exit")) {
-        /* The firmware's exit: Home held for 2 s. The VM ends when the firmware reboots. */
+        /* The firmware's exit: Home held for 3 s. The VM ends when the firmware reboots. */
         scan(123, 1);
         sleep_ms(8000);
         printf("EXIT-HOLD: firmware did not reboot\n");

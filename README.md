@@ -77,7 +77,7 @@ everything in CI, without privileges or KVM.
   - With BRLTTY gone, a host on usbfs speaks the standard protocol as VoiceOver would. It
     sends the identifier, writes cells, reads both reports back, and gets dots, routing,
     thumb and command keys as standard input reports; with perkins off no dots.
-  - The firmware reboots when Home is held for 2 s.
+  - The firmware reboots when Home is held for 3 s.
   - Keys switch the keyboard and Bluetooth. The simulated chip really starts and stops, and
     gets its firmware each time, also after a crash. Only those settings change in stock's
     file, and Bluetooth on ends airplane mode there.
@@ -158,8 +158,10 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
-   braille. Once the link has held for half a second, the reader beeps rising for connected
-   and falling for disconnected. Disconnected, the status line returns.
+   braille. Once the link has held for half a second, the reader plays two rising notes for
+   connected and two falling ones for disconnected. Disconnected, the status line returns.
+   A charger gives a chord 3 s after it is plugged in, and a lower one when it is
+   unplugged; a computer only has its USB notes.
 3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its two lines: right and next
    forward, left and previous back.
@@ -191,7 +193,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar, under 1 s, does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
-     released within 3 s, does the same in both views.
+     released within 2 s, does the same in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
@@ -208,7 +210,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
-   - **To pair, hold Home with command 1 to 5 for 3 s**, or Home with volume down for the
+   - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
      active slot (on USB that does nothing). The slot's old device is removed, `pairing`
      shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
@@ -224,7 +226,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      Bluetooth goes on. When a device has disconnected, the reader waits, as calling it at
      once could wake a PC that just went to sleep. Choosing the slot again calls it, and so
      does any key except volume, Home and what is pressed with Home.
-   - The reader beeps as with USB when the device in use connects or disconnects.
+   - The reader plays three rising notes when the device in use connects and three falling
+     ones when it disconnects. Switching Bluetooth on gives the same high note twice, off
+     the same low note twice.
    - Two Bluetooth devices can be connected at a time, besides USB: the one in use, and one
      in the background. The background one gets no keys, but its braille is kept, so going
      back to it is instant.
@@ -258,10 +262,10 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      count as asleep. Switching off loses the session's log, unless the stick went in first.
 6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again.
-7. **Hold Home for 2 s** to leave: the reader reboots to stock. Without a key map that has
+7. **Hold Home for 3 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
    leaven's own mapping of that key.
-8. **Hold power for 3 s** to switch the reader off: the falling beep says it can be let
+8. **Hold power for 2 s** to switch the reader off: two quick low notes say it can be let
    go. Pressing power again starts stock.
 
 The reader also stops by itself:
@@ -565,7 +569,8 @@ services they ask for.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
-  ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`.
+  ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
+  marimba-like notes itself; the piezo plays them as plain beeps, and of a chord the top note.
 - **Power-off:** stock's kernel powers off by resetting into the bootloader, which writes
   `0xA5000001` to the shutdown controller (`shutdowncmd`), or boots stock in charge mode when
   USB power is present. We write that register directly.
@@ -597,7 +602,7 @@ Known limits:
   keypad driver delivers in the same 20 ms poll cancel out.
 - Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
   beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
-  names.
+  names. They have no charger sounds, as they read the charger only each minute.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -607,16 +612,17 @@ first (`action` in `src/keys.rs`).
 
 | Keys | Released | Held |
 |---|---|---|
-| Home | under 1 s: status line or braille | 2 s: back to stock |
+| Home | under 1 s: status line or braille | 3 s: back to stock |
 | Home + one space bar, after Home | under 1 s: Perkins keyboard on or off | |
-| Home + command 1 to 5 | slot 1 to 5 | 3 s: pair that slot |
+| Home + command 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command 6 | USB | |
-| Home + volume down | Bluetooth on or off | 3 s: pair the active slot |
-| Home + volume up | | 3 s: upgrade from the stick |
+| Home + volume down | Bluetooth on or off | 2 s: pair the active slot |
+| Home + volume up | | 2 s: upgrade from the stick |
 | Volume up, volume down | next, previous connection | |
-| Power | under 1 s: cells off | 3 s: reader off, whatever else is down |
+| Power | under 1 s: cells off | 2 s: reader off, whatever else is down |
 
-- What is held acts as soon as its time has passed; the release then does nothing more.
+- What is held acts as soon as its time has passed; the release then does nothing more. Home
+  alone takes longer than the rest, as coming back from stock takes a minute.
 - A key counts as pressed with Home if it went down at most 1 s before it, so a stuck key
   doesn't take the exit away.
 - A key that wakes the cells or stops a pairing does nothing else, and neither do the keys
@@ -639,7 +645,7 @@ Chosen:
   kernel waits for built-in drivers before it starts the firmware. dumbfw loads the
   module in the background at once, and a beep waits up to 3 s for the card. Module
   support makes the kernel 95 KB bigger, the module adds 29 KB to the RAM disk.
-- No start-up sound: only connecting and disconnecting beep.
+- No start-up sound.
 - Pseudo terminals, JFS, GPT partitions and SysV IPC are left out.
 
 Reading from the stick and unpacking, in ms (kernel 6.2 MB, RAM disk 2.5 MB):
@@ -754,7 +760,7 @@ then on:
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
-  hold **Home with volume up for 3 s**, pressed in either order. The cells show `checking`,
+  hold **Home with volume up for 2 s**, pressed in either order. The cells show `checking`,
   then `upgrading`, then `upgraded: press power`, and the reader turns off: the next power-on
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
