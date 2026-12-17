@@ -342,6 +342,9 @@ static void sleep_test(int buttons, const char *line1)
 /* Routing keys right above the symbols for Bluetooth and the keyboard. */
 #define BLUETOOTH_KEY 82
 #define KEYBOARD_KEY 95
+#define MODEL_KEY 70
+#define BATTERY_KEY 85
+#define CHARGER_KEY 91
 
 /* Airplane mode: Home with both space bars. */
 static void airplane_chord(long ms)
@@ -393,6 +396,20 @@ static void switch_test(void)
     tap(BLUETOOTH_KEY + 1, 50);
     sleep_ms(500);
     check_shows(STATUS("⣤", "⣮⣵"), "keys next to the symbols");
+    /* Details; here without a serial number, a gauge or a charger. */
+    tap(MODEL_KEY, 50);
+    check_shows("⡃⠗⠁⠊⠇⠇⠊⠁⠝⠞ ⡃⡊ ⠲⠴⡭⠠ ⠎⠞⠁⠗⠞⠑⠙ ⠋⠗⠕⠍ ⠁ ⠎⠞⠊⠉⠅", "details of the reader");
+    tap(KEYBOARD_KEY, 50);
+    check_shows(STATUS("⣤", "⣮⣵"), "a routing key ends them, and does nothing else");
+    tap(BATTERY_KEY + 3, 50);
+    check_says("battery unknown", 2000);
+    tap(63, 50); /* a thumb key: there is no other page */
+    sleep_ms(4000);
+    check_says("battery unknown", 0); /* longer than other messages */
+    tap(MODEL_KEY, 50);
+    tap(CHARGER_KEY + 1, 50);
+    check_says("charger unknown", 2000);
+    tap(MODEL_KEY, 50);
     tap(61, 50);
     sleep_ms(500);
     tap(KEYBOARD_KEY, 50);
@@ -1232,7 +1249,7 @@ reader_keys:;
     memset(dots, 0x55, sizeof dots);
     brlapi_writeDots(dots);
     tap(52, 50);
-    tap(70, 50);
+    tap(76, 50); /* a routing key above no symbol */
     check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
     check_shows(line1, "status: stays over new braille");
     tap(61, 50);
