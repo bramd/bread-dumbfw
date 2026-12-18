@@ -21,8 +21,10 @@ pub enum Note {
     Sent(Vec<(u16, u32)>),
     /// A link came up, to this device: what is said about the link can name it from here.
     Made { handle: u16, address: String, text: String },
-    /// A link ended.
-    Gone { handle: u16 },
+    /// A link ended, with the chip's reason.
+    Gone { handle: u16, reason: u8 },
+    /// The key check on a link failed, with the chip's status.
+    Refused { handle: u16, status: u8 },
     /// A link to this device didn't come, with the chip's status: when it called, nothing
     /// else says so.
     Failed { address: String, status: u8 },
@@ -92,7 +94,7 @@ impl LinkLog {
         let mut filter = [0u8; 16];
         filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
         let mut events = if sent { 1u64 << 0x13 } else { 0 };
-        for e in [0x03, 0x05, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         filter[4..12].copy_from_slice(&events.to_le_bytes());
@@ -154,6 +156,23 @@ impl LinkLog {
     }
 }
 
+/// An HCI reason or status, with a name for those that tell what happened to a link.
+pub fn why(code: u8) -> String {
+    let name = match code {
+        0x04 => "not reached",
+        0x05 => "key check failed",
+        0x06 => "key missing",
+        0x08 => "timeout",
+        0x13 => "host ended it",
+        0x14 => "host low on resources",
+        0x15 => "host powered off",
+        0x16 => "we ended it",
+        0x22 => "no answer",
+        _ => return format!("{code:02x}"),
+    };
+    format!("{code:02x} ({name})")
+}
+
 fn link(handle: u16, text: String) -> Option<Note> {
     Some(Note::Link { handle: handle & 0x0fff, text, now: true })
 }
@@ -169,7 +188,8 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
                 status => Note::Failed { address, status },
             })
         }
-        0x05 if len >= 3 && p[0] == 0 => Some(Note::Gone { handle: h16(p, 1) & 0x0fff }),
+        0x05 if len >= 4 && p[0] == 0 => Some(Note::Gone { handle: h16(p, 1) & 0x0fff, reason: p[3] }),
+        0x06 if len >= 3 && p[0] != 0 => Some(Note::Refused { handle: h16(p, 1) & 0x0fff, status: p[0] }),
         0x08 if len >= 4 => link(h16(p, 1), format!("encryption {} (status {:02x})", p[3], p[0])),
         0x0b if len >= 11 => link(h16(p, 1), format!("can do {:02x?} (status {:02x})", &p[3..11], p[0])),
         0x0c if len >= 8 => link(h16(p, 1), format!("version {} by maker {} rev {} (status {:02x})", p[3], h16(p, 4), h16(p, 6), p[0])),
@@ -673,7 +693,8 @@ mod tests {
         match note {
             Some(Note::Link { text, .. } | Note::Chip { text, .. } | Note::Device { text, .. } | Note::Made { text, .. }) => text,
             Some(Note::Sent(links)) => format!("{links:?}"),
-            Some(Note::Gone { handle }) => format!("gone {handle}"),
+            Some(Note::Gone { handle, reason }) => format!("gone {handle}, {}", why(reason)),
+            Some(Note::Refused { handle, status }) => format!("refused {handle}, {}", why(status)),
             Some(Note::Failed { status, .. }) => format!("failed {status:02x}"),
             None => "none".into(),
         }
@@ -689,7 +710,11 @@ mod tests {
             }
             _ => panic!("no link made"),
         }
-        assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x13])), "gone 12");
+        assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x13])), "gone 12, 13 (host ended it)");
+        assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x08])), "gone 12, 08 (timeout)");
+        assert_eq!(text(event(0x05, &[0x00, 0x0c, 0x00, 0x3e])), "gone 12, 3e");
+        assert_eq!(text(event(0x06, &[0x06, 0x0c, 0x00])), "refused 12, 06 (key missing)");
+        assert_eq!(text(event(0x06, &[0x00, 0x0c, 0x00])), "none", "a key check that worked");
         assert_eq!(text(event(0x05, &[0x0c, 0x0c, 0x00, 0x13])), "none", "a failed disconnect");
         // Role Switch Failed: who it was, to tell a device in a slot from others.
         let failed = [0x35, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x01, 0x00];

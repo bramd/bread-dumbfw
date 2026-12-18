@@ -256,10 +256,10 @@ impl Shared {
         }
     }
 
-    /// The protocol a device's keys go out in: the one it used last, in any of its slots;
-    /// HumanWare's until it used one.
+    /// The protocol a device's keys go out in: the one it used last; HumanWare's until it
+    /// used one.
     fn protocol_of(&self, address: &str) -> Protocol {
-        self.hosts.slots_of(address).into_iter().find_map(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
+        self.hosts.slot_of(address).and_then(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
     }
 
     /// The keys report for the PC on USB, as it may know them, in its protocol.
@@ -669,8 +669,10 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn output(&self, address: &str, feature: bool, report: &[u8]) {
-        let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-        slots.into_iter().for_each(|slot| handle_output(slot, feature, report));
+        let slot = fw().state.lock().unwrap().hosts.slot_of(address);
+        if let Some(slot) = slot {
+            handle_output(slot, feature, report);
+        }
     }
 
     fn welcome(&self, address: &str) -> bool {
@@ -696,7 +698,7 @@ impl bthid::Reader for Bluetooth {
             st.hosts.select(slot);
             st.save_hosts();
         }
-        if !st.hosts.slots_of(address).contains(&st.hosts.active()) || !tells_user(st.bluetooth_busy) {
+        if st.hosts.slot_of(address) != Some(st.hosts.active()) || !tells_user(st.bluetooth_busy) {
             return;
         }
         st.cues.push(if connected { sound::Cue::BluetoothConnected } else { sound::Cue::BluetoothDisconnected });
@@ -737,6 +739,16 @@ impl bthid::Reader for Bluetooth {
         st.refresh();
     }
 
+    fn refused(&self, address: &str, forgotten: bool) {
+        let mut st = fw().state.lock().unwrap();
+        let Some(slot) = st.hosts.slot_of(address) else { return };
+        if forgotten {
+            st.hosts.remove_device(address);
+            st.save_hosts();
+        }
+        st.notice(&format!("{} {}", slot.name(), if forgotten { "unpaired by host" } else { "key check failed" }));
+    }
+
     fn failed(&self) {
         // This is the service's own thread, and switching off waits for that to end.
         std::thread::spawn(|| loop {
@@ -760,9 +772,8 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn label(&self, address: &str) -> String {
-        let slots = fw().state.lock().unwrap().hosts.slots_of(address);
-        let names: Vec<_> = slots.into_iter().map(Target::name).collect();
-        if names.is_empty() { "an unknown device".into() } else { names.join("+") }
+        let slot = fw().state.lock().unwrap().hosts.slot_of(address);
+        slot.map_or("an unknown device".into(), |s| s.name().into())
     }
 }
 
