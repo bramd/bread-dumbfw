@@ -124,11 +124,6 @@ int main(void)
             }
             continue;
         }
-        if (!strncmp(text, "press joystick", 14)) {
-            sleep_ms(300);
-            press(48); /* this keypad has no joystick: dot 8 skips */
-            continue;
-        }
         for (size_t i = 0; i < sizeof answers / sizeof *answers; i++)
             if (!strcmp(text, answers[i].prompt)) {
                 sleep_ms(300);

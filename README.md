@@ -121,9 +121,8 @@ FAT32 stick. With the reader on the main menu, plug the stick in: stock reboots 
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
-   thumb keys, Home, volume down (on the keypad only on the BI 40X) and a joystick.
-   **Dot 8 skips a key your model doesn't have**, such as the joystick, which none of the
-   supported models is known to have. No key for 20 s also skips.
+   thumb keys, Home and volume down (on the keypad only on the BI 40X).
+   **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
    Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
    firmware doesn't read, so its built-in map stays in use.
