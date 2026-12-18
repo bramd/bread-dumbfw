@@ -26,8 +26,6 @@ const PROMPTS: &[(&str, u8)] = &[
     ("thumb previous", 17), ("thumb left", 18), ("thumb right", 19), ("thumb next", 20),
     ("home", 255), // the firmware's exit key, not a HumanWare key
     ("volume down", 254), // not a HumanWare key; on the keypad only on the BI 40X
-    ("joystick up", 21), ("joystick down", 22), ("joystick left", 23),
-    ("joystick right", 24), ("joystick press", 25),
 ];
 
 struct Tester {
