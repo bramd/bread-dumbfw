@@ -124,7 +124,7 @@ want 'settings: perkins off' "$saved"
 want 'settings: sleep after 10 min, off 30 min later' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 want 'dumbfw: bluetooth: wifi asleep after' "$log"
-want 'dumbfw: bluetooth: page scan standard, every 2560 ms' "$log"
+want 'dumbfw: bluetooth: page scan standard, every 1280 ms' "$log"
 want 'dumbfw: bluetooth: ble off' "$log"
 want 'dumbfw: bluetooth: we lead every link' "$log"
 if grep -q 'bluetooth: trace on' "$log"; then bad "a trace without the marker"; fi
@@ -176,7 +176,7 @@ want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
 want 'dumbfw: bluetooth: no slots: not connectable' "$log"
 # Fast while pairing, and slow again after.
-grep -a 'fakechip: page scan every' "$log" | grep -A1 -m1 'every 160 ms' | tail -1 | grep -q 'every 2560 ms' ||
+grep -a 'fakechip: page scan every' "$log" | grep -A1 -m1 'every 160 ms' | tail -1 | grep -q 'every 1280 ms' ||
     bad "page scan not fast while pairing, then slow again"
 # The reader calls back only after a timeout by itself.
 want 'dumbfw: bluetooth: bt1 link ended, reason 08 \(timeout\)' "$log"

@@ -548,14 +548,15 @@ services they ask for.
     write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
     report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
-    show the chip polls every 10 ms whatever is asked. Leading every link and page scan every
-    2.56 s (below) don't change the speed.
+    show the chip polls every 10 ms whatever is asked. Leading every link (below) doesn't change
+    the speed.
   - **The reader leads every link:** when it calls, it allows no role switch; when a device
     calls, it asks to lead (kernel link mode and default link policy, set at each start).
     Stock asks to lead too, but allows a role switch.
-  - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
+  - **Page scan every 1.28 s** for 11.25 ms, as the kernel's defaults, but set by us
     (management command Set Default System Configuration), so the kernel uses them whenever
-    it sets page scan. While pairing it is every 160 ms (Set Fast Connectable): an Android
+    it sets page scan. At every 2.56 s an Android phone often reached the reader only after
+    a few tries. While pairing it is every 160 ms (Set Fast Connectable): an Android
     phone calls a new device only once, for about 5 s, and failed to pair without it.
   - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
     chip line in the log says so ("ble host off").
