@@ -1298,7 +1298,7 @@ fn bluetooth_for_sleep() -> bool {
     }
     within(8, "bluetooth off", || {
         stop_service();
-        if let Some(Err(e)) = CHIP.lock().unwrap().as_mut().map(Chip::unload) {
+        if let Some(Err(e)) = CHIP.lock().unwrap().as_mut().map(Chip::stop) {
             say!("bluetooth: off: {e}");
         }
         let mut st = fw().state.lock().unwrap();
