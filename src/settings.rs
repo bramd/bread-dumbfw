@@ -13,16 +13,15 @@ const CONFIG_MAX: u64 = 256 * 1024;
 
 pub const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
 pub const BLUETOOTH: &str = "BluetoothEnabled";
-pub const AIRPLANE: &str = "AirplaneMode";
+const AIRPLANE: &str = "AirplaneMode";
 
 /// The settings in use. The defaults are those of stock's DefaultSettingsValues.xml.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// Keep the braille keyboard from the host, as stock's terminal does.
     pub disable_perkins: bool,
-    /// Bluetooth switched on, though airplane mode overrules it.
+    /// Bluetooth switched on, and stock's airplane mode off.
     pub bluetooth: bool,
-    pub airplane: bool,
     /// Seconds from the hardware clock to local time, summer time included.
     pub utc_offset: Option<i64>,
     /// Minutes without activity until the cells go off; 0 is never.
@@ -33,7 +32,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { disable_perkins: false, bluetooth: false, airplane: false, utc_offset: None, sleep_minutes: 5, off_minutes: 180 }
+        Settings { disable_perkins: false, bluetooth: false, utc_offset: None, sleep_minutes: 5, off_minutes: 180 }
     }
 }
 
@@ -44,8 +43,7 @@ impl Settings {
         let default = Settings::default();
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
-            bluetooth: bool_value(config, BLUETOOTH).unwrap_or(default.bluetooth),
-            airplane: bool_value(config, AIRPLANE).unwrap_or(default.airplane),
+            bluetooth: bool_value(config, BLUETOOTH).unwrap_or(default.bluetooth) && bool_value(config, AIRPLANE) != Some(true),
             utc_offset: user_time.map_or(Some(0), utc_offset),
             sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
             off_minutes: value(config, "AutoPowerOffTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.off_minutes),
@@ -139,6 +137,20 @@ fn with_bool(xml: &str, name: &str, on: bool) -> Result<String, String> {
     if bool_value(&changed, name) == Some(on) { Ok(changed) } else { Err("the change did not work".into()) }
 }
 
+/// As `with_bool`, or None if nothing changes. Bluetooth on also ends stock's airplane mode,
+/// which would keep it off at the next start.
+fn changed(xml: &str, name: &str, on: bool) -> Result<Option<String>, String> {
+    let set = |xml: &str, name, on| with_bool(xml, name, on).map_err(|e| format!("{name}: {e}"));
+    let mut new = xml.to_string();
+    if bool_value(xml, name) != Some(on) {
+        new = set(&new, name, on)?;
+    }
+    if name == BLUETOOTH && on && bool_value(xml, AIRPLANE) == Some(true) {
+        new = set(&new, AIRPLANE, false)?;
+    }
+    Ok((new != xml).then_some(new))
+}
+
 /// Saves one setting in stock's file. `on` is asked for when it is our turn, so with two
 /// saves at once the last one writes the newest value. Only on the reader.
 pub fn save(name: &str, on: impl FnOnce() -> bool) -> Result<(), String> {
@@ -150,10 +162,7 @@ pub fn save(name: &str, on: impl FnOnce() -> bool) -> Result<(), String> {
     partition::replace_file(PART, CONFIG, CONFIG_MAX, |xml| {
         let on = on();
         saved = Some(on);
-        if bool_value(xml, name) == Some(on) {
-            return Ok(None);
-        }
-        with_bool(xml, name, on).map(Some).map_err(|e| format!("{name}: {e}"))
+        changed(xml, name, on)
     })?;
     say!("settings: saved {name} {} in {:.0} ms", saved.unwrap_or_default(), (now() - begin) * 1000.0);
     Ok(())
@@ -190,7 +199,7 @@ pub fn load() -> Settings {
     };
     say!("settings: {}", settings.perkins_text());
     let on_off = |on| if on { "on" } else { "off" };
-    say!("settings: bluetooth {}, airplane mode {}", on_off(settings.bluetooth), on_off(settings.airplane));
+    say!("settings: bluetooth {}", on_off(settings.bluetooth));
     say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
@@ -236,11 +245,20 @@ mod tests {
         let on = |bluetooth: &str, airplane: &str| {
             let xml = format!("<Setting name=\"AirplaneMode\">{airplane}</Setting>
 <Setting name=\"BluetoothEnabled\">{bluetooth}</Setting>");
-            let s = Settings::from_xml(&xml, Some(""));
-            (s.bluetooth, s.airplane)
+            Settings::from_xml(&xml, Some("")).bluetooth
         };
-        assert_eq!([on("true", "false"), on("1", "0"), on("true", "")], [(true, false); 3]);
-        assert_eq!([on("false", "true"), on("", "1")], [(false, true); 2]);
+        assert_eq!([on("true", "false"), on("1", "0"), on("true", "")], [true; 3]);
+        assert_eq!([on("false", "false"), on("true", "true"), on("1", "1"), on("", "")], [false; 4]);
+    }
+
+    #[test]
+    fn bluetooth_on_ends_airplane_mode() {
+        let airplane = FILE.replace("AirplaneMode\">false", "AirplaneMode\">true");
+        let on = FILE.replace("BluetoothEnabled\"/>", "BluetoothEnabled\">true</Setting>");
+        assert_eq!(changed(&airplane, BLUETOOTH, true), Ok(Some(on.clone())));
+        assert_eq!(changed(&on, BLUETOOTH, true), Ok(None));
+        assert!(changed(&airplane, BLUETOOTH, false).unwrap().unwrap().contains("AirplaneMode\">true"));
+        assert!(changed(&airplane, DISABLE_PERKINS, true).unwrap().unwrap().contains("AirplaneMode\">true"));
     }
 
     const FILE: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<BrailleReaderProfile version=\"0.4\">\n\
