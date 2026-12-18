@@ -17,6 +17,7 @@ pub mod op {
     pub const SET_POWERED: u16 = 0x0005;
     pub const SET_DISCOVERABLE: u16 = 0x0006;
     pub const SET_CONNECTABLE: u16 = 0x0007;
+    pub const SET_FAST_CONNECTABLE: u16 = 0x0008;
     pub const SET_BONDABLE: u16 = 0x0009;
     pub const SET_SIMPLE_PAIRING: u16 = 0x000b;
     pub const SET_LE: u16 = 0x000d;

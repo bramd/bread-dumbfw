@@ -84,10 +84,13 @@ everything in CI, without privileges or KVM.
   - The slots, pairing mode, volume keys and remembered connection work with keys.
   - A simulated phone pairs with a slot, reads the service record and the cell count, writes
     braille and gets keys. It stays connected while USB is in use. After it leaves, a key
-    calls it back with the saved link key. It takes over from an empty slot, but not from
-    USB, and can end the pairing and pair again.
+    calls it back with the saved link key; after its link times out, the reader calls it
+    back. It takes over from an empty slot, but not from USB, and can end the pairing and
+    pair again.
   - A second phone pairs with another slot and speaks the standard protocol, as an iPhone.
-    The first may not break in, and switching between them works, also quickly. Windows may
+    The first may not break in, and switching between them works, also quickly. Its link
+    times out in the background and the reader calls it back. When it then forgets the
+    reader, its slot is emptied. Windows may
     behave differently.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - The VM is killed five times while settings are being saved. Each time the partition is
@@ -222,16 +225,22 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      the reader still starts on USB. After that each firmware keeps its own keys: a device
      paired in one has to pair again in the other. The PC sees one reader, as both use the
      chip's own address.
-   - The reader looks for the slot's device for 2 minutes after you choose the slot or
-     Bluetooth goes on. When a device has disconnected, the reader waits, as calling it at
-     once could wake a PC that just went to sleep. Choosing the slot again calls it, and so
-     does any key except volume, Home and what is pressed with Home.
+   - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
+     on any key except volume, Home and what is pressed with Home, while it isn't connected.
+     It tries at once, then waits 10, 20, 40 and 80 s between tries, and stops. Devices in a
+     slot can also call the reader.
+   - When a device ends the connection, the reader waits until you press one of those keys
+     or change slots: calling could wake a PC that just went to sleep. After a timeout (out of range) it calls the
+     device back on its own from 10 s on, also in the background.
+   - A device that has removed the reader is removed from its slot (`bt2 unpaired by
+     host`). Another failed link key check shows `bt2 key check failed`, and then the reader
+     waits as above.
    - The reader plays three rising notes when the device in use connects and three falling
      ones when it disconnects. Switching Bluetooth on gives the same high note twice, off
      the same low note twice.
-   - Two Bluetooth devices can be connected at a time, besides USB: the one in use, and one
-     in the background. The background one gets no keys, but its braille is kept, so going
-     back to it is instant.
+   - Three Bluetooth devices can be connected at a time, besides USB: the one in use, and two
+     in the background. Those get no keys, but their braille is kept, so going back to one
+     is instant.
    - A device from another slot can connect by itself and then takes over, but not from
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
@@ -509,22 +518,25 @@ services they ask for.
     only in pairing mode, without a code, as it has no keys for digits. Anyone nearby could
     pair in that time. Otherwise only devices in a slot get a connection, and encrypted.
     With no slot filled the reader stops listening for calls (`no slots: not connectable`).
+  - The end of a slot device's link is logged with the chip's reason (`bt1 link ended,
+    reason 08 (timeout)`). A link without HID is left to the kernel, which ends it after a
+    few seconds.
   - A key the kernel makes outside pairing mode, a debug key, or a pairing that doesn't
     last is refused: the device is disconnected, the kernel gets our keys back (so someone
     using a known device's address can't remove its key) and the address gets no channel
     for 10 s. A key of a kind the kernel doesn't take is left out, not all of them.
   - One SDP channel per device. When four are open, a newcomer only takes the place of one
     that has been quiet for a second, so nobody can cut off another's search.
-  - Two devices can be connected, as with only one a phone kept trying every 15 to 45 s while
-    another device was in use. A third makes one go: one that sits idle before one a screen
-    reader uses, then the one connected longest; never the one you chose or the active
-    slot's. The device sent away is refused for a minute, so two that call back by themselves
-    don't push each other away in turn. Tried on a BI 40X with a PC and an iPhone.
+  - Three devices can be connected at a time, of up to five paired (one per slot). A fourth
+    makes one go: one that sits idle before one a screen reader uses, then the one connected
+    longest; never the one you chose or the active slot's. The device sent away is refused
+    for a minute, so two that call back by themselves don't push each other away in turn.
+    Two at a time were tried on a BI 40X with a PC and an iPhone.
   - No device can hold up another: what has to go waits in a queue per channel and goes when
     the device takes it. One that takes nothing for a second (time to renew encryption) is
     dropped. Disconnecting and unpairing don't wait for the device either.
   - A device that connects again while its old connection is still up takes over without a
-    sound. One connection serves every slot the device is in.
+    sound. A device paired again in another slot moves there: a device is in one slot.
   - Lines that anyone in range can cause (refused connections, ended links, ignored reports)
     are logged once a minute at most, with a count. If the management socket keeps failing,
     the service stops and says so.
@@ -539,7 +551,8 @@ services they ask for.
     Stock asks to lead too, but allows a role switch.
   - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
     (management command Set Default System Configuration), so the kernel uses them whenever
-    it sets page scan.
+    it sets page scan. While pairing it is every 160 ms (Set Fast Connectable): an Android
+    phone calls a new device only once, for about 5 s, and failed to pair without it.
   - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
     chip line in the log says so ("ble host off").
   - **Sending power** stays at the chip's default, at most 11 dBm; its power control lowers
@@ -714,8 +727,9 @@ Chosen:
     for a moment (Rd and Rp off).
   - Before a reboot or power-off, and after a crash, it goes back to its PORT pin with Rd
     and Rp on, as stock finds it after power-on. At a watchdog restart
-    `device/usbc/usbc.c` does that. After a kernel panic nothing does: the chip keeps its
-    registers until it loses power.
+    `device/usbc/usbc.c` does that. After a kernel panic the chip keeps its registers until
+    it loses power, but at the firmware's next start it turns Rd and Rp back on if a crash
+    left them off.
 - **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
@@ -833,7 +847,7 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except kernel code and device trees (`device/drivers/`,
-`device/radio/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
+`device/radio/`, `device/usbc/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
 `device/drivers/` comes from leaven; see its `README.md`. The built dumbfw and Bluetooth
 tester images also have Laird's Bluetooth firmware, with the licences from its release next
 to it. NXP's may not allow distributing it.
