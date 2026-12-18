@@ -555,7 +555,8 @@ services they ask for.
     Stock asks to lead too, but allows a role switch.
   - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
     (management command Set Default System Configuration), so the kernel uses them whenever
-    it sets page scan.
+    it sets page scan. While pairing it is every 160 ms (Set Fast Connectable): an Android
+    phone calls a new device only once, for about 5 s, and failed to pair without it.
   - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
     chip line in the log says so ("ble host off").
   - **Sending power** stays at the chip's default, at most 11 dBm; its power control lowers
