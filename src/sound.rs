@@ -24,37 +24,51 @@ pub enum Cue {
     ChargerIn,
     ChargerOut,
     PowerOff,
+    PairingStarted,
+    /// Every `PAIRING_ECHO` seconds while pairing.
+    PairingEcho,
+    /// Without a device: by time, a key or Bluetooth going off.
+    PairingEnded,
 }
+
+/// Seconds between the echoes while pairing.
+pub const PAIRING_ECHO: f64 = 10.0;
 
 /// Struck notes, as of a marimba: each fades out while the next ones sound.
 struct Tune {
-    hz: &'static [u32],
-    /// Between the starts of two notes; 0 for a chord.
-    gap_ms: u32,
+    /// (Hz, start in ms)
+    notes: &'static [(u32, u32)],
     /// Until a note is down to 1/e.
     decay_ms: u32,
     /// (multiple of the note's frequency, level)
     partials: &'static [(u32, f64)],
+    /// Relative to the loudest cues, which are 1.0. The piezo has one level only.
+    level: f64,
 }
 
 impl Cue {
     /// Each kind has its own pattern: connections are melodies, two notes for USB and three
-    /// for Bluetooth; switching Bluetooth repeats a note; power is a chord.
+    /// for Bluetooth; switching Bluetooth repeats a note; power is a chord. Pairing is a long
+    /// low note, echoed softly while it lasts, and ends without a device in minor, its rhythm
+    /// unlike a disconnect.
     fn tune(self) -> Tune {
         const WOOD: &[(u32, f64)] = &[(1, 1.0), (4, 0.25)];
         const WARM: &[(u32, f64)] = &[(1, 1.0), (2, 0.3), (3, 0.1)];
-        let (hz, gap_ms, decay_ms, partials): (&[u32], _, _, _) = match self {
-            Cue::UsbConnected => (&[784, 1047], 80, 70, WOOD),
-            Cue::UsbDisconnected => (&[1047, 784], 80, 70, WOOD),
-            Cue::BluetoothConnected => (&[523, 784, 1047], 80, 70, WOOD),
-            Cue::BluetoothDisconnected => (&[1047, 784, 523], 80, 70, WOOD),
-            Cue::BluetoothOn => (&[784, 784], 90, 50, WOOD),
-            Cue::BluetoothOff => (&[523, 523], 90, 50, WOOD),
-            Cue::ChargerIn => (&[523, 784], 0, 130, WARM),
-            Cue::ChargerOut => (&[392, 523], 0, 130, WARM),
-            Cue::PowerOff => (&[523, 392], 60, 60, WOOD),
+        let (notes, decay_ms, partials, level): (&[(u32, u32)], _, _, _) = match self {
+            Cue::UsbConnected => (&[(784, 0), (1047, 80)], 70, WOOD, 1.0),
+            Cue::UsbDisconnected => (&[(1047, 0), (784, 80)], 70, WOOD, 1.0),
+            Cue::BluetoothConnected => (&[(523, 0), (784, 80), (1047, 160)], 70, WOOD, 1.0),
+            Cue::BluetoothDisconnected => (&[(1047, 0), (784, 80), (523, 160)], 70, WOOD, 1.0),
+            Cue::BluetoothOn => (&[(784, 0), (784, 90)], 50, WOOD, 1.0),
+            Cue::BluetoothOff => (&[(523, 0), (523, 90)], 50, WOOD, 1.0),
+            Cue::ChargerIn => (&[(523, 0), (784, 0)], 130, WARM, 1.0),
+            Cue::ChargerOut => (&[(392, 0), (523, 0)], 130, WARM, 1.0),
+            Cue::PowerOff => (&[(523, 0), (392, 60)], 60, WOOD, 1.0),
+            Cue::PairingStarted => (&[(523, 0)], 300, WARM, 1.0),
+            Cue::PairingEcho => (&[(523, 0)], 150, WARM, 0.4),
+            Cue::PairingEnded => (&[(415, 0), (349, 90), (277, 330)], 150, WARM, 1.0),
         };
-        Tune { hz, gap_ms, decay_ms, partials }
+        Tune { notes, decay_ms, partials, level }
     }
 }
 
@@ -187,10 +201,10 @@ fn piezo(cue: Cue) -> io::Result<()> {
         crate::msleep(50);
     }
     let result = (|| {
-        let Tune { hz, gap_ms, .. } = cue.tune();
+        let all = cue.tune().notes;
         // One note at a time: of a chord the top one.
-        let notes = if gap_ms == 0 { &hz[hz.len() - 1..] } else { hz };
-        for (i, &hz) in notes.iter().enumerate() {
+        let notes = if all.iter().all(|n| n.1 == 0) { &all[all.len() - 1..] } else { all };
+        for (i, &(hz, at)) in notes.iter().enumerate() {
             // An unconfigured PWM has period 0. Otherwise stop and clear the duty
             // cycle first: the period must never drop below it.
             if crate::read_file(&format!("{PWM}/period")).is_some_and(|p| p != "0") {
@@ -201,7 +215,7 @@ fn piezo(cue: Cue) -> io::Result<()> {
             put("period", period)?;
             put("duty_cycle", period / 2)?;
             put("enable", 1)?;
-            crate::msleep(if i + 1 < notes.len() { gap_ms as u64 - 30 } else { 120 });
+            crate::msleep(notes.get(i + 1).map_or(120, |next| next.1.saturating_sub(at + 30) as u64));
             put("enable", 0)?;
             crate::msleep(30);
         }
@@ -290,10 +304,11 @@ pub fn tone_pcm(cue: Cue, lead_ms: usize) -> Vec<i16> {
 fn struck(tune: &Tune) -> Vec<f64> {
     const PEAK: f64 = 0.25;
     let samples = |ms: u32| (RATE * ms / 1000) as usize;
-    let mut out = vec![0.0; samples(tune.gap_ms * (tune.hz.len() as u32 - 1) + 5 * tune.decay_ms)];
+    let last_start = tune.notes.iter().map(|n| n.1).max().unwrap_or(0);
+    let mut out = vec![0.0; samples(last_start + 5 * tune.decay_ms)];
     let attack = samples(4) as f64;
-    for (k, &hz) in tune.hz.iter().enumerate() {
-        let note = &mut out[samples(tune.gap_ms * k as u32)..];
+    for &(hz, at) in tune.notes {
+        let note = &mut out[samples(at)..];
         for &(multiple, level) in tune.partials {
             // A fading sine from its two samples before: a sin() and exp() per sample would
             // delay the cue on the reader. Higher partials fade sooner, as in a struck bar.
@@ -309,7 +324,7 @@ fn struck(tune: &Tune) -> Vec<f64> {
     let peak = out.iter().fold(0.0, |m: f64, s| m.max(s.abs()));
     let (last, end_fade) = (out.len() - 1, samples(20) as f64);
     for (i, s) in out.iter_mut().enumerate() {
-        *s *= PEAK / peak * ((last - i) as f64 / end_fade).min(1.0);
+        *s *= PEAK * tune.level / peak * ((last - i) as f64 / end_fade).min(1.0);
     }
     out
 }
@@ -475,18 +490,20 @@ mod tests {
     #[test]
     fn tones_fade_in_and_out() {
         use Cue::*;
-        for cue in [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff] {
+        let all = [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff, PairingStarted, PairingEcho, PairingEnded];
+        for cue in all {
             let pcm = tone_pcm(cue, 0);
             let sound = &pcm[..pcm.len() - 2 * RATE as usize / 5];
             assert_eq!((sound[0], sound[sound.len() - 1]), (0, 0));
-            let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap();
-            assert!((8000..=8192).contains(&peak), "{cue:?} {peak}");
+            let peak = f64::from(pcm.iter().map(|s| s.unsigned_abs()).max().unwrap());
+            let wanted = 8192.0 * cue.tune().level;
+            assert!(peak <= wanted && peak > 0.97 * wanted, "{cue:?} {peak}");
         }
     }
 
     #[test]
     fn a_fading_sine_is_what_the_formula_says() {
-        let out = struck(&Tune { hz: &[1000], gap_ms: 0, decay_ms: 70, partials: &[(1, 1.0)] });
+        let out = struck(&Tune { notes: &[(1000, 0)], decay_ms: 70, partials: &[(1, 1.0)], level: 1.0 });
         let at = |i: usize| (-(i as f64) / 3360.0).exp() * (2.0 * std::f64::consts::PI * i as f64 / 48.0).sin();
         // After the attack and before the end fade; 12 is a quarter of a period.
         assert!((out[4812] / out[972] - at(4812) / at(972)).abs() < 1e-6);
