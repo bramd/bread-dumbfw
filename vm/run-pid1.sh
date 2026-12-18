@@ -175,6 +175,8 @@ printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 ph
 want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
 want 'dumbfw: bluetooth: no slots: not connectable' "$log"
+want 'dumbfw: sound: PairingStarted' "$log"
+want 'dumbfw: sound: PairingEnded' "$log"
 # Fast while pairing, and slow again after.
 grep -a 'fakechip: page scan every' "$log" | grep -A1 -m1 'every 160 ms' | tail -1 | grep -q 'every 1280 ms' ||
     bad "page scan not fast while pairing, then slow again"

@@ -222,7 +222,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
      compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
-     minutes without a device, stops it: `pairing stopped`. With Bluetooth off it only says
+     minutes without a device, stops it: `pairing stopped`. A long low note says pairing has
+     started, and comes back softly every 10 s while it lasts; three notes in minor say it
+     stopped without a device, also when Bluetooth goes off. With Bluetooth off it only says
      `bluetooth off`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
      yet, the firmware takes over the five most recently connected, the last one in `bt1`;
