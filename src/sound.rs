@@ -31,6 +31,7 @@ pub enum Cue {
     PairingEnded,
 }
 
+/// Seconds between the echoes while pairing.
 pub const PAIRING_ECHO: f64 = 10.0;
 
 /// Struck notes, as of a marimba: each fades out while the next ones sound.
@@ -41,7 +42,7 @@ struct Tune {
     decay_ms: u32,
     /// (multiple of the note's frequency, level)
     partials: &'static [(u32, f64)],
-    /// Of the loudest cues.
+    /// Relative to the loudest cues, which are 1.0. The piezo has one level only.
     level: f64,
 }
 
@@ -214,7 +215,7 @@ fn piezo(cue: Cue) -> io::Result<()> {
             put("period", period)?;
             put("duty_cycle", period / 2)?;
             put("enable", 1)?;
-            crate::msleep(notes.get(i + 1).map_or(120, |next| (next.1 - at - 30) as u64));
+            crate::msleep(notes.get(i + 1).map_or(120, |next| next.1.saturating_sub(at + 30) as u64));
             put("enable", 0)?;
             crate::msleep(30);
         }
