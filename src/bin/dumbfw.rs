@@ -81,6 +81,7 @@ struct Shared {
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cues: Vec<sound::Cue>, // for the main loop to play
+    pairing_echo: f64,     // while pairing, when its sound comes again
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
     hosts_on_disk: Option<String>, // as read at boot or last saved: the same again isn't written; None when unknown
@@ -114,6 +115,7 @@ impl Shared {
             holding: None,
             presses: 0,
             cues: Vec::new(),
+            pairing_echo: f64::INFINITY,
             hosts: Hosts::default(),
             hosts_due: None,
             hosts_on_disk: Some(Hosts::default().to_text()),
@@ -165,7 +167,8 @@ impl Shared {
         // Asleep, the cells aren't written, so no retry either.
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
-        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+        let echo = if self.hosts.pairing() { self.pairing_echo } else { f64::INFINITY };
+        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// Whether the cells show the running clock, which then needs a refresh each second.
@@ -298,8 +301,17 @@ impl Shared {
         let stopped = self.hosts.stop_pairing();
         if stopped {
             self.notice("pairing stopped");
+            self.cues.push(sound::Cue::PairingEnded);
         }
         stopped
+    }
+
+    /// Bluetooth is off, and so is a pairing that was waiting.
+    fn radio_off(&mut self) {
+        if self.hosts.pairing() {
+            self.cues.push(sound::Cue::PairingEnded);
+        }
+        self.hosts.radio_off();
     }
 
     /// Shown over everything else for 3 s.
@@ -491,7 +503,7 @@ fn switch_chip(on: bool) -> bool {
         let mut st = fw().state.lock().unwrap();
         st.bluetooth = Some(on);
         if !on {
-            st.hosts.radio_off();
+            st.radio_off();
         }
     }
     ok
@@ -821,6 +833,8 @@ fn pair(slot: usize) {
         st.show(false);
         st.save_hosts();
         st.notice("pairing");
+        st.cues.push(sound::Cue::PairingStarted);
+        st.pairing_echo = now() + sound::PAIRING_ECHO;
     };
     if st.bluetooth == Some(true) {
         start(&mut st);
@@ -1289,7 +1303,7 @@ fn bluetooth_for_sleep() -> bool {
         }
         let mut st = fw().state.lock().unwrap();
         (st.bluetooth, st.bluetooth_busy) = (st.bluetooth.map(|_| false), None);
-        st.hosts.radio_off();
+        st.radio_off();
     })
 }
 
@@ -1860,6 +1874,10 @@ fn main() {
             }
             if st.hosts.pairing() {
                 st.activity();
+                if now() >= st.pairing_echo {
+                    st.cues.push(sound::Cue::PairingEcho);
+                    st.pairing_echo = now() + sound::PAIRING_ECHO;
+                }
             }
             if st.hosts_due.is_some_and(|t| now() >= t) {
                 st.hosts_due = None;
