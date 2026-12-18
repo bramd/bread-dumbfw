@@ -645,7 +645,7 @@ impl Session {
             let visible = self.command(if on == 1 { "visible" } else { "not visible" }, op::SET_DISCOVERABLE, &[on, 0, 0]);
             // While pairing, page scan every 160 ms, interlaced: an Android phone calls a new
             // device only once, for about 5 s, and failed to pair at every 2.56 s. Off again,
-            // the kernel puts back our every 2.56 s.
+            // the kernel puts back our every 1.28 s.
             self.command(if on == 1 { "fast connectable" } else { "not fast connectable" }, op::SET_FAST_CONNECTABLE, &[on]);
             if bondable && visible {
                 self.pairing = wanted.pairing;

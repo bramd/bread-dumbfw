@@ -402,10 +402,11 @@ pub fn lead(device: u16) -> io::Result<()> {
     Ok(())
 }
 
-/// Page scan as the kernel's defaults (mgmt_config.c): standard, not interlaced; every
-/// 2.56 s (R2) instead of 1.28 s; for 11.25 ms, the shortest. In slots of 0.625 ms.
-const PAGE_SCAN: [(u16, u16); 3] = [(0x0000, 0), (0x0001, 0x1000), (0x0002, 0x0012)];
-pub const PAGE_SCAN_TEXT: &str = "standard, every 2560 ms for 11.25 ms";
+/// Page scan as the kernel's defaults (mgmt_config.c), set by us so a kernel change doesn't
+/// change it: standard, not interlaced; every 1.28 s (R1); for 11.25 ms, the shortest. In
+/// slots of 0.625 ms.
+const PAGE_SCAN: [(u16, u16); 3] = [(0x0000, 0), (0x0001, 0x0800), (0x0002, 0x0012)];
+pub const PAGE_SCAN_TEXT: &str = "standard, every 1280 ms for 11.25 ms";
 
 /// SET_DEF_SYSTEM_CONFIG's parameters: type, length and value of each.
 pub fn page_scan_config() -> Vec<u8> {
@@ -574,7 +575,7 @@ mod tests {
 
     #[test]
     fn page_scan_defaults() {
-        assert_eq!(page_scan_config(), [0, 0, 2, 0, 0, 1, 0, 2, 0, 0x10, 2, 0, 2, 0x12, 0]);
+        assert_eq!(page_scan_config(), [0, 0, 2, 0, 0, 1, 0, 2, 0, 0x08, 2, 0, 2, 0x12, 0]);
     }
 
     #[test]
