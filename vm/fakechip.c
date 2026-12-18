@@ -487,6 +487,10 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x0c14:
         complete(opcode, name, sizeof name);
         break;
+    case 0x0c1c: /* page scan activity: interval in slots of 0.625 ms */
+        say("page scan every %u ms", (p[0] | p[1] << 8) * 5 / 8);
+        complete(opcode, zeros, 0);
+        break;
     case 0x0c03: /* reset */
         visible = connectable = phones[0].here = phones[1].here = false;
         complete(opcode, zeros, 0);
