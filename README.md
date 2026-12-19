@@ -518,6 +518,9 @@ services they ask for.
     WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
     stop answering.
+  - `Opcode 0x0c03 failed` in the log when Bluetooth goes off is harmless: the kernel still
+    resets the chip after it says that Bluetooth is off, and we cut that short. The obvious fix,
+    a reset at the start (`HCI_UART_RESET_ON_INIT`), makes each start 0.7 s slower.
   - A setting is saved only after the radio has really gone on or off.
   - The chip is powered off before every restart, so stock finds it as after a cold start: by
     the firmware, and by `device/radio/radio.c` also after a kernel panic or the watchdog.
