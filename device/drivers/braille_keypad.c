@@ -146,6 +146,9 @@ static void bread_keypad_close(struct input_dev *input)
         WRITE_ONCE(k->irq_off, false);
         enable_irq(k->irq);
     }
+    /* Stop scanning, as stock does for its sleep. Emptying the FIFO on open starts it again. */
+    if (k->version > 5)
+        i2c_smbus_write_byte_data(k->client, 2, 1);
 }
 
 static int bread_keypad_probe(struct i2c_client *client)

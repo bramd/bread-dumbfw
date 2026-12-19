@@ -63,6 +63,7 @@ descriptors and explicit raw levels.
 | Firmware version | Register 1. |
 | Events | Register 3 gives pending event count. Read register 4 with a combined register-write/repeated-start read, at most 16 bytes. Event bit 7 means pressed; low 7 bits are the scan index. |
 | FIFO reset | Controller firmware newer than 4 accepts value 2 in register 2. |
+| Scan stop | Controller firmware newer than 5 accepts value 1 in register 2. Any value without bit 0 starts the scan again. |
 
 Only the following scan-to-key facts are retained from the reference keymaps:
 20-cell braille scan 38 and 40-cell braille scan 48 are `KEY_BRL_DOT8` (504);
