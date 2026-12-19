@@ -23,9 +23,9 @@ const REQUIRED: [&str; 3] = ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.
 const STOCK_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run bootToOSNormal; fi";
 const OUR_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run testDumbfw; fi";
 
-/// `boot` on the cells at power-on, as stock's bootToOSNormal shows `Starting` with its own
-/// U-Boot command, before the kernel loads. Base64 of the cells ⠃⠕⠕⠞.
-const MESSAGE: &str = "brdisp message 0 AxUVHg==; brdisp enable 0";
+/// `starting` on the cells at power-on, as stock's bootToOSNormal shows `Starting` with its own
+/// U-Boot command, before the kernel loads. Base64 of the cells ⠎⠞⠁⠗⠞⠊⠝⠛.
+const MESSAGE: &str = "brdisp message 0 Dh4BFx4KHRs=; brdisp enable 0";
 
 /// The vibration motor at power-on, shorter than stock's own `vibrate250` on its normal boot,
 /// which ours replaces. U-Boot waits for it: the time adds to the boot.
@@ -428,7 +428,7 @@ mod tests {
         assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc dumbfwdir=${dumbfwdir};"));
         assert!(env["bootToDumbfw"].starts_with("run dumbfwmessage; run dumbfwvibrate; "));
         // As stock's bootToOSNormal: the message, then the cells on.
-        let cells = [0x03, 0x15, 0x15, 0x1e]; // ⠃⠕⠕⠞
+        let cells = [0x0e, 0x1e, 0x01, 0x17, 0x1e, 0x0a, 0x1d, 0x1b]; // ⠎⠞⠁⠗⠞⠊⠝⠛
         assert_eq!(env["dumbfwmessage"], format!("brdisp message 0 {}; brdisp enable 0", base64(&cells)));
         assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
         let test = env["testDumbfw"];

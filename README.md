@@ -157,7 +157,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 | `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
 | `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
-1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
+1. **Start.** The cells show `starting`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader plays two rising notes for
@@ -750,7 +750,7 @@ Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as
 The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
 then on:
 
-- **Power on** shows `boot` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
+- **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
   both from U-Boot, and boots dumbfw from the eMMC in about a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
