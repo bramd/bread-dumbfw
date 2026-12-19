@@ -121,9 +121,8 @@ FAT32 stick. With the reader on the main menu, plug the stick in: stock reboots 
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
-   thumb keys, Home, volume down (on the keypad only on the BI 40X) and a joystick.
-   **Dot 8 skips a key your model doesn't have**, such as the joystick, which none of the
-   supported models is known to have. No key for 20 s also skips.
+   thumb keys, Home and volume down (on the keypad only on the BI 40X).
+   **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
    Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
    firmware doesn't read, so its built-in map stays in use.
@@ -158,7 +157,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 | `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
 | `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
-1. **Start.** The cells show `boot`, then `log saved` for 3 s: the boot log and `dmesg` are
+1. **Start.** The cells show `starting`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader plays two rising notes for
@@ -218,7 +217,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
      compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
-     minutes without a device, stops it: `pairing stopped`. With Bluetooth off it only says
+     minutes without a device, stops it: `pairing stopped`. A long low note says pairing has
+     started, and comes back softly every 10 s while it lasts; three notes in minor say it
+     stopped without a device, also when Bluetooth goes off. With Bluetooth off it only says
      `bluetooth off`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
      yet, the firmware takes over the five most recently connected, the last one in `bt1`;
@@ -544,14 +545,15 @@ services they ask for.
     write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
     specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
     report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
-    show the chip polls every 10 ms whatever is asked. Leading every link and page scan every
-    2.56 s (below) don't change the speed.
+    show the chip polls every 10 ms whatever is asked. Leading every link (below) doesn't change
+    the speed.
   - **The reader leads every link:** when it calls, it allows no role switch; when a device
     calls, it asks to lead (kernel link mode and default link policy, set at each start).
     Stock asks to lead too, but allows a role switch.
-  - **Page scan every 2.56 s** for 11.25 ms instead of every 1.28 s: the kernel's defaults
+  - **Page scan every 1.28 s** for 11.25 ms, as the kernel's defaults, but set by us
     (management command Set Default System Configuration), so the kernel uses them whenever
-    it sets page scan. While pairing it is every 160 ms (Set Fast Connectable): an Android
+    it sets page scan. At every 2.56 s an Android phone often reached the reader only after
+    a few tries. While pairing it is every 160 ms (Set Fast Connectable): an Android
     phone calls a new device only once, for about 5 s, and failed to pair without it.
   - **BLE is off** (management command Set Low Energy): only classic Bluetooth is used. The
     chip line in the log says so ("ble host off").
@@ -768,8 +770,8 @@ Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as
 The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
 then on:
 
-- **Power on** vibrates for 0.125 s (stock: 0.25 s) and boots dumbfw from the eMMC in about
-  a second, without a stick.
+- **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
+  both from U-Boot, and boots dumbfw from the eMMC in about a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
 - **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.

@@ -476,7 +476,7 @@ impl Monitor {
     }
 }
 
-/// One packet and when the kernel saw it, in µs on the monotonic clock (as the log's);
+/// One packet and when the kernel saw it, in µs on the log's clock;
 /// None when there is none now.
 fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
     let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: buf.len() };
@@ -496,8 +496,8 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
         unsafe { libc::clock_gettime(clock, &mut t) };
         t.tv_sec as i64 * 1_000_000 + t.tv_nsec as i64 / 1000
     };
-    let (real, mono) = (now(libc::CLOCK_REALTIME), now(libc::CLOCK_MONOTONIC));
-    let mut at = mono;
+    let (real, boot) = (now(libc::CLOCK_REALTIME), now(libc::CLOCK_BOOTTIME));
+    let mut at = boot;
     let mut c = unsafe { libc::CMSG_FIRSTHDR(&msg) };
     while !c.is_null() {
         let h = unsafe { &*c };
@@ -511,7 +511,7 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
                 _ => None,
             };
             if let Some((s, us)) = stamp {
-                at = mono - (real - (s * 1_000_000 + us));
+                at = boot - (real - (s * 1_000_000 + us));
             }
         }
         c = unsafe { libc::CMSG_NXTHDR(&msg, c) };

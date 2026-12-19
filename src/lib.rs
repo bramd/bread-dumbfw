@@ -273,7 +273,7 @@ pub fn reader_init() {
         }
     }
     read_cells();
-    show("boot");
+    show("starting");
     say!(
         "cells on (type {}, {} cells)",
         cell_type.as_deref().unwrap_or(""),

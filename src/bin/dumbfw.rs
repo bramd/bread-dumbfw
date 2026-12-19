@@ -79,6 +79,7 @@ struct Shared {
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cues: Vec<sound::Cue>, // for the main loop to play
+    pairing_echo: f64,     // while pairing, when its sound comes again
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     hosts_due: Option<f64>, // when to save the slots and which one is active
     hosts_on_disk: Option<String>, // as read at boot or last saved: the same again isn't written; None when unknown
@@ -97,7 +98,7 @@ struct Shared {
     info: Info,
     settings: Settings,
     bluetooth: Option<bool>, // whether the chip is on; None without one we know
-    bluetooth_busy: Option<&'static str>, // what a thread is doing with the chip
+    bluetooth_busy: Option<ChipWork>, // what a thread is doing with the chip
     bluetooth_after_sleep: bool, // it goes on again when the cells wake from deep sleep
     sleep: Sleep,
 }
@@ -112,6 +113,7 @@ impl Shared {
             holding: None,
             presses: 0,
             cues: Vec::new(),
+            pairing_echo: f64::INFINITY,
             hosts: Hosts::default(),
             hosts_due: None,
             hosts_on_disk: Some(Hosts::default().to_text()),
@@ -163,7 +165,8 @@ impl Shared {
         // Asleep, the cells aren't written, so no retry either.
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
-        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+        let echo = if self.hosts.pairing() { self.pairing_echo } else { f64::INFINITY };
+        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// Whether the cells show the running clock, which then needs a refresh each second.
@@ -187,7 +190,7 @@ impl Shared {
     /// Bluetooth on again if deep sleep turned it off.
     fn bluetooth_back(&mut self) {
         if self.bluetooth_busy.is_none() && std::mem::take(&mut self.bluetooth_after_sleep) {
-            with_chip(self, STARTING_TEXT, || {
+            with_chip(self, STARTING_TEXT, By::Firmware, || {
                 if !switch_chip(true) {
                     notice("bluetooth failed");
                 }
@@ -274,7 +277,7 @@ impl Shared {
     fn no_bluetooth(&self) -> Option<&'static str> {
         match (self.bluetooth, self.bluetooth_busy) {
             (None, _) => Some("no bluetooth yet"),
-            (_, Some(busy)) => Some(busy),
+            (_, Some(busy)) => Some(busy.text),
             _ => None,
         }
     }
@@ -295,8 +298,17 @@ impl Shared {
         let stopped = self.hosts.stop_pairing();
         if stopped {
             self.notice("pairing stopped");
+            self.cues.push(sound::Cue::PairingEnded);
         }
         stopped
+    }
+
+    /// Bluetooth is off, and so is a pairing that was waiting.
+    fn radio_off(&mut self) {
+        if self.hosts.pairing() {
+            self.cues.push(sound::Cue::PairingEnded);
+        }
+        self.hosts.radio_off();
     }
 
     /// Shown over everything else for 3 s.
@@ -488,7 +500,7 @@ fn switch_chip(on: bool) -> bool {
         let mut st = fw().state.lock().unwrap();
         st.bluetooth = Some(on);
         if !on {
-            st.hosts.radio_off();
+            st.radio_off();
         }
     }
     ok
@@ -525,9 +537,32 @@ fn save_bluetooth_on() {
     save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth on");
 }
 
-/// Runs `work` with the chip, one at a time: `busy` is the answer to who presses meanwhile.
-fn with_chip(st: &mut Shared, busy: &'static str, work: impl FnOnce() + Send + 'static) {
-    st.bluetooth_busy = Some(busy);
+/// Who switches the chip: what that does to connections is only told to the user when they
+/// asked for it. Hosts leaving by themselves are always told.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    User,
+    /// For itself: deep sleep, coming back from it, a failure, a test.
+    Firmware,
+}
+
+#[derive(Clone, Copy)]
+struct ChipWork {
+    /// The answer to who presses meanwhile.
+    text: &'static str,
+    by: By,
+}
+
+/// Whether a connection that comes or goes is told: with a sound, and the view, which wakes
+/// the cells. Not when the firmware switches the chip for itself: going into deep sleep that
+/// woke the cells, and power then turned them off instead of on.
+fn tells_user(work: Option<ChipWork>) -> bool {
+    work.is_none_or(|w| w.by == By::User)
+}
+
+/// Runs `work` with the chip, one at a time.
+fn with_chip(st: &mut Shared, busy: &'static str, by: By, work: impl FnOnce() + Send + 'static) {
+    st.bluetooth_busy = Some(ChipWork { text: busy, by });
     std::thread::spawn(move || {
         work();
         fw().state.lock().unwrap().bluetooth_busy = None;
@@ -542,7 +577,7 @@ fn set_up_bluetooth() {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
     let on = st.settings.bluetooth;
-    with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth busy" }, move || {
+    with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth busy" }, By::Firmware, move || {
         match Chip::open() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
@@ -567,7 +602,7 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
         st.cells_off();
     }
     if st.bluetooth.is_some_and(|on| on != bt) {
-        with_chip(&mut st, "bluetooth busy", move || {
+        with_chip(&mut st, "bluetooth busy", By::Firmware, move || {
             switch_chip(bt);
         });
     }
@@ -585,7 +620,7 @@ fn toggle_bluetooth() {
         return st.notice(text);
     }
     if st.bluetooth != Some(true) {
-        return with_chip(&mut st, STARTING_TEXT, || {
+        return with_chip(&mut st, STARTING_TEXT, By::User, || {
             if turn_on_bluetooth() {
                 notice("bluetooth on");
                 bluetooth_cue(true);
@@ -593,7 +628,7 @@ fn toggle_bluetooth() {
             }
         });
     }
-    with_chip(&mut st, "bluetooth stopping", || {
+    with_chip(&mut st, "bluetooth stopping", By::User, || {
         if !switch_chip(false) {
             return notice("bluetooth failed");
         }
@@ -672,7 +707,7 @@ impl bthid::Reader for Bluetooth {
             st.hosts.select(slot);
             st.save_hosts();
         }
-        if st.hosts.slot_of(address) != Some(st.hosts.active()) {
+        if st.hosts.slot_of(address) != Some(st.hosts.active()) || !tells_user(st.bluetooth_busy) {
             return;
         }
         st.cues.push(if connected { sound::Cue::BluetoothConnected } else { sound::Cue::BluetoothDisconnected });
@@ -731,7 +766,7 @@ impl bthid::Reader for Bluetooth {
                 // Who stops the service holds this, and may need the state for it.
                 match SERVICE.try_lock().map(|s| s.as_ref().is_some_and(Service::gave_up)) {
                     Ok(true) => {
-                        return with_chip(&mut st, "bluetooth stopping", || {
+                        return with_chip(&mut st, "bluetooth stopping", By::Firmware, || {
                             switch_chip(false);
                             notice("bluetooth failed");
                         })
@@ -790,6 +825,8 @@ fn pair(slot: usize) {
         st.show(false);
         st.save_hosts();
         st.notice("pairing");
+        st.cues.push(sound::Cue::PairingStarted);
+        st.pairing_echo = now() + sound::PAIRING_ECHO;
     };
     if st.bluetooth == Some(true) {
         start(&mut st);
@@ -1207,16 +1244,16 @@ fn bluetooth_for_sleep() -> bool {
     {
         let mut st = fw().state.lock().unwrap();
         st.bluetooth_after_sleep |= st.bluetooth == Some(true);
-        st.bluetooth_busy = Some("bluetooth busy");
+        st.bluetooth_busy = Some(ChipWork { text: "bluetooth busy", by: By::Firmware });
     }
     within(8, "bluetooth off", || {
         stop_service();
-        if let Some(Err(e)) = CHIP.lock().unwrap().as_mut().map(Chip::unload) {
+        if let Some(Err(e)) = CHIP.lock().unwrap().as_mut().map(Chip::stop) {
             say!("bluetooth: off: {e}");
         }
         let mut st = fw().state.lock().unwrap();
         (st.bluetooth, st.bluetooth_busy) = (st.bluetooth.map(|_| false), None);
-        st.hosts.radio_off();
+        st.radio_off();
     })
 }
 
@@ -1749,6 +1786,10 @@ fn main() {
             }
             if st.hosts.pairing() {
                 st.activity();
+                if now() >= st.pairing_echo {
+                    st.cues.push(sound::Cue::PairingEcho);
+                    st.pairing_echo = now() + sound::PAIRING_ECHO;
+                }
             }
             if st.hosts_due.is_some_and(|t| now() >= t) {
                 st.hosts_due = None;
@@ -2091,6 +2132,14 @@ mod tests {
     fn empty_below_a_raw_three_percent() {
         assert!(battery_empty(0x02ff));
         assert!(!battery_empty(0x0300));
+    }
+
+    #[test]
+    fn connections_told_unless_the_firmware_switches_the_chip() {
+        let work = |by| Some(ChipWork { text: "", by });
+        assert!(tells_user(None), "a host leaving by itself");
+        assert!(tells_user(work(By::User)), "bluetooth switched by the user");
+        assert!(!tells_user(work(By::Firmware)), "deep sleep: the cells stay off, and quiet");
     }
 
     #[test]
