@@ -177,8 +177,16 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
        connected, ⣉ pairing. At start it is ⠤ until the chip is ready.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 
+   **Home, volume and power** never reach the PC.
+   - Only exact combinations work. With any other key down, the PC is told that all keys are
+     up, and no key works until they are.
+   - Power is the exception: it always works and never combines.
+   - Press Home first. Only with a volume key does either order work.
+   - Press dots and space bars last: while one is down, the keypad reports no other keys.
+   - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
+
    **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. Other keys for the host go nowhere meanwhile.
+   nothing else. No other key reaches the host meanwhile, nor until all keys are up again.
 
    **See details** with a routing key above one of these on the first line. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
@@ -203,8 +211,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      - In airplane mode it stays off: `airplane mode is on`.
 
    **Airplane mode:** press Home and then both space bars, under 1 s, in either view:
-   `airplane mode on` or `airplane mode off`. Home goes first, as a space bar pressed before
-   it has already been sent to the PC. On goes to `usb`, like Bluetooth off. Off brings
+   `airplane mode on` or `airplane mode off`. On goes to `usb`, like Bluetooth off. Off brings
    Bluetooth back if it was on, with `bluetooth on` as the second message.
 4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
    Bluetooth it works like stock's display.
@@ -254,7 +261,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      or airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
      take over from it in the first 10 s.
 
-   On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
+   On the 20-cell models, the key on PE24 does nothing for now.
 5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC. Holding Home or power still
    works.
@@ -430,13 +437,12 @@ services they ask for.
     output drops in without a rebuild.
   - Leaven itself keeps mapping only dot 8 and Enter.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
-  bars send Space, held while either is down. Home stays on the reader: code 255 in the key
-  map, never sent to the host.
+  bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
   PE24, `ok` in the stock DT: Home on the Mantis Q40, and on the 20-cell models not known.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
   model with the stock DT's pins and pin settings. The exception is volume down on the
-  BI 40X: keypad scan 124, code 254 in the key map, also never sent to the host.
+  BI 40X: keypad scan 124, code 254 in the key map.
 - **The rest is reused from the boot-time image:**
   - leaven's kernel and boards
   - `quiet lpj=1757184`

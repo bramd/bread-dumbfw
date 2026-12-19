@@ -15,7 +15,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{thumb_forward, Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, VOLUME_UP_CODE};
+use dumbfw::keys::{thumb_forward, Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -36,6 +36,8 @@ const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 const OK_SCAN: usize = 127;
 /// Volume up as a keypad scan too, so that it goes through the same chords as volume down.
 const VOLUME_UP_SCAN: usize = 126;
+/// Volume down where it is a button.
+const VOLUME_DOWN_SCAN: usize = 125;
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// How long a page of details shows: longer, as there is more to read and a key ends it.
@@ -1161,6 +1163,10 @@ impl Firmware for Real {
         }
     }
 
+    fn keyboard_off(&mut self, code: u8) -> bool {
+        fw().state.lock().unwrap().settings.blocks(code)
+    }
+
     fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
         // What is under a message can't be seen: a routing key only takes it away, the thumb
@@ -1177,9 +1183,6 @@ impl Firmware for Real {
                 Some(switch) => Press::Switch(switch),
                 None => Press::Taken(st.status_key(code)),
             };
-        }
-        if st.settings.blocks(code) {
-            return Press::Taken(false);
         }
         st.count_key(code, true);
         Press::ToHost
@@ -1576,7 +1579,7 @@ fn main() {
     if ok_is_home {
         keys.map[OK_SCAN] = HOME_CODE;
     }
-    keys.map[VOLUME_UP_SCAN] = VOLUME_UP_CODE;
+    (keys.map[VOLUME_UP_SCAN], keys.map[VOLUME_DOWN_SCAN]) = (VOLUME_UP_CODE, VOLUME_DOWN_CODE);
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
@@ -1684,7 +1687,7 @@ fn main() {
     let mut cpu_load: Option<Arc<AtomicBool>> = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
-    let (mut power_down, mut power_since) = (false, 0.0);
+    let (mut power_down, mut power_since, mut power_woke) = (false, 0.0, false);
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
     let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
@@ -1805,56 +1808,40 @@ fn main() {
             buttons = None;
         }
         if p[2].revents & libc::POLLIN != 0 {
-            // shortcut: OK is only logged.
+            // shortcut: OK does nothing, except on the Mantis.
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
-                    (power_down, keys.woke_button) = (false, None);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+                    power_down = false;
+                    keys.power(&mut Real, false);
+                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN, VOLUME_DOWN_SCAN]);
                 }
-                if ev.kind != EV_KEY {
+                if ev.kind != EV_KEY || ev.value == 2 {
                     continue;
                 }
                 let as_scan = match ev.code {
                     KEY_OK if ok_is_home => Some(OK_SCAN),
                     KEY_VOLUMEUP => Some(VOLUME_UP_SCAN),
+                    KEY_VOLUMEDOWN => Some(VOLUME_DOWN_SCAN),
                     _ => None,
                 };
                 if let Some(scan) = as_scan {
-                    if ev.value != 2 {
-                        keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
-                    }
+                    keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
                     continue;
                 }
+                if ev.code != KEY_POWER {
+                    continue;
+                }
+                keys.power(&mut Real, ev.value == 1);
+                let mut st = fw().state.lock().unwrap();
                 if ev.value == 1 {
-                    let mut st = fw().state.lock().unwrap();
-                    // A button that stops pairing does nothing else either.
-                    if st.stop_pairing() || st.sleep.asleep() {
-                        keys.woke_button = Some(ev.code);
-                    }
-                    keys.view_changed |= if ev.code == KEY_POWER { st.wake() } else { st.activity() };
-                    drop(st);
+                    // One that stops pairing does nothing else either.
+                    power_woke = st.stop_pairing() || st.sleep.asleep();
+                    keys.view_changed |= st.wake();
                     say!("button {}", sys::key_name(ev.code));
-                    // Home held with a button is no exit, as with a key.
-                    keys.home_alone = false;
+                } else if power_down && !power_woke && ev.time - power_since < 1.0 && st.sleep.turn_off(now()) {
+                    st.cells_off(); // longer is a power-off that was called off
                 }
-                let woke = keys.woke_button == Some(ev.code);
-                if ev.code == KEY_VOLUMEDOWN && ev.value == 1 && !woke {
-                    keys.volume(&mut Real, false);
-                }
-                if woke && ev.value == 0 {
-                    keys.woke_button = None;
-                }
-                if ev.code == KEY_POWER {
-                    // Longer is a power-off that was called off.
-                    if ev.value == 0 && power_down && !woke && ev.time - power_since < 1.0 {
-                        let mut st = fw().state.lock().unwrap();
-                        if st.sleep.turn_off(now()) {
-                            st.cells_off();
-                        }
-                    }
-                    power_down = ev.value != 0;
-                    power_since = ev.time;
-                }
+                (power_down, power_since) = (ev.value == 1, ev.time);
             }
         }
         if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
@@ -1936,7 +1923,7 @@ fn main() {
             }
         }
         // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        let held = (keys.home_down && keys.home_alone && !keys.home_used && now() - keys.home_since >= 2.0)
+        let held = (keys.home_down && keys.home_alone && now() - keys.home_since >= 2.0)
             || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && power_down && now() - power_since >= 3.0 {
             power_off("power off", route);
@@ -2025,8 +2012,9 @@ fn main() {
                 buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
                 if buttons.is_some() {
                     say("buttons opened");
-                    (power_down, keys.woke_button) = (false, None);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN]);
+                    power_down = false;
+                    keys.power(&mut Real, false);
+                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN, VOLUME_DOWN_SCAN]);
                 }
             }
             idle.step(now());
