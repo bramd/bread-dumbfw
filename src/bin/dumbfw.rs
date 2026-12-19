@@ -1352,8 +1352,7 @@ fn deep_sleep(rtc: &File, gauge: Option<&File>) {
     if slept.is_err() {
         return no_sleep();
     }
-    // Awake long enough to notice an empty battery.
-    fw().state.lock().unwrap().sleep.deep_again(15.0, now());
+    fw().state.lock().unwrap().sleep.back(now());
 }
 
 /// Asked by a file on the stick: each part of going to sleep by itself, and then 1 to 2
@@ -1835,7 +1834,7 @@ fn main() {
                 let mut st = fw().state.lock().unwrap();
                 if ev.value == 1 {
                     // One that stops pairing does nothing else either.
-                    power_woke = st.stop_pairing() || st.sleep.asleep();
+                    power_woke = st.stop_pairing() || st.sleep.asleep() || st.sleep.while_waking(ev.time);
                     keys.view_changed |= st.wake();
                     say!("button {}", sys::key_name(ev.code));
                 } else if power_down && !power_woke && ev.time - power_since < 1.0 && st.sleep.turn_off(now()) {

@@ -15,6 +15,8 @@ pub struct Sleep {
     since: f64,
     /// Not into deep sleep before this.
     deep_from: f64,
+    /// The end of the last deep sleep.
+    back_at: f64,
     /// By the user, with power: only power wakes the cells again.
     by_user: bool,
     /// Seconds asleep without activity before the reader switches off; `None` is never.
@@ -25,7 +27,7 @@ pub struct Sleep {
 
 impl Sleep {
     pub fn new(timeout: Option<f64>, off_after: Option<f64>, now: f64) -> Sleep {
-        Sleep { timeout, active: now, asleep: false, since: now, deep_from: now, by_user: false, off_after, off_from: now }
+        Sleep { timeout, active: now, asleep: false, since: now, deep_from: now, back_at: now, by_user: false, off_after, off_from: now }
     }
 
     pub fn asleep(&self) -> bool {
@@ -88,6 +90,18 @@ impl Sleep {
     /// Waits before the next deep sleep.
     pub fn deep_again(&mut self, after: f64, now: f64) {
         self.deep_from = now + after;
+    }
+
+    /// Back from deep sleep: awake long enough to notice an empty battery.
+    pub fn back(&mut self, now: f64) {
+        self.back_at = now;
+        self.deep_again(15.0, now);
+    }
+
+    /// Whether a press of power came while the reader woke from deep sleep. It only wakes: the
+    /// kernel can report one press as two then.
+    pub fn while_waking(&self, pressed: f64) -> bool {
+        pressed < self.back_at
     }
 
     /// The user turns the cells off; returns whether they were still awake.
@@ -213,5 +227,15 @@ mod tests {
         assert!(h.is_new(&frame(&[(4, 0xc1)]))); // the cursor moved
         assert!(h.is_new(&on)); // and back: two cells
         assert!(h.is_new(&frame(&[(3, 0xc3)]))); // same cell, another pattern
+    }
+
+    #[test]
+    fn a_press_while_the_reader_wakes() {
+        let mut s = Sleep::new(None, None, 0.0);
+        assert!(!s.while_waking(1.0));
+        assert!(s.turn_off(1.0) && s.deep_due(181.0));
+        s.back(1000.0);
+        assert!(s.while_waking(999.8) && s.while_waking(999.9) && !s.while_waking(1000.1));
+        assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
     }
 }
