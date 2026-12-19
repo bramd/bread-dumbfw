@@ -144,17 +144,11 @@ pub(super) fn in_thread() {
             st.keys_dirty = false;
             st.usb_keys_report()
         };
-        // The same standard report again isn't sent, as over Bluetooth. HumanWare's goes as
-        // always.
-        if r[0] == REP_STANDARD && last.as_ref() == Some(&r) {
+        // The same report again isn't sent, as over Bluetooth.
+        if last.as_ref() == Some(&r) {
             continue;
         }
-        if raw_write(&ep, &r).ok() == Some(r.len()) {
-            last = Some(r);
-        } else {
-            last = None;
-            msleep(100);
-            fw().state.lock().unwrap().keys_dirty = true; // retry once the host is there
-        }
+        // If it fails, the host left: the next one gets the state when it connects.
+        last = (raw_write(&ep, &r).ok() == Some(r.len())).then_some(r);
     }
 }

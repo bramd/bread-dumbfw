@@ -76,6 +76,7 @@ const MODELS: &[Model] = &[
 struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,   // there is a report to send over USB
+    usb_asleep: bool,   // the host suspended the bus
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
     last_key_report: Option<(String, Vec<u8>)>, // the last of those
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
@@ -110,6 +111,7 @@ impl Shared {
         Shared {
             pressed: [0; 256],
             keys_dirty: false,
+            usb_asleep: false,
             key_reports: Vec::new(),
             last_key_report: None,
             holding: None,
@@ -231,10 +233,20 @@ impl Shared {
         }
     }
 
-    /// The PC on USB gets the keys again.
+    /// For the PC on USB; with a slot in use that all are up. Nothing while the bus is suspended:
+    /// the kernel would take the report but might never send it, nor any later.
     fn send_usb_keys(&mut self) {
-        self.keys_dirty = true;
-        fw().keys_changed.notify_one();
+        if self.hosts.connected(Target::Usb) && !self.usb_asleep {
+            self.keys_dirty = true;
+            fw().keys_changed.notify_one();
+        }
+    }
+
+    fn note_usb_asleep(&mut self, asleep: bool) {
+        if std::mem::replace(&mut self.usb_asleep, asleep) != asleep {
+            say_seldom!("usb: bus {}", if asleep { "suspended" } else { "resumed" });
+            self.send_usb_keys(); // a key released meanwhile
+        }
     }
 
     /// For the device that has the keys now, or the one that still thinks a key is down.
@@ -1060,6 +1072,9 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         (_, [id, ..]) => return say_seldom!("ignored {} report {id} ({} bytes)", if feature { "feature" } else { "output" }, r.len()),
     };
     let mut st = fw().state.lock().unwrap();
+    if from == Target::Usb {
+        st.note_usb_asleep(false); // in case the resume event was missed
+    }
     let new = st.hosts.write(from, cells.0, cells.1);
     if st.host_view() && st.hosts.active() == from {
         if new {
@@ -1067,10 +1082,6 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         }
         st.refresh();
     }
-}
-
-fn mark_keys_dirty() {
-    fw().state.lock().unwrap().send_usb_keys();
 }
 
 /// The keys' way into the firmware: each call takes the lock once, as before the keys
@@ -1769,10 +1780,14 @@ fn main() {
                     2 => {
                         // FUNCTIONFS_ENABLE
                         say("usb connected");
-                        if !fw().state.lock().unwrap().hosts.connected(Target::Usb) {
+                        let mut st = fw().state.lock().unwrap();
+                        st.usb_asleep = false;
+                        if st.hosts.connected(Target::Usb) {
+                            st.send_usb_keys();
+                        } else {
+                            drop(st); // set_usb takes the lock itself
                             keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
                         }
-                        mark_keys_dirty(); // host sees the current state, even if empty
                         (usb_up, usb_changed) = (true, now());
                     }
                     3 => {
@@ -1780,6 +1795,7 @@ fn main() {
                         say("usb disconnected");
                         (usb_up, usb_changed) = (false, now());
                     }
+                    e @ (5 | 6) => fw().state.lock().unwrap().note_usb_asleep(e == 5), // SUSPEND, RESUME
                     _ => {}
                 }
             }

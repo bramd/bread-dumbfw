@@ -906,6 +906,104 @@ static void phone_test(void)
     check(shows(PC, 10000), "back to the first", NULL);
 }
 
+/* Whether nothing comes on USB for half a second. */
+static int usb_quiet(int fd)
+{
+    unsigned char r[64];
+    return usb_interrupt(fd, 0x81, r, sizeof r, 500) < 0;
+}
+
+static int usb_key_is(int fd, int code)
+{
+    unsigned char r[64];
+    return usb_interrupt(fd, 0x81, r, sizeof r, 2000) > 1 && r[0] == 4 && r[1] == code;
+}
+
+static void usb_power(const char *control)
+{
+    char cmd[260];
+    snprintf(cmd, sizeof cmd,
+             "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || { echo 0 >$d/power/autosuspend_delay_ms; echo %s >$d/power/control; }; done", control);
+    if (system(cmd))
+        printf("usb_power %s failed\n", control);
+}
+
+/* Whether the bus gets there. The firmware logs it only now and then. */
+static int usb_power_is(const char *status)
+{
+    char cmd[200];
+    snprintf(cmd, sizeof cmd,
+             "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || [ $(cat $d/power/runtime_status) = %s ] || exit 1; done", status);
+    for (int i = 0; i < 50; i++, sleep_ms(100))
+        if (system(cmd) == 0)
+            return 1;
+    return 0;
+}
+
+/* Starts and ends on USB. The PC there hears nothing while a slot is active. */
+static void usb_keys_test(void)
+{
+    int fd = usb_open();
+    check(fd >= 0, "usb keys: the reader on usbfs", fd < 0 ? strerror(errno) : NULL);
+    if (fd < 0)
+        return;
+    while (!usb_quiet(fd)) {}
+    home_command(3, 100);
+    check_shows(SAYS(BT3, EMPTY), "usb keys: to slot 3");
+    tap(123, 100);
+    tap(123, 100);
+    home_command(1, 100);
+    check(usb_quiet(fd), "usb keys: nothing for a slot's views", NULL);
+    home_command(6, 100);
+    check_says("usb", 2000);
+    sleep_ms(3500);
+    while (!usb_quiet(fd)) {}
+    scan(61, 1);
+    check(usb_key_is(fd, 18), "usb keys: one held while the bus sleeps", NULL);
+    unsigned int interface = 0;
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
+    close(fd);
+
+    int log = log_from_now();
+    usb_power("auto");
+    check(logs(log, "usb: bus suspended", 5000), "usb keys: the host suspends the bus", NULL);
+    scan(61, 0);
+    tap(63, 50);
+    usb_power("on");
+    check(logs(log, "usb: bus resumed", 5000), "usb keys: and resumes it", NULL);
+    close(log);
+    if ((fd = usb_open()) < 0)
+        return check(0, "usb keys: the reader on usbfs again", strerror(errno));
+    check(usb_key_is(fd, 0), "usb keys: its release comes after", NULL);
+    check(usb_quiet(fd), "usb keys: a key meanwhile is dropped", NULL);
+    scan(63, 1);
+    check(usb_key_is(fd, 20), "usb keys: the next one comes", NULL);
+    scan(63, 0);
+    check(usb_key_is(fd, 0), "usb keys: and its release", NULL);
+
+    /* Held when the bus goes to sleep, and another slot chosen before it wakes. */
+    scan(61, 1);
+    check(usb_key_is(fd, 18), "usb keys: held again", NULL);
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
+    close(fd);
+    usb_power("auto");
+    check(usb_power_is("suspended"), "usb keys: the bus sleeps again", NULL);
+    scan(61, 0);
+    home_command(3, 100);
+    check_shows(SAYS(BT3, EMPTY), "usb keys: to slot 3 meanwhile");
+    usb_power("on");
+    check(usb_power_is("active"), "usb keys: and wakes", NULL);
+    if ((fd = usb_open()) < 0)
+        return check(0, "usb keys: the reader on usbfs once more", strerror(errno));
+    check(usb_key_is(fd, 0), "usb keys: the release comes on a slot too", NULL);
+    check(usb_quiet(fd), "usb keys: and nothing more", NULL);
+    ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
+    close(fd);
+    home_command(6, 100);
+    check_says("usb", 2000);
+    sleep_ms(3500);
+}
+
 static void slots_test(int buttons)
 {
     unsigned char on[CELLS], off[CELLS];
@@ -1008,6 +1106,7 @@ static void slots_test(int buttons)
     check_says("usb", 2000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and command 6: usb");
+    usb_keys_test();
     home_space(49, 100);
     check_says("perkins on", 2000);
     sleep_ms(3500);
