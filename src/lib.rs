@@ -333,11 +333,12 @@ pub fn read_cells() {
     }
 }
 
-/// Mounts the first vfat USB disk carrying the leaven activation marker.
+/// Mounts the first vfat USB disk carrying the leaven activation marker. Partitions first: the
+/// kernel complains of a whole disk that has them.
 pub fn mount_stick() -> bool {
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     for d in 'a'..='h' {
-        for part in 0..=4 {
+        for part in [1, 2, 3, 4, 0] {
             let node = if part == 0 { format!("/dev/sd{d}") } else { format!("/dev/sd{d}{part}") };
             if !Path::new(&node).exists() || sys::mount(&node, STICK, "vfat", flags, "").is_err() {
                 continue;

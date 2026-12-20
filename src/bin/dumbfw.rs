@@ -74,6 +74,7 @@ const MODELS: &[Model] = &[
 struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by HumanWare code (two space bars share 10)
     keys_dirty: bool,   // there is a report to send over USB
+    usb_asleep: bool,   // the host suspended the bus
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
     last_key_report: Option<(String, Vec<u8>)>, // the last of those
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
@@ -108,6 +109,7 @@ impl Shared {
         Shared {
             pressed: [0; 256],
             keys_dirty: false,
+            usb_asleep: false,
             key_reports: Vec::new(),
             last_key_report: None,
             holding: None,
@@ -229,10 +231,20 @@ impl Shared {
         }
     }
 
-    /// The PC on USB gets the keys again.
+    /// For the PC on USB; with a slot in use that all are up. Nothing while the bus is suspended:
+    /// the kernel would take the report but might never send it, nor any later.
     fn send_usb_keys(&mut self) {
-        self.keys_dirty = true;
-        fw().keys_changed.notify_one();
+        if self.hosts.connected(Target::Usb) && !self.usb_asleep {
+            self.keys_dirty = true;
+            fw().keys_changed.notify_one();
+        }
+    }
+
+    fn note_usb_asleep(&mut self, asleep: bool) {
+        if std::mem::replace(&mut self.usb_asleep, asleep) != asleep {
+            say_seldom!("usb: bus {}", if asleep { "suspended" } else { "resumed" });
+            self.send_usb_keys(); // a key released meanwhile
+        }
     }
 
     /// For the device that has the keys now, or the one that still thinks a key is down.
@@ -1010,6 +1022,9 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         (_, [id, ..]) => return say_seldom!("ignored {} report {id} ({} bytes)", if feature { "feature" } else { "output" }, r.len()),
     };
     let mut st = fw().state.lock().unwrap();
+    if from == Target::Usb {
+        st.note_usb_asleep(false); // in case the resume event was missed
+    }
     let new = st.hosts.write(from, cells.0, cells.1);
     if st.host_view() && st.hosts.active() == from {
         if new {
@@ -1019,19 +1034,20 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
     }
 }
 
-fn mark_keys_dirty() {
-    fw().state.lock().unwrap().send_usb_keys();
-}
-
 /// The keys' way into the firmware: each call takes the lock once, as before the keys
 /// had their own file, and none is held across another call.
 struct Real;
 
 impl Firmware for Real {
-    fn key_down(&mut self, calls: bool, power: bool) -> (bool, bool) {
+    fn key_down(&mut self, calls: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.presses = st.presses.wrapping_add(calls as u32);
-        (st.sleep.asleep(), if power { st.wake() } else { st.activity() })
+        (st.sleep.asleep(), st.activity())
+    }
+
+    fn power_key_down(&mut self, time: f64) -> (bool, bool) {
+        let mut st = fw().state.lock().unwrap();
+        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake())
     }
 
     fn stop_pairing(&mut self) -> bool {
@@ -1103,6 +1119,10 @@ impl Firmware for Real {
         }
     }
 
+    fn keyboard_off(&mut self, code: u8) -> bool {
+        fw().state.lock().unwrap().settings.blocks(code)
+    }
+
     fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
         // What is under a message can't be seen: a routing key only takes it away, the thumb
@@ -1119,9 +1139,6 @@ impl Firmware for Real {
                 Some(switch) => Press::Switch(switch),
                 None => Press::Taken(st.status_key(code)),
             };
-        }
-        if st.settings.blocks(code) {
-            return Press::Taken(false);
         }
         st.count_key(code, true);
         Press::ToHost
@@ -1288,8 +1305,7 @@ fn deep_sleep(rtc: &File, gauge: Option<&File>) {
     if slept.is_err() {
         return no_sleep();
     }
-    // Awake long enough to notice an empty battery.
-    fw().state.lock().unwrap().sleep.deep_again(15.0, now());
+    fw().state.lock().unwrap().sleep.back(now());
 }
 
 /// Asked by a file on the stick: each part of going to sleep by itself, and then 1 to 2
@@ -1512,7 +1528,7 @@ fn main() {
     // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
     // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
     let ok_is_home = model.short == "Mantis Q40";
-    // shortcut: OK is only logged, unless it is Home.
+    // shortcut: OK does nothing, unless it is Home.
     let ok = if ok_is_home { HOME_CODE } else { 0 };
     for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
         keys.map[scan] = code;
@@ -1666,9 +1682,9 @@ fn main() {
             libc::pollfd { fd: charger_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: uevents.as_ref().map_or(-1, |u| u.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
-        // Until the next thing to do; a quarter of a second while keys, timers or USB need
+        // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
-        let busy = usbc_irq.is_none() || keys.busy() || confirm_down || settling;
+        let busy = usbc_irq.is_none() || confirm_down || settling;
         let (state_due, clock_shown) = {
             let st = fw().state.lock().unwrap();
             (st.due(), st.shows_clock())
@@ -1679,7 +1695,7 @@ fn main() {
         let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, clock_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1719,10 +1735,14 @@ fn main() {
                     2 => {
                         // FUNCTIONFS_ENABLE
                         say("usb connected");
-                        if !fw().state.lock().unwrap().hosts.connected(Target::Usb) {
+                        let mut st = fw().state.lock().unwrap();
+                        st.usb_asleep = false;
+                        if st.hosts.connected(Target::Usb) {
+                            st.send_usb_keys();
+                        } else {
+                            drop(st); // set_usb takes the lock itself
                             keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
                         }
-                        mark_keys_dirty(); // host sees the current state, even if empty
                         (usb_up, usb_changed) = (true, now());
                     }
                     3 => {
@@ -1730,6 +1750,7 @@ fn main() {
                         say("usb disconnected");
                         (usb_up, usb_changed) = (false, now());
                     }
+                    e @ (5 | 6) => fw().state.lock().unwrap().note_usb_asleep(e == 5), // SUSPEND, RESUME
                     _ => {}
                 }
             }
@@ -1737,13 +1758,14 @@ fn main() {
         // Before the keypad: a button let go must not count as held along with a later key.
         if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
             buttons = None;
+            keys.forget_buttons();
         }
         if p[2].revents & libc::POLLIN != 0 {
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                     keys.forget_buttons();
                 }
-                let scan = BUTTONS.iter().find(|b| b.0 == ev.code).map(|b| b.1);
+                let scan = BUTTONS.iter().find(|b| b.0 == ev.code && keys.map[b.1] != 0).map(|b| b.1);
                 if let Some(scan) = scan.filter(|_| ev.kind == EV_KEY && ev.value != 2) {
                     if ev.value == 1 {
                         say!("button {}", sys::key_name(ev.code));
@@ -1754,6 +1776,8 @@ fn main() {
         }
         if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
             keypad = None;
+            keys.release_all(&mut Real);
+            confirm_down = false;
         }
         if p[1].revents & libc::POLLIN != 0 {
             for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
@@ -1909,15 +1933,12 @@ fn main() {
                 keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
                 if keypad.is_some() {
                     say("keypad opened");
-                    keys.release_all(&mut Real);
-                    confirm_down = false;
                 }
             }
             if buttons.is_none() {
                 buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
                 if buttons.is_some() {
                     say("buttons opened");
-                    keys.forget_buttons();
                 }
             }
             idle.step(now());

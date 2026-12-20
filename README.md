@@ -164,7 +164,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    connected and two falling ones for disconnected. Disconnected, the status line returns.
    A charger gives a chord 3 s after it is plugged in, and a lower one when it is
    unplugged; a computer only has its USB notes.
-3. **Press Home** (under 1 s) to switch between the PC and the status line. On the status
+3. **Press Home** to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its two lines: right and next
    forward, left and previous back.
    - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
@@ -177,8 +177,16 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
        connected, ⣉ pairing. At start it is ⠤ until the chip is ready.
    - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
 
+   **Home, volume and power** never reach the PC.
+   - Only exact combinations work. With any other key down, the PC is told that all keys are
+     up, and no key works until they are.
+   - Power is the exception: it always works and never combines.
+   - Press Home first. Only with a volume key does either order work.
+   - Press dots and space bars last: while one is down, the keypad reports no other keys.
+   - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
+
    **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. Other keys for the host go nowhere meanwhile.
+   nothing else. No other key reaches the host meanwhile, nor until all keys are up again.
 
    **See details** with a routing key above one of these on the first line. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
@@ -193,7 +201,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    A message confirms it, and it is saved in stock's settings; `unsaved` after the message
    means that it works until the reader restarts.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
-     space bar, under 1 s, does the same in both views.
+     space bar does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
      released within 2 s, does the same in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
@@ -250,8 +258,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      or stock's airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
      take over from it in the first 10 s.
 
-   On the 20-cell models, the key on PE24 (`button ok` in the log) is only logged for now.
-5. **Press power** (under 1 s) to turn the cells off, and again to turn them on. In
+   On the 20-cell models, the key on PE24 does nothing for now.
+5. **Press power** to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC. Holding Home or power still
    works.
    - **The cells also sleep after the time set in stock** ("sleep timeout", 5 minutes by
@@ -426,13 +434,12 @@ services they ask for.
     output drops in without a rebuild.
   - Leaven itself keeps mapping only dot 8 and Enter.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
-  bars send Space, held while either is down. Home stays on the reader: code 255 in the key
-  map, never sent to the host.
+  bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
   PE24, `ok` in the stock DT: Home on the Mantis Q40, and on the 20-cell models not known.
   leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
   model with the stock DT's pins and pin settings. The exception is volume down on the
-  BI 40X: keypad scan 124, code 254 in the key map, also never sent to the host.
+  BI 40X: keypad scan 124, code 254 in the key map.
 - **The rest is reused from the boot-time image:**
   - leaven's kernel and boards
   - `quiet lpj=1757184`
@@ -508,6 +515,9 @@ services they ask for.
     WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
     stop answering.
+  - `Opcode 0x0c03 failed` in the log when Bluetooth goes off is harmless: the kernel still
+    resets the chip after it says that Bluetooth is off, and we cut that short. The obvious fix,
+    a reset at the start (`HCI_UART_RESET_ON_INIT`), makes each start 0.7 s slower.
   - A setting is saved only after the radio has really gone on or off.
   - The chip is powered off before every restart, so stock finds it as after a cold start: by
     the firmware, and by `device/radio/radio.c` also after a kernel panic or the watchdog.
@@ -622,24 +632,21 @@ Known limits:
 
 ### The firmware's own keys
 
-Pressed together in any order; what they do depends on which keys are down, not on which came
-first (`action` in `src/keys.rs`).
+`combination` in `src/keys.rs`. The order to press them in, and what other keys do to them, is
+under **Home, volume and power** above.
 
 | Keys | Released | Held |
 |---|---|---|
-| Home | under 1 s: status line or braille | 3 s: back to stock |
-| Home + one space bar, after Home | under 1 s: Perkins keyboard on or off | |
+| Home | status line or braille | 3 s: back to stock |
+| Home + one space bar | Perkins keyboard on or off | |
 | Home + command 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command 6 | USB | |
 | Home + volume down | Bluetooth on or off | 2 s: pair the active slot |
 | Home + volume up | | 2 s: upgrade from the stick |
 | Volume up, volume down | next, previous connection | |
-| Power | under 1 s: cells off | 2 s: reader off, whatever else is down |
+| Power | cells off | 2 s: reader off, whatever else is down |
 
-- What is held acts as soon as its time has passed; the release then does nothing more. Home
-  alone takes longer than the rest, as coming back from stock takes a minute.
-- A key counts as pressed with Home if it went down at most 1 s before it, so a stuck key
-  doesn't take the exit away.
+- What is held acts as soon as its time has passed; the release then does nothing more.
 - A key that wakes the cells or stops a pairing does nothing else, and neither do the keys
   pressed along with it. Only the holds of Home alone and power still work then.
 - All other keys go to the host as they go down and up.
@@ -739,7 +746,7 @@ Chosen:
   floated, pulled up.
 - **The main loop** sleeps until an event or its next timer: each second only while the
   clock shows, otherwise up to 10 s (the watchdog, 30 s); a quarter of a second only while
-  a key is down, a chord or USB is settling. A stick for the log is noticed through the
+  USB or a charger is settling. A stick for the log is noticed through the
   kernel's device messages (uevents), not by looking.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
   something else (a slot, pairing, a key press). It still looks every quarter of a
