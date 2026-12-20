@@ -19,7 +19,7 @@ format_collect = "allow"
 [profile.release]
 # PID 1 must not unwind: the panic hook reboots to stock instead.
 panic = "abort"
-opt-level = "s"
+opt-level = 2
 lto = true
 codegen-units = 1
 # Stripped by scripts/build-fw.sh, after its checks that need the symbols.
