@@ -15,7 +15,7 @@ use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
-use dumbfw::keys::{thumb_forward, Firmware, Keys, Press, HOME_CODE, PAIRING_HOLD, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
+use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYPAD_SCANS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -32,12 +32,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 mod usb;
 
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
-/// The Mantis Q40's OK button as a keypad scan no keypad sends, so it can be Home.
-const OK_SCAN: usize = 127;
-/// Volume up as a keypad scan too, so that it goes through the same chords as volume down.
-const VOLUME_UP_SCAN: usize = 126;
-/// Volume down where it is a button.
-const VOLUME_DOWN_SCAN: usize = 125;
+/// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
+const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
 /// How long a slot's name and similar notices show.
 const NOTICE: f64 = 3.0;
 /// How long a page of details shows: longer, as there is more to read and a key ends it.
@@ -294,7 +290,6 @@ impl Shared {
         match (self.bluetooth, self.bluetooth_busy) {
             (None, _) => Some("no bluetooth yet"),
             (_, Some(busy)) => Some(busy.text),
-            _ if self.settings.airplane => Some("airplane mode is on"),
             _ => None,
         }
     }
@@ -593,7 +588,7 @@ fn with_chip(st: &mut Shared, busy: &'static str, by: By, work: impl FnOnce() + 
 fn set_up_bluetooth() {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
-    let on = st.settings.bluetooth && !st.settings.airplane;
+    let on = st.settings.bluetooth;
     with_chip(&mut st, if on { "bluetooth starting" } else { "bluetooth busy" }, By::Firmware, move || {
         match Chip::open() {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
@@ -611,7 +606,7 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
     let mut st = fw().state.lock().unwrap();
     let (cells, bt) = match wanted {
         Some(w) => (w.cells, w.bluetooth),
-        None => (true, st.settings.bluetooth && !st.settings.airplane),
+        None => (true, st.settings.bluetooth),
     };
     if cells {
         st.wake();
@@ -820,12 +815,7 @@ fn select(target: Target, look_after: f64) {
     }
     st.hosts.select_from(target, now() + look_after);
     st.show(false);
-    let airplane = slot && st.settings.airplane;
-    if airplane {
-        st.notice("airplane mode is on");
-    } else {
-        st.connection_notice();
-    }
+    st.connection_notice();
 }
 
 /// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
@@ -900,48 +890,6 @@ fn save_hosts() {
             st.hosts_due.get_or_insert(now() + wait);
         }
     }
-}
-
-/// Stock's Bluetooth setting stays as it is, so Bluetooth returns with airplane mode off.
-fn toggle_airplane() {
-    let mut st = fw().state.lock().unwrap();
-    if let Some(busy) = st.bluetooth_busy {
-        drop(st);
-        return notice(busy.text);
-    }
-    let on = !st.settings.airplane;
-    let chip_on = st.bluetooth == Some(true);
-    let restart = !on && st.bluetooth.is_some() && st.settings.bluetooth;
-    with_chip(&mut st, if restart { "bluetooth starting" } else { "airplane mode busy" }, By::User, move || {
-        if on && chip_on && !switch_chip(false) {
-            return notice("airplane mode failed");
-        }
-        fw().state.lock().unwrap().settings.airplane = on;
-        if on {
-            to_usb();
-        }
-        let text = if on { "airplane mode on" } else { "airplane mode off" };
-        notice(text);
-        if on && chip_on {
-            bluetooth_cue(false);
-        }
-        let shown_until = now() + 3.0;
-        save(settings::AIRPLANE, |s| s.airplane, text);
-        if !restart {
-            return;
-        }
-        if !switch_chip(true) {
-            return notice("bluetooth failed");
-        }
-        bluetooth_cue(true);
-        // After the message about airplane mode, and without keeping the chip busy.
-        std::thread::spawn(move || {
-            msleep(((shown_until - now()).max(0.0) * 1000.0) as u64);
-            if fw().state.lock().unwrap().bluetooth == Some(true) {
-                notice("bluetooth on");
-            }
-        });
-    });
 }
 
 /// Rd and Rp of the USB-C chip off (it lets go of the cable) or on again.
@@ -1097,6 +1045,11 @@ impl Firmware for Real {
         (st.sleep.asleep(), st.activity())
     }
 
+    fn power_key_down(&mut self, time: f64) -> (bool, bool) {
+        let mut st = fw().state.lock().unwrap();
+        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake())
+    }
+
     fn stop_pairing(&mut self) -> bool {
         fw().state.lock().unwrap().stop_pairing()
     }
@@ -1146,10 +1099,6 @@ impl Firmware for Real {
         toggle_bluetooth();
     }
 
-    fn toggle_airplane(&mut self) {
-        toggle_airplane();
-    }
-
     fn toggle_perkins(&mut self) {
         toggle_perkins();
     }
@@ -1160,6 +1109,13 @@ impl Firmware for Real {
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
             Switch::Bluetooth => toggle_bluetooth(),
             Switch::Keyboard => toggle_perkins(),
+        }
+    }
+
+    fn cells_off(&mut self) {
+        let mut st = fw().state.lock().unwrap();
+        if st.sleep.turn_off(now()) {
+            st.cells_off();
         }
     }
 
@@ -1197,10 +1153,7 @@ impl Firmware for Real {
 /// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
 /// `cable_at_start` is unknown without the USB-C controller.
 fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
-    let bluetooth = {
-        let st = fw().state.lock().unwrap();
-        st.settings.bluetooth && !st.settings.airplane
-    };
+    let bluetooth = fw().state.lock().unwrap().settings.bluetooth;
     may_take_over(since_ready, cable_at_start, bluetooth)
 }
 
@@ -1552,7 +1505,7 @@ fn main() {
     match fs::read_to_string(&keymap_path) {
         Ok(text) => {
             let (map, n) = hid::parse_keymap(&text);
-            keys.map = map;
+            keys.map[..KEYPAD_SCANS].copy_from_slice(&map);
             say!("keymap {keymap_path}: {n} keys");
         }
         Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
@@ -1575,10 +1528,11 @@ fn main() {
     // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
     // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
     let ok_is_home = model.short == "Mantis Q40";
-    if ok_is_home {
-        keys.map[OK_SCAN] = HOME_CODE;
+    // shortcut: OK does nothing, unless it is Home.
+    let ok = if ok_is_home { HOME_CODE } else { 0 };
+    for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
+        keys.map[scan] = code;
     }
-    (keys.map[VOLUME_UP_SCAN], keys.map[VOLUME_DOWN_SCAN]) = (VOLUME_UP_CODE, VOLUME_DOWN_CODE);
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
@@ -1644,7 +1598,7 @@ fn main() {
             Ok(mut hosts) => {
                 st.hosts_on_disk = Some(hosts.to_text());
                 // A slot can't be used with Bluetooth off: USB, as when it goes off later.
-                if !st.settings.bluetooth || st.settings.airplane {
+                if !st.settings.bluetooth {
                     hosts.select(Target::Usb);
                 }
                 say!("slots: {} active", hosts.active().name());
@@ -1686,7 +1640,6 @@ fn main() {
     let mut cpu_load: Option<Arc<AtomicBool>> = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
-    let (mut power_down, mut power_since, mut power_woke) = (false, 0.0, false);
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
     let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
@@ -1729,9 +1682,9 @@ fn main() {
             libc::pollfd { fd: charger_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: uevents.as_ref().map_or(-1, |u| u.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
-        // Until the next thing to do; a quarter of a second while keys, timers or USB need
+        // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
-        let busy = usbc_irq.is_none() || keys.busy() || power_down || confirm_down || settling;
+        let busy = usbc_irq.is_none() || confirm_down || settling;
         let (state_due, clock_shown) = {
             let st = fw().state.lock().unwrap();
             (st.due(), st.shows_clock())
@@ -1742,7 +1695,7 @@ fn main() {
         let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, clock_due, state_due, usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, clock_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1805,51 +1758,31 @@ fn main() {
         // Before the keypad: a button let go must not count as held along with a later key.
         if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
             buttons = None;
+            keys.forget_buttons();
         }
         if p[2].revents & libc::POLLIN != 0 {
-            // shortcut: OK does nothing, except on the Mantis.
             for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
                 if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
-                    power_down = false;
-                    keys.power(&mut Real, false);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN, VOLUME_DOWN_SCAN]);
+                    keys.forget_buttons();
                 }
-                if ev.kind != EV_KEY || ev.value == 2 {
-                    continue;
+                let scan = BUTTONS.iter().find(|b| b.0 == ev.code && keys.map[b.1] != 0).map(|b| b.1);
+                if let Some(scan) = scan.filter(|_| ev.kind == EV_KEY && ev.value != 2) {
+                    if ev.value == 1 {
+                        say!("button {}", sys::key_name(ev.code));
+                    }
+                    keys.handle_scan(&mut Real, scan, ev.value != 0, ev.time);
                 }
-                let as_scan = match ev.code {
-                    KEY_OK if ok_is_home => Some(OK_SCAN),
-                    KEY_VOLUMEUP => Some(VOLUME_UP_SCAN),
-                    KEY_VOLUMEDOWN => Some(VOLUME_DOWN_SCAN),
-                    _ => None,
-                };
-                if let Some(scan) = as_scan {
-                    keys.handle_scan(&mut Real, scan as i32 | if ev.value != 0 { 0x80 } else { 0 }, ev.time);
-                    continue;
-                }
-                if ev.code != KEY_POWER {
-                    continue;
-                }
-                keys.power(&mut Real, ev.value == 1);
-                let mut st = fw().state.lock().unwrap();
-                if ev.value == 1 {
-                    // One that stops pairing does nothing else either.
-                    power_woke = st.stop_pairing() || st.sleep.asleep() || st.sleep.while_waking(ev.time);
-                    keys.view_changed |= st.wake();
-                    say!("button {}", sys::key_name(ev.code));
-                } else if power_down && !power_woke && ev.time - power_since < 1.0 && st.sleep.turn_off(now()) {
-                    st.cells_off(); // longer is a power-off that was called off
-                }
-                (power_down, power_since) = (ev.value == 1, ev.time);
             }
         }
         if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
             keypad = None;
+            keys.release_all(&mut Real);
+            confirm_down = false;
         }
         if p[1].revents & libc::POLLIN != 0 {
             for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
                 match (ev.kind, ev.code) {
-                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, ev.value, ev.time),
+                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, (ev.value & 0x7f) as usize, ev.value & 0x80 != 0, ev.time),
                     (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
                     (EV_SYN, SYN_DROPPED) => {
                         say("keypad events lost");
@@ -1860,10 +1793,11 @@ fn main() {
                 }
             }
         }
-        keys.held(&mut Real, now());
-        if keys.upgrade_chord.is_some_and(|since| now() - since >= PAIRING_HOLD) {
-            keys.upgrade_chord = None;
-            upgrade(model, route);
+        let held = keys.held(&mut Real, now());
+        match held {
+            Some(Held::Upgrade) => upgrade(model, route),
+            Some(Held::PowerOff) if is_reader => power_off("power off", route),
+            _ => {}
         }
         {
             let mut st = fw().state.lock().unwrap();
@@ -1921,12 +1855,8 @@ fn main() {
                 let _ = b.send(cue);
             }
         }
-        // Exit: hold Home for 2 s to reboot to stock, as Home returns to the stock menu.
-        let held = (keys.home_down && keys.home_alone && now() - keys.home_since >= 2.0)
-            || (!home_known && confirm_down && now() - confirm_since >= 5.0);
-        if is_reader && power_down && now() - power_since >= 3.0 {
-            power_off("power off", route);
-        }
+        // Exit: to stock. Without a known Home, dot 8 or Enter.
+        let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
             power_off("power off", route);
@@ -1938,7 +1868,7 @@ fn main() {
             announce("err no keys");
             msleep(3000);
         }
-        if is_reader && (held || no_input) {
+        if is_reader && (exit || no_input) {
             announce("rebooting");
             finish_up();
             sys::sync();
@@ -2003,17 +1933,12 @@ fn main() {
                 keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
                 if keypad.is_some() {
                     say("keypad opened");
-                    keys.release_all(&mut Real);
-                    confirm_down = false;
                 }
             }
             if buttons.is_none() {
                 buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
                 if buttons.is_some() {
                     say("buttons opened");
-                    power_down = false;
-                    keys.power(&mut Real, false);
-                    keys.forget_scans(&[OK_SCAN, VOLUME_UP_SCAN, VOLUME_DOWN_SCAN]);
                 }
             }
             idle.step(now());
@@ -2234,7 +2159,7 @@ mod tests {
     fn connections_told_unless_the_firmware_switches_the_chip() {
         let work = |by| Some(ChipWork { text: "", by });
         assert!(tells_user(None), "a host leaving by itself");
-        assert!(tells_user(work(By::User)), "bluetooth or airplane mode switched by the user");
+        assert!(tells_user(work(By::User)), "bluetooth switched by the user");
         assert!(!tells_user(work(By::Firmware)), "deep sleep: the cells stay off, and quiet");
     }
 

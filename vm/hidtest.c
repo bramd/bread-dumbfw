@@ -245,21 +245,28 @@ static void firmware(const char *signal)
         printf("%s failed\n", cmd);
 }
 
+/* A button pressed (1) or released (0). */
+static void button_is(int buttons, int key, int down)
+{
+    struct input_event ev[] = {{.type = EV_KEY, .code = key, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, ev, sizeof ev) != sizeof ev)
+        perror("buttons write");
+}
+
 /* What happens to keys while the firmware is too busy to read them. */
 static void busy_test(int buttons, const unsigned char *dots)
 {
     int g, n, p;
-    struct input_event down[] = {{.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT}};
-    struct input_event up[] = {{.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
     firmware("STOP");
-    if (write(buttons, down, sizeof down) != sizeof down)
-        perror("buttons write");
+    button_is(buttons, KEY_POWER, 1);
     sleep_ms(1500);
-    if (write(buttons, up, sizeof up) != sizeof up)
-        perror("buttons write");
+    button_is(buttons, KEY_POWER, 0);
     firmware("CONT");
     sleep_ms(500);
-    check(!cells_off() && display_matches(dots, 0), "busy: power for 1.5 s does nothing", NULL);
+    check(cells_off(), "busy: power for 1.5 s is a short press", NULL);
+    button_is(buttons, KEY_POWER, 1);
+    button_is(buttons, KEY_POWER, 0);
+    check(display_matches(dots, 3000), "busy: and on again", NULL);
 
     scan(51, 1);
     check(next_key(&g, &n, &p) && p && n == 11, "busy: command 1 held", NULL);
@@ -347,20 +354,8 @@ static void sleep_test(int buttons, const char *line1)
 #define BATTERY_KEY 85
 #define CHARGER_KEY 91
 
-/* Airplane mode: Home with both space bars. */
-static void airplane_chord(long ms)
-{
-    scan(123, 1);
-    scan(49, 1);
-    scan(50, 1);
-    sleep_ms(ms);
-    scan(50, 0);
-    scan(49, 0);
-    scan(123, 0);
-}
-
-/* The profile has Bluetooth on, airplane mode off and the keyboard off. Ends with
- * Bluetooth off and the keyboard on. */
+/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
+ * keyboard on. */
 /* Takes the keyboard's channel, so that the firmware's service can't. */
 static int take_channel(void)
 {
@@ -435,25 +430,6 @@ static void switch_test(void)
     check_says("bluetooth on", 2000);
     sleep_ms(3000);
     check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
-
-    airplane_chord(2500);
-    sleep_ms(1000);
-    check_shows(STATUS("⣤", "⣮⣵"), "airplane chord for 2.5 s does nothing");
-    airplane_chord(100);
-    check_says("airplane mode on", 5000);
-    sleep_ms(3000);
-    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth off");
-    tap(BLUETOOTH_KEY, 50);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "airplane mode: bluetooth stays off");
-    airplane_chord(100);
-    check_says("airplane mode off", 5000);
-    sleep_ms(2000);
-    check_says("airplane mode off", 0);
-    check_says("bluetooth on", 5000);
-    sleep_ms(3500);
-    check_shows(STATUS("⣤", "⣮⣵"), "bluetooth returns");
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
@@ -566,14 +542,6 @@ static int log_from_now(void)
     int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
     lseek(log, 0, SEEK_END);
     return log;
-}
-
-/* A button pressed (1) or released (0). */
-static void button_is(int buttons, int key, int down)
-{
-    struct input_event ev[] = {{.type = EV_KEY, .code = key, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
-    if (write(buttons, ev, sizeof ev) != sizeof ev)
-        perror("buttons write");
 }
 
 static void volume_up_is(int buttons, int down)
@@ -741,7 +709,7 @@ static void standard_usb_test(int perkins_off)
 #define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
 static void phone_test(void)
 {
-    home_command(1, 3300);
+    home_command(1, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows("⠏⠁⠊⠗⠑⠙⠱ " PHONE_NAME, 5000), "a device pairs: its name", NULL);
@@ -823,19 +791,20 @@ static void phone_test(void)
     check(shows(PC, 15000), "called back after 10 s", NULL);
     phone("leave");
     check(logs(log, "bt1 link ended, reason 13 (host ended it)", 3000), "a link the device ends: its reason logged", NULL);
+    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "it left"); /* a key from before that doesn't count */
     tap(51, 50);
     check(shows(PC, 10000), "a key connects it", NULL);
 
     phone("unplug");
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "the device ends the pairing");
-    home_command(1, 3300);
+    home_command(1, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "pairs again", NULL);
 
     /* Paired again in another slot: it moves there, and its old slot is empty. */
     phone("leave");
-    home_command(4, 3300);
+    home_command(4, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "pairs again in slot 4", NULL);
@@ -843,7 +812,7 @@ static void phone_test(void)
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "it left slot 1");
     phone("leave");
-    home_command(1, 3300);
+    home_command(1, 2300);
     check_says("pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "and moves back", NULL);
@@ -854,7 +823,7 @@ static void phone_test(void)
     check(shows(PC, 10000), "slot 1 again", NULL);
 
     /* A second device, one connection at a time. */
-    home_command(3, 3300);
+    home_command(3, 2300);
     check_says("pairing", 1000);
     phone("phone2");
     check(shows(P2, 10000), "a second device pairs", NULL);
@@ -1111,7 +1080,7 @@ static void slots_test(int buttons)
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣮⣵"), "slot 2 again, bluetooth stays off");
-    home_command(2, 3300);
+    home_command(2, 2300);
     check_says("bluetooth off", 1000);
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
@@ -1195,12 +1164,12 @@ static void slots_test(int buttons)
     scan(124, 1);
     sleep_ms(20);
     scan(123, 1);
-    sleep_ms(2500);
+    sleep_ms(1500);
     scan(124, 0);
     scan(123, 0);
     check_says("bluetooth on", 5000); /* on release: held longer it pairs */
     sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb, and no reboot");
+    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb");
 
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
@@ -1211,14 +1180,11 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and command 6: usb");
     usb_keys_test();
-    home_space(49, 100);
+    home_space(49, 3500);
     check_says("perkins on", 2000);
     sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "home and space: home does nothing else");
-    home_space(50, 2500);
-    sleep_ms(500);
-    check_shows(BRAILLE_DISPLAY, "home and space for 2.5 s does nothing");
-    home_command(3, 3300);
+    check_shows(BRAILLE_DISPLAY, "home and space, however long: home does nothing else");
+    home_command(3, 2300);
     check_says("pairing", 1000);
     tap(41, 50);
     check_says("pairing stopped", 2000); /* by a dot, with the keyboard on */
@@ -1229,8 +1195,8 @@ static void slots_test(int buttons)
     home_space(50, 100);
     check_says("perkins off", 2000);
     sleep_ms(500);
-    home_command(1, 2500);
-    check_shows(SAYS(BT1, EMPTY), "held for 2.5 s: slot 1, and no reboot");
+    home_command(1, 1500);
+    check_shows(SAYS(BT1, EMPTY), "held for 1.5 s: slot 1");
     scan(123, 1);
     scan(52, 1);
     scan(53, 1);
@@ -1249,7 +1215,7 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home, command 3 and dot 3 do nothing");
-    home_command(3, 3300);
+    home_command(3, 2300);
     check_says("pairing", 1000);
     tap(41, 50);
     sleep_ms(3500);
@@ -1258,7 +1224,7 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     scan(51, 1);
     scan(123, 1);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     scan(51, 0);
     home_command(1, 100);
@@ -1268,14 +1234,14 @@ static void slots_test(int buttons)
     scan(123, 1);
     sleep_ms(300);
     tap(51, 50);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "a key pressed while home is held: no reboot");
     scan(123, 1);
     sleep_ms(300);
     volume_up(buttons);
-    sleep_ms(2500);
+    sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
@@ -1330,7 +1296,7 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT4, "⣤", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
-    home_command(5, 3300);
+    home_command(5, 2300);
     check_says("pairing", 1000);
     check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
@@ -1352,20 +1318,8 @@ static void slots_test(int buttons)
     home_command(5, 100);
     check_shows(SAYS(BT5, EMPTY), "back to slot 5");
 
-    airplane_chord(100);
-    check_says("airplane mode on", 5000);
-    sleep_ms(500);
     home_command(2, 100);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "airplane mode: slot 2, bluetooth stays off");
-    home_command(2, 3300);
-    check_says("airplane mode is on", 2000);
-    sleep_ms(3500);
-    airplane_chord(100);
-    check_says("airplane mode off", 5000);
-    sleep_ms(7000);
-    check_shows(SLOT(BT2, "⣶", "⣮⣵"), "slot 2 kept its device");
+    sleep_ms(500);
     home_command(5, 100); /* saved though the reader restarts right away */
     check_shows(SAYS(BT5, EMPTY), "slot 5");
 }
@@ -1385,8 +1339,6 @@ static void failure_test(void)
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");
-    airplane_chord(100);
-    check_says("airplane mode on unsaved", 5000);
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -1556,9 +1508,10 @@ reader_keys:;
     check_shows(line1, "home: first line again");
     tap(123, 100);
     check(display_matches(dots, 3000), "home: back to the host", NULL);
-    tap(123, 1400);
-    sleep_ms(500);
-    check(display_matches(dots, 0), "home for 1.4 s does nothing", NULL);
+    tap(123, 100);
+    check_shows(line1, "home: first line");
+    tap(123, 2500);
+    check(display_matches(dots, 3000), "home for 2.5 s is a short one", NULL);
     check(!next_key(&g1, &n1, &p1), "home and thumb keys are not sent", NULL);
     key_test("command 1 after the status", 51, 0, 11);
 
@@ -1621,7 +1574,10 @@ reader_keys:;
     if (write(buttons, power + 2, 2 * sizeof power[0]) != 2 * sizeof power[0])
         perror("buttons write");
     sleep_ms(500);
-    check(!cells_off(), "power for 1.5 s does nothing", NULL);
+    check(cells_off(), "power for 1.5 s is a short press", NULL);
+    button_is(buttons, KEY_POWER, 1);
+    button_is(buttons, KEY_POWER, 0);
+    check(display_matches(dots, 3000), "and on again", NULL);
     int sleep_on = has_arg(argc, argv, "--sleep-test");
     if (sleep_on) {
         busy_test(buttons, dots);
@@ -1663,7 +1619,7 @@ done:
         printf("POWER-HOLD: firmware did not switch off\n");
         fflush(stdout);
     } else if (has_arg(argc, argv, "--hold-exit")) {
-        /* The firmware's exit: Home held for 2 s. The VM ends when the firmware reboots. */
+        /* The firmware's exit: Home held for 3 s. The VM ends when the firmware reboots. */
         scan(123, 1);
         sleep_ms(8000);
         printf("EXIT-HOLD: firmware did not reboot\n");

@@ -13,6 +13,11 @@ pub const HOME_CODE: u8 = 255;
 pub const VOLUME_DOWN_CODE: u8 = 254;
 /// Nor is volume up, a GPIO button: through here, so that it chords with Home like volume down.
 pub const VOLUME_UP_CODE: u8 = 253;
+/// Nor is power, a GPIO button.
+pub const POWER_CODE: u8 = 252;
+/// The keypad's scan codes are below this; the GPIO buttons get the ones above.
+pub const KEYPAD_SCANS: usize = 128;
+const SCANS: usize = KEYPAD_SCANS + 4;
 /// HumanWare's Space. Both space bars have it.
 pub const SPACE_CODE: u8 = 10;
 /// HumanWare codes of dots 1 to 8.
@@ -27,8 +32,69 @@ pub fn thumb_forward(code: u8) -> Option<bool> {
 pub const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 /// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
 pub const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
-/// Home with a command key, held this long, pairs instead.
-pub const PAIRING_HOLD: f64 = 3.0;
+/// A combination held this long does its other action at once, and power switches off.
+const HOLD: f64 = 2.0;
+/// Home alone, held this long, is the exit. Longer than the others: coming back from stock
+/// takes a minute.
+const EXIT_HOLD: f64 = 3.0;
+
+/// What the firmware's own keys do.
+#[derive(Clone, Copy)]
+enum Action {
+    /// The status line, or back to the braille.
+    Status,
+    Perkins,
+    Select(Target),
+    Pair(usize),
+    PairActive,
+    Bluetooth,
+    /// The next or previous connection.
+    Step(bool),
+    /// For the main loop.
+    Ask(Held),
+}
+
+/// A combination that is down.
+struct Chord {
+    /// What it does when released.
+    released: Option<Action>,
+    /// What it does instead once held this long.
+    held: Option<(Action, f64)>,
+    /// When its last key came.
+    since: f64,
+}
+
+/// What these keys do together: released, and held for how long instead. `codes` has the highest
+/// first, so Home. Any other combination does nothing.
+///
+/// Not here: power, which never combines (`Keys::power`), and dot 8 or Enter as the exit without
+/// a known Home (`confirm_down` in the main loop). That one can go once every supported model
+/// has a standard key for it, such as Home.
+fn combination(codes: &[u8], since: f64) -> Option<Chord> {
+    use Action::*;
+    let (released, held) = match *codes {
+        [HOME_CODE] => (Some(Status), Some((Ask(Held::Exit), EXIT_HOLD))),
+        [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
+        [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth), Some((PairActive, HOLD))),
+        [HOME_CODE, VOLUME_UP_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
+        [HOME_CODE, key] if COMMAND_KEYS.contains(&key) => match Target::nth((key - COMMAND_KEYS.start()) as usize)? {
+            Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
+            Target::Usb => (Some(Select(Target::Usb)), None),
+        },
+        [VOLUME_DOWN_CODE] => (Some(Step(false)), None),
+        [VOLUME_UP_CODE] => (Some(Step(true)), None),
+        _ => return None,
+    };
+    Some(Chord { released, held, since })
+}
+
+/// What was held long enough, for the main loop to do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Held {
+    Exit,
+    PowerOff,
+    Upgrade,
+}
 
 /// What a pressed key did, once it got past the chords.
 pub enum Press {
@@ -47,6 +113,9 @@ pub trait Firmware {
     /// A key went down, which counts as use: whether the cells were off, and whether the view changed.
     /// `calls`: the active slot's device may be called again for it.
     fn key_down(&mut self, calls: bool) -> (bool, bool);
+    /// The same for power, pressed at `time`: the only key that wakes cells it has switched off.
+    fn power_key_down(&mut self, time: f64) -> (bool, bool);
+    fn cells_off(&mut self);
     /// Whether a pairing was going on; it isn't any more.
     fn stop_pairing(&mut self) -> bool;
     /// No host has a key down any more. Unless `always`, only if one had.
@@ -62,7 +131,6 @@ pub trait Firmware {
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool);
     fn pair(&mut self, slot: usize);
     fn toggle_bluetooth(&mut self);
-    fn toggle_airplane(&mut self);
     fn toggle_perkins(&mut self);
     fn switch(&mut self, switch: Switch);
     /// A key that isn't part of a chord went down.
@@ -72,52 +140,45 @@ pub trait Firmware {
 }
 
 pub struct Keys {
-    pub map: [u8; 128],
-    scan_down: [bool; 128],
-    sent: [bool; 128],  // the host knows it is down
-    muted: [bool; 128], // pressed while the cells were off, in a wrong chord, or along with such a key
-    reported: [bool; 128],
-    power_down: bool,   // which makes every other key do nothing
-    pub home_down: bool,
-    pub home_since: f64,
-    pub home_alone: bool, // no other key since its last press: held, it is the exit
-    space_chord: Option<(bool, f64)>, // Home with a space bar: whether with both, and since when
-    volume_down: bool,  // held, and not with Home: it works when released
-    volume_up: bool,    // the same
-    bluetooth_chord: Option<f64>, // Home with volume down, since when: briefly switches, held pairs
-    pub upgrade_chord: Option<f64>, // Home with volume up, since when: held, upgrades from the stick
-    pub slot_key: Option<(Target, f64)>, // the command key held along with Home, and since when
+    pub map: [u8; SCANS],
+    scan_down: [bool; SCANS],
+    sent: [bool; SCANS],  // the host knows it is down
+    muted: [bool; SCANS], // pressed while the cells were off, in a wrong chord, or along with such a key
+    reported: [bool; SCANS],
+    power: Option<(f64, bool)>, // down since when, and whether it only woke the cells or stopped a pairing
+    chord: Option<Chord>, // exactly the keys that are down
+    asked: Option<Held>,
     pub view_changed: bool, // the main loop updates the cells
 }
 
+// Could be simpler: sets of scan codes (`BTreeSet`) and a map instead of the arrays. Then this can
+// be derived, which Rust doesn't do for arrays this long.
 impl Default for Keys {
     fn default() -> Keys {
         Keys {
-            map: [0; 128],
-            scan_down: [false; 128],
-            sent: [false; 128],
-            muted: [false; 128],
-            reported: [false; 128],
-            power_down: false,
-            home_down: false,
-            home_since: 0.0,
-            home_alone: false,
-            space_chord: None,
-            volume_down: false,
-            volume_up: false,
-            bluetooth_chord: None,
-            upgrade_chord: None,
-            slot_key: None,
+            map: [0; SCANS],
+            scan_down: [false; SCANS],
+            sent: [false; SCANS],
+            muted: [false; SCANS],
+            reported: [false; SCANS],
+            power: None,
+            chord: None,
+            asked: None,
             view_changed: false,
         }
     }
+}
+
+/// Whether the host never gets this key.
+fn ours(code: u8) -> bool {
+    matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE)
 }
 
 impl Keys {
     /// The main loop updates the cells, and no host knows of a key that is down: also when the
     /// view didn't change after all, as when a chord was refused.
     fn other_view(&mut self, fw: &mut dyn Firmware) {
-        (self.sent, self.view_changed) = ([false; 128], true);
+        (self.sent, self.view_changed) = ([false; SCANS], true);
         fw.release_host_keys(false);
     }
 
@@ -131,13 +192,6 @@ impl Keys {
         self.other_view(fw);
     }
 
-    /// Looks for the device once the slot's name has gone, so passing a slot wakes nothing.
-    fn volume(&mut self, fw: &mut dyn Firmware, up: bool) {
-        let target = fw.step(up);
-        fw.select(target, true);
-        self.other_view(fw);
-    }
-
     /// A PC came or left. It takes over from a slot without a connection.
     pub fn set_usb(&mut self, fw: &mut dyn Firmware, connected: bool, may_take_over: bool) {
         let (active, take_over) = fw.usb_connected(connected, may_take_over);
@@ -148,140 +202,141 @@ impl Keys {
         }
     }
 
-    /// A key of the chord was released, or it was held long enough to pair.
-    pub fn slot_chord(&mut self, fw: &mut dyn Firmware, time: f64) {
-        match self.slot_key.take() {
-            Some((Target::Slot(slot), since)) if time - since >= PAIRING_HOLD => {
+    fn act(&mut self, fw: &mut dyn Firmware, action: Action) {
+        match action {
+            Action::Status => {
+                let host_view = fw.host_view();
+                self.show(fw, host_view);
+            }
+            Action::Perkins => fw.toggle_perkins(),
+            Action::Select(target) => self.select(fw, target),
+            Action::Pair(slot) => {
                 fw.pair(slot);
                 self.other_view(fw);
             }
-            Some((target, _)) => self.select(fw, target),
-            None => {}
-        }
-    }
-
-    /// The main loop asks this while keys are down: chords that were held long enough act at
-    /// once, and their release then does nothing more.
-    pub fn held(&mut self, fw: &mut dyn Firmware, time: f64) {
-        if self.slot_key.is_some_and(|(t, since)| t != Target::Usb && time - since >= PAIRING_HOLD) {
-            self.slot_chord(fw, time);
-        }
-        if self.bluetooth_chord.is_some_and(|since| time - since >= PAIRING_HOLD) {
-            self.bluetooth_chord_done(fw, time);
-        }
-    }
-
-    /// Whether a key is down or a chord waits for its time: the main loop then looks often.
-    pub fn busy(&self) -> bool {
-        self.scan_down.contains(&true) || self.slot_key.is_some() || self.upgrade_chord.is_some() || self.bluetooth_chord.is_some()
-    }
-
-    /// Home or volume down was released, or held long enough: briefly together they switch
-    /// Bluetooth, held they pair the active slot. On USB there is nothing to pair.
-    fn bluetooth_chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
-        match self.bluetooth_chord.take() {
-            Some(since) if time - since >= PAIRING_HOLD => {
+            // On USB there is nothing to pair.
+            Action::PairActive => {
                 if let Target::Slot(slot) = fw.active() {
-                    fw.pair(slot);
-                    self.other_view(fw);
+                    self.act(fw, Action::Pair(slot));
                 }
             }
-            Some(_) => fw.toggle_bluetooth(),
-            None => {}
+            Action::Bluetooth => fw.toggle_bluetooth(),
+            Action::Step(up) => {
+                let target = fw.step(up);
+                // Looks for the device once the slot's name has gone, so passing a slot wakes nothing.
+                fw.select(target, true);
+                self.other_view(fw);
+            }
+            Action::Ask(held) => self.asked = Some(held),
         }
     }
 
-    /// Events were lost, perhaps releases: from here on all keys count as up.
+    /// A key of the chord was released, or it was held long enough.
+    fn chord_done(&mut self, fw: &mut dyn Firmware, time: f64) {
+        let Some(chord) = self.chord.take() else { return };
+        let held = chord.held.filter(|(_, hold)| time - chord.since >= *hold).map(|(action, _)| action);
+        if let Some(action) = held.or(chord.released) {
+            self.act(fw, action);
+        }
+    }
+
+    /// The main loop asks this on each pass: what was held long enough is done at once,
+    /// and the release then does nothing more.
+    pub fn held(&mut self, fw: &mut dyn Firmware, time: f64) -> Option<Held> {
+        // Whatever else is down: it must always work.
+        if self.power.is_some_and(|(since, _)| time - since >= HOLD) {
+            self.power = None;
+            return Some(Held::PowerOff);
+        }
+        if self.chord.as_ref().is_some_and(|c| c.held.is_some_and(|(_, hold)| time - c.since >= hold)) {
+            self.chord_done(fw, time);
+        }
+        self.asked.take()
+    }
+
+    /// When something will have been held long enough.
+    pub fn due(&self) -> f64 {
+        let chord = self.chord.as_ref().and_then(|c| c.held.map(|(_, hold)| c.since + hold));
+        let power = self.power.map(|(since, _)| since + HOLD);
+        chord.into_iter().chain(power).fold(f64::INFINITY, f64::min)
+    }
+
+    /// Events were lost, perhaps releases: from here on all keys count as up, except power.
     pub fn release_all(&mut self, fw: &mut dyn Firmware) {
-        (self.scan_down, self.sent, self.muted, self.home_down) = ([false; 128], [false; 128], [false; 128], false);
-        self.forget_chord();
+        (self.scan_down, self.sent, self.muted, self.chord) = ([false; SCANS], [false; SCANS], [false; SCANS], None);
         fw.release_host_keys(true);
     }
 
-    /// Button events were lost, or the buttons were opened again: the buttons routed as these
-    /// scan codes count as up, without doing anything, and mute no other key.
-    pub fn forget_scans(&mut self, scans: &[usize]) {
-        for &scan in scans {
-            (self.scan_down[scan], self.muted[scan]) = (false, false);
-            match self.map[scan] {
-                VOLUME_UP_CODE => (self.volume_up, self.upgrade_chord) = (false, None),
-                VOLUME_DOWN_CODE => (self.volume_down, self.bluetooth_chord) = (false, None),
-                // Unless the keypad's Home is still down.
-                HOME_CODE if !(0..128).any(|s| self.map[s] == HOME_CODE && self.scan_down[s]) => {
-                    (self.home_down, self.upgrade_chord, self.bluetooth_chord) = (false, None, None)
-                }
-                _ => {}
-            }
+    /// Button events were lost, or the buttons themselves: the buttons count as up,
+    /// without doing anything, and mute no other key.
+    pub fn forget_buttons(&mut self) {
+        if self.scan_down[KEYPAD_SCANS..].contains(&true) {
+            self.chord = None;
         }
+        self.scan_down[KEYPAD_SCANS..].fill(false);
+        self.muted[KEYPAD_SCANS..].fill(false);
+        self.power = None;
     }
 
     /// Not one of our chords, or power: the host sees all its keys released, and no key does
     /// anything until all are up.
     fn block(&mut self, fw: &mut dyn Firmware) {
-        for s in 0..128 {
+        for s in 0..SCANS {
             self.muted[s] |= self.scan_down[s];
         }
-        self.forget_chord();
-        self.sent = [false; 128];
+        (self.sent, self.chord) = ([false; SCANS], None);
         fw.release_host_keys(false);
     }
 
-    /// The power button, which the main loop handles. It never combines.
-    pub fn power(&mut self, fw: &mut dyn Firmware, down: bool) {
-        self.power_down = down;
+    /// Never combines, and always works.
+    fn power(&mut self, fw: &mut dyn Firmware, down: bool, time: f64) {
         if down {
-            self.home_alone = false;
             self.block(fw);
+            let stopped = fw.stop_pairing();
+            let (asleep, view_changed) = fw.power_key_down(time);
+            self.view_changed |= view_changed;
+            self.power = Some((time, stopped || asleep));
+        } else if let Some((since, woke)) = self.power.take() {
+            if time - since >= HOLD {
+                self.asked = Some(Held::PowerOff); // let go before the main loop asked
+            } else if !woke {
+                fw.cells_off();
+            }
         }
     }
 
     /// Now that `last` came: whether the keys that are down may be so together. Our chords are
     /// recognised here and only here; they act when released or held.
     fn allowed(&mut self, last: u8, time: f64) -> bool {
-        let mut others: Vec<u8> = (0..128).filter(|&s| self.scan_down[s]).map(|s| self.map[s]).collect();
-        let keys = others.len();
-        others.retain(|&c| c != HOME_CODE);
-        let volume = |c: &u8| matches!(*c, VOLUME_UP_CODE | VOLUME_DOWN_CODE);
-        if others.len() == keys {
-            // Without Home: a volume key alone, or only keys for the host.
-            (self.volume_up, self.volume_down) = (others == [VOLUME_UP_CODE], others == [VOLUME_DOWN_CODE]);
-            return keys == 1 || !others.iter().any(volume);
+        self.chord = None;
+        let mut codes: Vec<u8> = (0..SCANS).filter(|&s| self.scan_down[s]).map(|s| self.map[s]).collect();
+        if !codes.iter().any(|&c| ours(c)) {
+            return true;
         }
         // The host already has what came before Home, except for a volume key.
-        if last == HOME_CODE && !others.iter().all(volume) {
+        if last == HOME_CODE && !codes.iter().all(|&c| ours(c)) {
             return false;
         }
-        self.forget_chord();
-        match others[..] {
-            [] => {}
-            [VOLUME_UP_CODE] => self.upgrade_chord = Some(time),
-            [VOLUME_DOWN_CODE] => self.bluetooth_chord = Some(time),
-            [SPACE_CODE] => self.space_chord = Some((false, time)),
-            [SPACE_CODE, SPACE_CODE] => self.space_chord = Some((true, time)),
-            [c] if COMMAND_KEYS.contains(&c) => self.slot_key = Target::nth((c - COMMAND_KEYS.start()) as usize).map(|t| (t, time)),
-            _ => return false,
-        }
-        true
-    }
-
-    fn forget_chord(&mut self) {
-        (self.space_chord, self.slot_key, self.bluetooth_chord, self.upgrade_chord) = (None, None, None, None);
-        (self.volume_down, self.volume_up) = (false, false);
+        codes.sort_by(|a, b| b.cmp(a));
+        self.chord = combination(&codes, time);
+        self.chord.is_some()
     }
 
     /// `time` is when it happened: a busy main loop may see it later.
-    pub fn handle_scan(&mut self, fw: &mut dyn Firmware, raw: i32, time: f64) {
-        let scan = (raw & 0x7f) as usize;
-        let down = raw & 0x80 != 0;
+    pub fn handle_scan(&mut self, fw: &mut dyn Firmware, scan: usize, down: bool, time: f64) {
         let code = self.map[scan];
+        if code == POWER_CODE {
+            return self.power(fw, down, time);
+        }
+        let home_down = (0..SCANS).any(|s| self.scan_down[s] && self.map[s] == HOME_CODE);
         // As if never pressed. With Home it isn't typing but a chord, or a wrong one.
-        if down && !self.home_down && fw.keyboard_off(code) {
+        if down && !home_down && fw.keyboard_off(code) {
             return;
         }
         let asleep = down && {
             // Only for a key it gets: volume and Home's chords may leave the slot.
-            let ours = self.home_down || self.volume_up || self.volume_down || self.power_down || self.muted.contains(&true);
-            let calls = !ours && !matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE);
+            let ours_down = (0..SCANS).any(|s| self.scan_down[s] && ours(self.map[s]));
+            let calls = !ours(code) && !ours_down && self.power.is_none() && !self.muted.contains(&true);
             let (asleep, view_changed) = fw.key_down(calls);
             self.view_changed |= view_changed;
             asleep
@@ -293,9 +348,13 @@ impl Keys {
         // With the cells off a key wakes them at most, and while pairing it only stops that.
         let stopped = down && fw.stop_pairing();
         if down {
-            self.home_alone = code == HOME_CODE && !self.power_down && self.scan_down.iter().filter(|&&d| d).count() == 1;
-            if asleep || stopped || self.power_down || self.muted.contains(&true) || !self.allowed(code, time) {
+            if self.power.is_some() || self.muted.contains(&true) || !self.allowed(code, time) {
                 self.block(fw);
+            } else if asleep || stopped {
+                // Home held alone is still the exit.
+                let exit = self.chord.take().filter(|_| code == HOME_CODE && self.scan_down.iter().filter(|&&d| d).count() == 1);
+                self.block(fw);
+                self.chord = exit.map(|c| Chord { released: None, ..c });
             }
         }
         let muted = self.muted[scan];
@@ -306,49 +365,15 @@ impl Keys {
             }
             return;
         }
-        // Home with one space bar, pressed shortly, switches the braille keyboard, with both
-        // airplane mode.
-        if !down && (code == HOME_CODE || code == SPACE_CODE) {
-            match self.space_chord.take() {
-                Some((both, since)) if time - since < 1.0 => if both { fw.toggle_airplane() } else { fw.toggle_perkins() },
-                _ => {}
-            }
-        }
-        if !down && (code == HOME_CODE || COMMAND_KEYS.contains(&code)) {
-            self.slot_chord(fw, time);
-        }
-        if !down && (code == HOME_CODE || code == VOLUME_DOWN_CODE) {
-            self.bluetooth_chord_done(fw, time);
-        }
-        if code == HOME_CODE {
-            // Longer is an exit that was called off.
-            if !down && !muted && self.home_alone && time - self.home_since < 1.0 {
-                let host_view = fw.host_view();
-                self.show(fw, host_view);
-            }
-            if !down {
+        if !down {
+            self.chord_done(fw, time);
+            if code == HOME_CODE {
                 self.block(fw); // the rest of its chord
             }
-            self.home_down = down;
-            self.home_since = time;
-            return;
         }
-        if code == VOLUME_DOWN_CODE {
-            if down {
+        if ours(code) {
+            if down && scan < KEYPAD_SCANS && code == VOLUME_DOWN_CODE {
                 say!("button {}", sys::key_name(sys::KEY_VOLUMEDOWN));
-            } else if std::mem::take(&mut self.volume_down) {
-                self.volume(fw, false);
-            }
-            return;
-        }
-        if code == VOLUME_UP_CODE {
-            if down {
-                say!("button {}", sys::key_name(sys::KEY_VOLUMEUP));
-            } else {
-                self.upgrade_chord = None;
-                if std::mem::take(&mut self.volume_up) {
-                    self.volume(fw, true);
-                }
             }
             return;
         }
@@ -359,7 +384,7 @@ impl Keys {
             }
             return;
         }
-        if muted || self.home_down {
+        if muted || self.chord.is_some() {
             return;
         }
         match fw.press(code) {
@@ -384,10 +409,12 @@ mod tests {
     const SPACE: usize = 3;
     const COMMAND1: usize = 4;
     const HOME: usize = 5;
-    const VOLUME_UP: usize = 6;
-    const VOLUME_DOWN: usize = 7;
-    const SPACE2: usize = 8;
-    const COMMAND2: usize = 9;
+    const VOLUME_DOWN: usize = 6;
+    const SPACE2: usize = 7;
+    const COMMAND2: usize = 8;
+    const COMMAND6: usize = 9;
+    const VOLUME_UP: usize = KEYPAD_SCANS;
+    const POWER: usize = KEYPAD_SCANS + 1;
 
     /// Records what the keys asked for; keys pressed go to the host.
     #[derive(Default)]
@@ -406,6 +433,12 @@ mod tests {
         fn key_down(&mut self, calls: bool) -> (bool, bool) {
             self.calls += calls as u32;
             (std::mem::take(&mut self.asleep), false)
+        }
+        fn power_key_down(&mut self, _: f64) -> (bool, bool) {
+            (std::mem::take(&mut self.asleep), false)
+        }
+        fn cells_off(&mut self) {
+            self.did.push("cells off".into());
         }
         fn stop_pairing(&mut self) -> bool {
             std::mem::take(&mut self.pairing)
@@ -440,9 +473,6 @@ mod tests {
         fn toggle_bluetooth(&mut self) {
             self.did.push("bluetooth".into());
         }
-        fn toggle_airplane(&mut self) {
-            self.did.push("airplane".into());
-        }
         fn toggle_perkins(&mut self) {
             self.did.push("perkins".into());
         }
@@ -468,12 +498,17 @@ mod tests {
         let mut k = Keys::default();
         (k.map[DOT1], k.map[DOT2], k.map[SPACE]) = (1, 2, SPACE_CODE);
         (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
-        (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[COMMAND2]) = (VOLUME_DOWN_CODE, SPACE_CODE, COMMAND_KEYS.start() + 1);
+        (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[POWER]) = (VOLUME_DOWN_CODE, SPACE_CODE, POWER_CODE);
+        (k.map[COMMAND2], k.map[COMMAND6]) = (COMMAND_KEYS.start() + 1, *COMMAND_KEYS.end());
         k
     }
 
     fn key(k: &mut Keys, fw: &mut Fake, scan: usize, down: bool, time: f64) {
-        k.handle_scan(fw, scan as i32 | if down { 0x80 } else { 0 }, time);
+        k.handle_scan(fw, scan, down, time);
+    }
+
+    fn any_down(k: &Keys) -> bool {
+        k.scan_down.contains(&true) || k.power.is_some()
     }
 
     #[test]
@@ -506,7 +541,7 @@ mod tests {
         for &s in scans {
             key(&mut k, &mut fw, s, false, 0.6);
         }
-        assert!(fw.host.is_empty() && !k.busy() && !k.muted.contains(&true), "{scans:?}");
+        assert!(fw.host.is_empty() && !any_down(&k) && !k.muted.contains(&true), "{scans:?}");
         (fw.did, fw.saw)
     }
 
@@ -516,7 +551,7 @@ mod tests {
             (&[HOME][..], "show true"),
             (&[HOME, COMMAND1], "select bt1 false"),
             (&[HOME, SPACE], "perkins"),
-            (&[HOME, SPACE, SPACE2], "airplane"),
+            (&[HOME, COMMAND6], "select usb false"),
             (&[HOME, VOLUME_DOWN], "bluetooth"),
             (&[VOLUME_DOWN, HOME], "bluetooth"),
             (&[VOLUME_UP], "select usb true"),
@@ -530,7 +565,7 @@ mod tests {
                 assert_eq!(chord(&more), expected, "{more:?}");
             }
         }
-        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[VOLUME_UP, VOLUME_DOWN]] {
+        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN]] {
             assert_eq!(chord(scans), (vec![], vec![]), "{scans:?}");
         }
         assert_eq!(chord(&[COMMAND1, HOME]), (vec!["release all".into()], vec![*COMMAND_KEYS.start()]));
@@ -539,15 +574,15 @@ mod tests {
 
     #[test]
     fn a_firmware_key_releases_the_hosts_keys_and_nothing_works_until_all_are_up() {
-        for power in [false, true] {
+        for ours in [HOME, POWER] {
             let (mut k, mut fw) = (keys(), Fake::default());
-            let ours = |k: &mut Keys, fw: &mut Fake, down, time| if power { k.power(fw, down) } else { key(k, fw, HOME, down, time) };
             key(&mut k, &mut fw, DOT1, true, 0.0);
             key(&mut k, &mut fw, DOT2, true, 0.1);
             assert_eq!(fw.host, [1, 2]);
-            ours(&mut k, &mut fw, true, 0.2);
+            key(&mut k, &mut fw, ours, true, 0.2);
             assert!(fw.host.is_empty());
-            ours(&mut k, &mut fw, false, 0.3);
+            key(&mut k, &mut fw, ours, false, 0.3);
+            fw.did.retain(|d| d != "cells off"); // what power does
             key(&mut k, &mut fw, DOT1, false, 0.4);
             key(&mut k, &mut fw, DOT1, true, 0.5);
             key(&mut k, &mut fw, HOME, true, 0.6);
@@ -560,11 +595,11 @@ mod tests {
         }
         // Keys pressed while power is down are nothing either.
         let (mut k, mut fw) = (keys(), Fake::default());
-        k.power(&mut fw, true);
+        key(&mut k, &mut fw, POWER, true, 0.0);
         key(&mut k, &mut fw, HOME, true, 0.1);
-        k.power(&mut fw, false);
-        key(&mut k, &mut fw, HOME, false, 0.2);
-        assert!(fw.did.is_empty());
+        key(&mut k, &mut fw, POWER, false, 0.2);
+        key(&mut k, &mut fw, HOME, false, 0.3);
+        assert_eq!(fw.did, ["cells off"]);
     }
 
     /// Every order of five presses and releases, power among them, against the rules: the host
@@ -572,7 +607,6 @@ mod tests {
     /// combination, or a chord with a key left down, nothing happens until all are up.
     #[test]
     fn every_order_keeps_to_the_rules() {
-        const POWER: usize = 10;
         const ALL: [usize; 10] = [DOT1, DOT2, SPACE, SPACE2, COMMAND1, COMMAND2, HOME, VOLUME_UP, VOLUME_DOWN, POWER];
         let ours = |s: &usize| matches!(*s, HOME | VOLUME_UP | VOLUME_DOWN | POWER);
         let volume = |s: usize| matches!(s, VOLUME_UP | VOLUME_DOWN);
@@ -583,7 +617,8 @@ mod tests {
             while at < steps.len() {
                 let s = steps[at];
                 let down = !held.contains(&s);
-                let done = fw.did.iter().filter(|d| *d != "release all").count();
+                let count = |fw: &Fake| fw.did.iter().filter(|d| *d != "release all" && *d != "cells off").count();
+                let done = count(&fw);
                 let was_blocked = blocked;
                 if down {
                     held.push(s);
@@ -592,19 +627,18 @@ mod tests {
                             [one] => one != POWER,
                             [HOME, two] => two != DOT1 && two != DOT2 && two != POWER,
                             [one, HOME] => volume(one),
-                            [HOME, SPACE, SPACE2] | [HOME, SPACE2, SPACE] => true,
                             _ => false,
                         };
                 } else {
                     held.retain(|&h| h != s);
                     blocked |= s == HOME;
                 }
-                if s == POWER { k.power(&mut fw, down) } else { key(&mut k, &mut fw, s, down, 0.01 * at as f64) }
+                key(&mut k, &mut fw, s, down, 0.01 * at as f64);
                 let host: Vec<u8> = if blocked || held.iter().any(ours) { vec![] } else { held.iter().map(|&h| k.map[h]).collect() };
                 let sorted = |mut v: Vec<u8>| { v.sort(); v };
                 assert_eq!(sorted(fw.host.clone()), sorted(host), "{:?}", &steps[..=at]);
                 if was_blocked {
-                    assert_eq!(fw.did.iter().filter(|d| *d != "release all").count(), done, "{:?}", &steps[..=at]);
+                    assert_eq!(count(&fw), done, "{:?}", &steps[..=at]);
                 }
                 blocked &= !held.is_empty();
                 at += 1;
@@ -612,7 +646,7 @@ mod tests {
                     steps.extend(held.first()); // until all are up
                 }
             }
-            assert!(!k.busy() && !k.power_down && !k.muted.contains(&true), "{steps:?}");
+            assert!(!any_down(&k) && k.chord.is_none() && !k.muted.contains(&true), "{steps:?}");
         }
     }
 
@@ -638,7 +672,7 @@ mod tests {
         key(&mut k, &mut fw, DOT1, true, 0.0);
         fw.pairing = true;
         key(&mut k, &mut fw, SPACE, true, 0.1);
-        assert!(!k.busy() && fw.calls == 0 && std::mem::take(&mut fw.pairing));
+        assert!(!any_down(&k) && fw.calls == 0 && std::mem::take(&mut fw.pairing));
         key(&mut k, &mut fw, COMMAND1, true, 0.2);
         assert_eq!(fw.host, [*COMMAND_KEYS.start()]);
         key(&mut k, &mut fw, COMMAND1, false, 0.3);
@@ -664,7 +698,7 @@ mod tests {
         key(&mut k, &mut fw, DOT1, true, 2.0);
         fw.keyboard_off = true;
         key(&mut k, &mut fw, DOT1, false, 2.1);
-        assert!(fw.host.is_empty() && !k.busy());
+        assert!(fw.host.is_empty() && !any_down(&k));
     }
 
     #[test]
@@ -690,19 +724,83 @@ mod tests {
         for second in [COMMAND1, VOLUME_DOWN, VOLUME_UP] {
             let (mut k, mut fw) = (keys(), Fake::default());
             key(&mut k, &mut fw, HOME, true, 0.0);
-            assert!(k.home_alone);
             key(&mut k, &mut fw, second, true, 0.1);
             key(&mut k, &mut fw, DOT1, true, 1.0);
-            k.held(&mut fw, 10.0);
-            assert!(fw.did.is_empty() && k.upgrade_chord.is_none() && !k.home_alone);
+            assert_eq!(k.held(&mut fw, 10.0), None);
+            assert!(fw.did.is_empty());
         }
+    }
+
+    #[test]
+    fn home_held_alone_is_the_exit() {
+        // Also when it wakes the cells or stops a pairing.
+        for (asleep, pairing) in [(false, false), (true, false), (false, true)] {
+            let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
+            key(&mut k, &mut fw, HOME, true, 5.0);
+            assert_eq!(k.held(&mut fw, 4.9 + EXIT_HOLD), None);
+            assert_eq!(k.held(&mut fw, 5.0 + EXIT_HOLD), Some(Held::Exit));
+            assert_eq!(k.held(&mut fw, 5.1 + EXIT_HOLD), None, "once");
+            key(&mut k, &mut fw, HOME, false, 9.0);
+            assert!(fw.did.is_empty(), "{:?}", fw.did);
+        }
+        // Not with another key, whichever came first, nor once that is up again.
+        for other in [DOT1, COMMAND1, VOLUME_UP, POWER] {
+            for (first, second) in [(HOME, other), (other, HOME)] {
+                let (mut k, mut fw) = (keys(), Fake::default());
+                key(&mut k, &mut fw, first, true, 5.0);
+                key(&mut k, &mut fw, second, true, 5.1);
+                key(&mut k, &mut fw, other, false, 5.2);
+                assert_eq!(k.held(&mut fw, 10.0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn power_is_short_for_the_cells_and_held_always_switches_off() {
         let (mut k, mut fw) = (keys(), Fake::default());
-        key(&mut k, &mut fw, HOME, true, 0.0);
-        k.power(&mut fw, true);
-        assert!(!k.home_alone, "power held along with home is no exit");
-        key(&mut k, &mut fw, HOME, false, 0.1);
-        key(&mut k, &mut fw, HOME, true, 0.2);
-        assert!(!k.home_alone, "in either order");
+        key(&mut k, &mut fw, POWER, true, 0.0);
+        key(&mut k, &mut fw, POWER, false, HOLD - 0.1);
+        assert_eq!(std::mem::take(&mut fw.did), ["cells off"]);
+        // One that wakes the cells or stops a pairing does only that.
+        (fw.asleep, fw.pairing) = (true, true);
+        for _ in 0..2 {
+            key(&mut k, &mut fw, POWER, true, 2.0);
+            key(&mut k, &mut fw, POWER, false, 2.1);
+            fw.pairing = true;
+        }
+        assert!(fw.did.is_empty());
+        // Held, and let go before the main loop asked.
+        key(&mut k, &mut fw, POWER, true, 2.5);
+        key(&mut k, &mut fw, POWER, false, 2.5 + HOLD);
+        assert_eq!(k.held(&mut fw, 2.6 + HOLD), Some(Held::PowerOff));
+        assert!(fw.did.is_empty());
+        // Also when it wakes the cells, along with a stuck key, and after keypad events were lost.
+        fw.asleep = true;
+        key(&mut k, &mut fw, DOT1, true, 3.0);
+        key(&mut k, &mut fw, POWER, true, 4.0);
+        key(&mut k, &mut fw, HOME, true, 4.1);
+        k.release_all(&mut fw);
+        assert_eq!(k.held(&mut fw, 3.9 + HOLD), None);
+        assert_eq!(k.held(&mut fw, 4.0 + HOLD), Some(Held::PowerOff));
+    }
+
+    #[test]
+    fn released_before_its_hold_is_short_and_without_one_always() {
+        for (scans, time, does) in [
+            (&[HOME][..], EXIT_HOLD - 0.1, "show true"),
+            (&[HOME, COMMAND1], HOLD - 0.1, "select bt1 false"),
+            (&[HOME, VOLUME_DOWN], HOLD - 0.1, "bluetooth"),
+            (&[HOME, COMMAND6], 9.0, "select usb false"),
+            (&[HOME, SPACE], 9.0, "perkins"),
+            (&[VOLUME_UP], 9.0, "select usb true"),
+        ] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 0.0));
+            assert_eq!(k.held(&mut fw, time), None);
+            assert!(fw.did.is_empty(), "{scans:?}");
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, time));
+            assert_eq!(fw.did, [does], "{scans:?}");
+        }
     }
 
     #[test]
@@ -720,20 +818,21 @@ mod tests {
     }
 
     #[test]
-    fn busy_while_a_key_is_down_or_a_chord_waits() {
-        let (mut k, mut fw) = (keys(), Fake::default());
-        assert!(!k.busy());
-        key(&mut k, &mut fw, DOT1, true, 0.0);
-        assert!(k.busy());
-        key(&mut k, &mut fw, DOT1, false, 0.1);
-        assert!(!k.busy());
-        // A slot chord stays busy while it waits for its time, even if a scan is forgotten.
-        key(&mut k, &mut fw, HOME, true, 1.0);
-        key(&mut k, &mut fw, COMMAND1, true, 1.1);
-        k.forget_scans(&[HOME, COMMAND1]);
-        assert!(k.slot_key.is_some() && k.busy());
-        k.slot_chord(&mut fw, 1.1 + PAIRING_HOLD);
-        assert!(!k.busy());
+    fn due_when_a_hold_is_long_enough() {
+        for (scans, hold) in [(&[HOME][..], EXIT_HOLD), (&[HOME, COMMAND1], HOLD), (&[POWER], HOLD)] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            assert_eq!(k.due(), f64::INFINITY);
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
+            assert_eq!(k.due(), 1.0 + hold, "{scans:?}");
+            k.held(&mut fw, 1.0 + hold);
+            assert_eq!(k.due(), f64::INFINITY, "{scans:?}: once");
+        }
+        // Nothing to wait for, so a stuck key keeps nothing awake.
+        for scans in [&[DOT1][..], &[VOLUME_UP], &[HOME, SPACE], &[HOME, COMMAND1, DOT1]] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
+            assert_eq!(k.due(), f64::INFINITY, "{scans:?}");
+        }
     }
 
     #[test]
@@ -742,8 +841,7 @@ mod tests {
         key(&mut k, &mut fw, HOME, true, 0.0);
         key(&mut k, &mut fw, COMMAND1, true, 0.1);
         assert!(fw.host.is_empty());
-        assert!(k.slot_key.is_some_and(|(_, since)| since == 0.1));
-        k.slot_chord(&mut fw, 0.1 + PAIRING_HOLD);
+        k.held(&mut fw, 0.1 + HOLD);
         assert_eq!(fw.did, ["pair 0"]);
         assert_eq!(fw.calls, 0, "the slot left behind is not called");
         key(&mut k, &mut fw, COMMAND1, false, 4.0);
@@ -758,10 +856,10 @@ mod tests {
             let (mut k, mut fw) = (keys(), Fake::default());
             key(&mut k, &mut fw, HOME, true, 0.0);
             key(&mut k, &mut fw, second, true, 0.1);
-            k.held(&mut fw, PAIRING_HOLD);
+            k.held(&mut fw, HOLD);
             assert!(fw.did.is_empty(), "too early: {:?}", fw.did);
-            k.held(&mut fw, 0.1 + PAIRING_HOLD);
-            k.held(&mut fw, 0.3 + PAIRING_HOLD);
+            k.held(&mut fw, 0.1 + HOLD);
+            k.held(&mut fw, 0.3 + HOLD);
             key(&mut k, &mut fw, second, false, 4.0);
             key(&mut k, &mut fw, HOME, false, 4.1);
             assert_eq!(fw.did, ["pair 0"]);
@@ -801,16 +899,18 @@ mod tests {
         for (first, second) in [(HOME, VOLUME_UP), (VOLUME_UP, HOME)] {
             key(&mut k, &mut fw, first, true, 1.0);
             key(&mut k, &mut fw, second, true, 1.3);
-            assert_eq!(k.upgrade_chord, Some(1.3));
+            assert_eq!(k.held(&mut fw, 1.2 + HOLD), None);
             key(&mut k, &mut fw, VOLUME_UP, false, 1.5);
-            assert_eq!(k.upgrade_chord, None);
+            assert_eq!(k.held(&mut fw, 1.5 + HOLD), None);
             key(&mut k, &mut fw, HOME, false, 1.6);
             assert!(fw.did.is_empty(), "no step, no status: {:?}", fw.did);
         }
         key(&mut k, &mut fw, HOME, true, 2.0);
         key(&mut k, &mut fw, VOLUME_UP, true, 2.1);
-        key(&mut k, &mut fw, HOME, false, 2.2);
-        assert_eq!(k.upgrade_chord, None);
+        assert_eq!(k.held(&mut fw, 2.2 + HOLD), Some(Held::Upgrade));
+        assert_eq!(k.held(&mut fw, 2.5 + HOLD), None, "once");
+        key(&mut k, &mut fw, HOME, false, 6.0);
+        assert!(fw.did.is_empty());
     }
 
     #[test]
@@ -836,17 +936,16 @@ mod tests {
     fn a_forgotten_button_mutes_nothing_and_ends_its_chord() {
         let (mut k, mut fw) = (keys(), Fake { asleep: true, ..Fake::default() });
         key(&mut k, &mut fw, VOLUME_UP, true, 0.0); // wakes, muted; its release gets lost
-        k.forget_scans(&[VOLUME_UP]);
+        k.forget_buttons();
         fw.asleep = false;
         key(&mut k, &mut fw, DOT2, true, 0.5);
         assert_eq!(fw.host, [2]);
         key(&mut k, &mut fw, DOT2, false, 0.6);
         key(&mut k, &mut fw, HOME, true, 1.0);
         key(&mut k, &mut fw, VOLUME_UP, true, 1.1);
-        assert_eq!(k.upgrade_chord, Some(1.1));
-        k.forget_scans(&[VOLUME_UP]);
-        assert_eq!(k.upgrade_chord, None);
-        assert!(k.home_down, "the keypad's Home is still down");
+        k.forget_buttons();
+        assert_eq!(k.held(&mut fw, 1.1 + HOLD), None);
+        assert!(k.scan_down[HOME], "the keypad's Home is still down");
         assert!(!fw.did.iter().any(|d| d.starts_with("select")), "no step: {:?}", fw.did);
     }
 }
