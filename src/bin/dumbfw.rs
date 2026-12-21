@@ -16,11 +16,12 @@ use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYPAD_SCANS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
+use dumbfw::messages::{self, Message};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Switch};
-use dumbfw::{cells, clock, emmc, messages, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -34,10 +35,6 @@ mod usb;
 const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
-/// How long a slot's name and similar notices show.
-const NOTICE: f64 = 3.0;
-/// How long a page of details shows: longer, as there is more to read and a key ends it.
-const DETAILS: f64 = 10.0;
 /// This long after starting, a PC that was there all along doesn't take over from the
 /// remembered slot.
 const STARTING: f64 = 10.0;
@@ -89,8 +86,7 @@ struct Shared {
     hosts_unreadable: bool, // the file was there at boot but couldn't be read: never saved over
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
-    message: Option<(String, f64)>, // over everything else, until then
-    pages: Vec<String>,             // of that message, the one shown first
+    message: Option<Message>,
     asked: Option<Switch>,          // the main loop has the chips that know the details
     shown: Option<[u8; 40]>,        // on the cells now
     display_failed: bool,           // the last write
@@ -125,7 +121,6 @@ impl Shared {
             on_status: false,
             line: 0,
             message: None,
-            pages: Vec::new(),
             asked: None,
             shown: None,
             display_failed: false,
@@ -166,7 +161,7 @@ impl Shared {
     fn due(&self) -> f64 {
         // Asleep, the cells aren't written, so no retry either.
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
-        let message = self.message.as_ref().map_or(f64::INFINITY, |m| m.1);
+        let message = self.message.as_ref().map_or(f64::INFINITY, Message::until);
         let echo = if self.hosts.pairing() { self.pairing_echo } else { f64::INFINITY };
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
@@ -323,60 +318,38 @@ impl Shared {
         self.hosts.radio_off();
     }
 
-    /// Shown over everything else for 3 s.
     fn notice(&mut self, text: &str) {
-        self.message(text, now() + 3.0);
-    }
-
-    fn message(&mut self, text: &str, until: f64) {
-        self.put_message(text, until);
+        self.put_message(Message::notice(text, now()));
         say!("shown: {text}");
     }
 
-    fn put_message(&mut self, text: &str, until: f64) {
+    /// Not logged, as it can have the name of a device or the serial number.
+    fn put_message(&mut self, message: Message) {
         self.activity();
-        self.pages.clear();
-        self.message = Some((text.into(), until));
+        self.message = Some(message);
         self.refresh();
         wake_main(); // for the time it ends
     }
 
-    /// Facts about the reader, in pages for the thumb keys. Not logged, as the serial number
-    /// is one.
+    /// Facts about the reader.
     fn details(&mut self, facts: &[String]) {
-        let pages = status::pages(facts, cells());
-        if let Some(first) = pages.first() {
-            self.put_message(first, now() + DETAILS);
-            self.pages = pages;
+        if let Some(message) = Message::details(status::pages(facts, cells()), now()) {
+            self.put_message(message);
         }
     }
 
-    /// The next or previous page of the message; returns whether it has more than one.
-    fn turn_page(&mut self, forward: bool) -> bool {
-        if self.pages.len() < 2 {
-            return false;
-        }
-        if forward {
-            self.pages.rotate_left(1);
-        } else {
-            self.pages.rotate_right(1);
-        }
-        self.message = Some((self.pages[0].clone(), now() + DETAILS));
-        true
-    }
-
-    /// The connection in use and its device. The log doesn't get names of devices.
+    /// The connection in use and its device.
     fn connection_notice(&mut self) {
         let target = self.hosts.active().name();
         let text = self.hosts.device_name().map_or(target.into(), |device| messages::slot_device(target, device));
-        self.put_message(&text, now() + NOTICE);
+        self.put_message(Message::notice(&text, now()));
         say!("shown: {target} and its device");
     }
 
     /// Only the device; nothing for USB.
     fn device_notice(&mut self) {
         if let Some(device) = self.hosts.device_name().map(String::from) {
-            self.put_message(&device, now() + 3.0);
+            self.put_message(Message::notice(&device, now()));
             say!("shown: the device of {}", self.hosts.active().name());
         }
     }
@@ -410,7 +383,7 @@ impl Shared {
         };
         self.info.bluetooth = self.hosts.bluetooth(self.bluetooth == Some(true));
         let cells = match &self.message {
-            Some((text, _)) => dumbfw::text_cells(text),
+            Some(message) => dumbfw::text_cells(message.text()),
             None if self.host_view() => self.hosts.cells(),
             None => dumbfw::text_cells(&self.info.line(self.line, cells())),
         };
@@ -462,7 +435,8 @@ fn announce(text: &str) {
 }
 
 fn message(text: &str, until: f64) {
-    fw().state.lock().unwrap().message(text, until);
+    fw().state.lock().unwrap().put_message(Message::new(text, until));
+    say!("shown: {text}");
 }
 
 // ---- Switches ----
@@ -739,7 +713,7 @@ impl bthid::Reader for Bluetooth {
         if wanted {
             st.save_hosts();
             let text = messages::paired(st.hosts.device_name().unwrap_or_default());
-            st.put_message(&text, now() + 3.0);
+            st.put_message(Message::notice(&text, now()));
             say("shown: paired and the device");
         }
         wanted
@@ -1072,7 +1046,7 @@ impl Firmware for Real {
     }
 
     fn select(&mut self, target: Target, settle: bool) {
-        select(target, if settle { NOTICE } else { 0.0 });
+        select(target, if settle { messages::NOTICE } else { 0.0 });
     }
 
     fn step(&mut self, up: bool) -> Target {
@@ -1127,12 +1101,12 @@ impl Firmware for Real {
         let mut st = fw().state.lock().unwrap();
         // What is under a message can't be seen: a routing key only takes it away, the thumb
         // keys turn its pages, and other keys go nowhere while it is there.
-        if st.message.as_ref().is_some_and(|m| now() < m.1) {
+        if let Some(message) = st.message.as_mut().filter(|m| !m.over(now())) {
             if ROUTING_KEYS.contains(&code) {
                 st.message = None;
                 return Press::Taken(true);
             }
-            return Press::Taken(thumb_forward(code).is_some_and(|forward| st.turn_page(forward)));
+            return Press::Taken(thumb_forward(code).is_some_and(|forward| message.turn_page(forward, now())));
         }
         if !st.host_view() {
             return match st.switch_at(code) {
@@ -1802,7 +1776,7 @@ fn main() {
         }
         {
             let mut st = fw().state.lock().unwrap();
-            if st.message.as_ref().is_some_and(|m| now() >= m.1) {
+            if st.message.as_ref().is_some_and(|m| m.over(now())) {
                 st.message = None;
                 keys.view_changed = true;
             }
