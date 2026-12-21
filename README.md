@@ -26,6 +26,7 @@ What is here:
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
+| `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters | Checked while building |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
 | `device/` | Builds the reader images: the kernel's config, the device trees and the RAM disk | Builds; DTB checked |
@@ -167,8 +168,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader plays two rising notes for
    connected and two falling ones for disconnected. Disconnected, the status line returns.
-   A charger gives a chord 3 s after it is plugged in, and a lower one when it is
-   unplugged; a computer only has its USB notes.
+   A charger gives a chord and `charger connected` 3 s after it is plugged in, and a lower
+   chord and `charger disconnected` when it is unplugged; a computer only has its USB notes.
 3. **Press Home** to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its two lines: right and next
    forward, left and previous back.
@@ -191,7 +192,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
 
    **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. No other key reaches the host meanwhile, nor until all keys are up again.
+   nothing else. The thumb keys pan one that is longer than the cells, such as a long device
+   name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
+   host meanwhile, nor until all keys are up again.
 
    **See details** with a routing key above one of these on the first line. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
@@ -203,7 +206,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      and with how much current, the kind of power source, its voltage and the input limit.
 
    **Switch something** with the routing key right above its symbol on the first line.
-   A message confirms it, and it is saved in stock's settings; `unsaved` after the message
+   A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
@@ -226,7 +229,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      so going past a slot wakes nothing. Home with a command key looks at once.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
    - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
-     active slot (on USB that does nothing). The slot's old device is removed, `pairing`
+     active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
      shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
      compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
@@ -294,7 +297,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 The reader also stops by itself:
 - If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It
   can't catch a kernel hang.
-- If it finds neither the keypad nor the buttons within 20 s of boot, it shows `err no keys`
+- If it finds neither the keypad nor the buttons within 20 s of boot, it shows `no keys`
   and reboots to stock.
 - Below 3% on the fuel gauge itself, read twice (10 s apart) with no cable attached, it
   shows `battery empty` and switches off.
@@ -331,7 +334,7 @@ test's voltages leave out the first 10 s after each switch, and with them the lo
 2. Charge the reader, then unplug the charger and any PC. Turn Bluetooth off on nearby
    hosts, or one may connect during the test (`bt_host=true`).
 3. Plug the stick into the USB-A port while the firmware runs. The cells show
-   `power test started`, or `no test: unplug charger`. Starting deletes the file, so the test
+   `power test started`, or `unplug charger first`. Starting deletes the file, so the test
    runs once.
 4. **Leave the stick in until the reader switches off.** A stick draws power itself: an idle
    one pulled the voltage down by 11 mV, twice as much as a busy CPU. `drain.py` leaves out
@@ -632,7 +635,7 @@ Known limits:
   keypad driver delivers in the same 20 ms poll cancel out.
 - Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
   beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
-  names. They have no charger sounds, as they read the charger only each minute.
+  names. They have no charger sounds or messages, as they read the charger only each minute.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -776,7 +779,7 @@ Not chosen, for later:
 ## Booting from the reader's own storage (BI 40X)
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
-The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
+The cells show `installing`, then `installed`, and the file is deleted. From
 then on:
 
 - **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
@@ -786,7 +789,7 @@ then on:
   while off still starts stock's charge mode.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
   hold **Home with volume up for 2 s**, pressed in either order. The cells show `checking`,
-  then `upgrading`, then `upgraded: press power`, and the reader turns off: the next power-on
+  then `upgrading`, then `upgraded: power off`, and the reader turns off: the next power-on
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.

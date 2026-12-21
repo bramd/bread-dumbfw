@@ -3,7 +3,7 @@
 //! Anything missing or unreadable means stock's default. `save` changes one of them.
 
 use crate::keys::{DOTS, SPACE_CODE};
-use crate::{now, partition, say};
+use crate::{messages, now, partition, say};
 
 pub const PART: &str = "/dev/mmcblk0p6";
 const CONFIG: &str = "userprofile/globalConfig.xml";
@@ -58,7 +58,7 @@ impl Settings {
 
     /// For the log and the cells.
     pub fn perkins_text(&self) -> &'static str {
-        if self.disable_perkins { "perkins off" } else { "perkins on" }
+        if self.disable_perkins { messages::PERKINS_OFF } else { messages::PERKINS_ON }
     }
 }
 

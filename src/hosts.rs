@@ -5,11 +5,9 @@
 use crate::hid::Protocol;
 use crate::sleep::HostOutput;
 use crate::status::Bluetooth;
-use crate::{partition, text_cells};
+use crate::{messages, partition, text_cells};
 
 pub const SLOTS: usize = 5;
-/// On the cells while connected, until the screen reader sends braille.
-pub const FALLBACK: &str = "braille display";
 /// Bluetooth devices connected at a time: the active one, and two more that stay connected
 /// in the background, their braille kept, so that going back to one is instant.
 pub const CONNECTIONS: usize = 3;
@@ -63,7 +61,7 @@ impl Target {
 struct Host {
     connected: bool,
     since: f64, // when a Bluetooth device connected
-    cells: [u8; 40], // its braille, or FALLBACK until it sends any
+    cells: [u8; 40], // its braille, or BRAILLE_DISPLAY until it sends any
     wrote: bool,
     output: HostOutput,
     /// What it used since it connected.
@@ -72,7 +70,7 @@ struct Host {
 
 impl Host {
     fn new() -> Host {
-        let cells = text_cells(FALLBACK);
+        let cells = text_cells(messages::BRAILLE_DISPLAY);
         Host { connected: false, since: 0.0, cells, wrote: false, output: HostOutput::new(cells), protocol: None }
     }
 }
@@ -179,8 +177,8 @@ impl Hosts {
     pub fn device_name(&self) -> Option<&str> {
         let Target::Slot(slot) = self.active else { return None };
         Some(match &self.devices[slot] {
-            None => "empty",
-            Some(d) if d.name.is_empty() => "unnamed",
+            None => messages::EMPTY,
+            Some(d) if d.name.is_empty() => messages::UNNAMED,
             Some(d) => &d.name,
         })
     }
@@ -200,7 +198,7 @@ impl Hosts {
         let host = &mut self.hosts[target.index()];
         host.connected = connected;
         if !connected {
-            (host.cells, host.wrote) = (text_cells(FALLBACK), false);
+            (host.cells, host.wrote) = (text_cells(messages::BRAILLE_DISPLAY), false);
             host.protocol = None;
         }
     }
@@ -603,14 +601,14 @@ mod tests {
         let mut h = with_devices(&[0]);
         h.set_connected(Usb, true);
         h.set_connected(Slot(0), true);
-        assert_eq!(h.cells(), text_cells(FALLBACK));
+        assert_eq!(h.cells(), text_cells(messages::BRAILLE_DISPLAY));
         assert!(h.write(Usb, 0, &[1, 2]) && h.write(Slot(0), 1, &[3]));
         assert!(!h.write(Usb, 0, &[1, 2]));
         assert_eq!(h.cells()[..3], [1, 2, 0]);
         h.select(Slot(0));
         assert_eq!(h.cells()[..3], [0, 3, 0]);
         h.set_connected(Slot(0), false);
-        assert_eq!(h.cells(), text_cells(FALLBACK));
+        assert_eq!(h.cells(), text_cells(messages::BRAILLE_DISPLAY));
         h.select(Usb);
         assert_eq!(h.cells()[..3], [1, 2, 0]);
     }

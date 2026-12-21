@@ -13,6 +13,7 @@ pub mod hosts;
 pub mod idle;
 pub mod keys;
 pub mod linklog;
+pub mod messages;
 pub mod model;
 pub mod partition;
 pub mod power_test;
@@ -275,7 +276,7 @@ pub fn reader_init() {
         }
     }
     read_cells();
-    show("starting");
+    show(messages::STARTING);
     say!(
         "cells on (type {}, {} cells)",
         cell_type.unwrap_or(""),
