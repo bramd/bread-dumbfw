@@ -2036,8 +2036,11 @@ fn main() {
         }
         // Not without the interrupt: the power is then known up to a minute late.
         let cue = charger_cue.step(now(), power_now.filter(|_| charger_irq.is_some()), usb_up);
-        if let (Some(b), Some(cue)) = (&beeper, cue) {
-            let _ = b.send(cue);
+        if let Some(cue) = cue {
+            notice(if cue == sound::Cue::ChargerIn { "charger connected" } else { "charger disconnected" });
+            if let Some(b) = &beeper {
+                let _ = b.send(cue);
+            }
         }
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
         let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));

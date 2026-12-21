@@ -168,8 +168,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 2. **Connect the PC.** The cells show `braille display` until the screen reader sends
    braille. Once the link has held for half a second, the reader plays two rising notes for
    connected and two falling ones for disconnected. Disconnected, the status line returns.
-   A charger gives a chord 3 s after it is plugged in, and a lower one when it is
-   unplugged; a computer only has its USB notes.
+   A charger gives a chord and `charger connected` 3 s after it is plugged in, and a lower
+   chord and `charger disconnected` when it is unplugged; a computer only has its USB notes.
 3. **Press Home** to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its two lines: right and next
    forward, left and previous back.
@@ -633,7 +633,7 @@ Known limits:
   keypad driver delivers in the same 20 ms poll cancel out.
 - Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
   beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
-  names. They have no charger sounds, as they read the charger only each minute.
+  names. They have no charger sounds or messages, as they read the charger only each minute.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
