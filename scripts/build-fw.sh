@@ -5,7 +5,7 @@ set -eu
 TOP=$(cd "$(dirname "$0")/.." && pwd)
 WORK=${WORK:-/work}
 TARGET=armv7-unknown-linux-gnueabihf
-export CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/cargo-target"
+export CARGO_HOME="$WORK/cargo-home" CARGO_TARGET_DIR="$WORK/cargo-target${CHECKOUT:+-$CHECKOUT}"
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C target-feature=+crt-static -C target-cpu=cortex-a5"
 cd "$TOP"

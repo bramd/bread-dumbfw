@@ -26,15 +26,17 @@ What is here:
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
-| `vm/` | QEMU test harness (test doubles stay in C) | Runs in Docker and CI |
+| `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
 | `device/` | Builds the reader images from leaven's kernel and boards | Builds; DTB checked |
 | `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): leaven's, with dumbfw's changes | Builds; BI 40X |
 | `third_party/leaven/` | The other parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
 
 ## Build and test
 
-You only need Docker. To build against another leaven checkout than `third_party/leaven/`,
-set `LEAVEN=/path/to/leaven` inside the container.
+You only need Docker. On Windows, `wslc` does too: it comes with WSL, and the script uses it
+when there is no Docker. Run it from Git Bash there. `CONTAINER=...` picks another program
+that takes Docker's commands. To build against another leaven checkout than
+`third_party/leaven/`, set `LEAVEN=/path/to/leaven` inside the container.
 
 ```sh
 sh scripts/docker.sh all      # VM tests, then the reader images
@@ -42,8 +44,9 @@ sh scripts/docker.sh test     # VM tests only
 sh scripts/docker.sh device   # reader images only
 ```
 
-The first run takes about 15 minutes: it downloads the kernel, U-Boot and Debian's armhf
-BRLTTY, and builds two kernels. Later runs reuse the `dumbfw-work` Docker volume.
+Building the container takes about 1 minute. The first run after that takes about 15 minutes:
+it downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two kernels. Later runs
+reuse the `dumbfw-work` volume.
 The images land in `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
 
 The VM tests run side by side, one QEMU per CPU (change it with `VM_JOBS`), longest first.
