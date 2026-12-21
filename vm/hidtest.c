@@ -5,6 +5,7 @@
  * Prints one line per check and "DUMBFW-TEST RESULT: PASS" or "FAIL". */
 #define _GNU_SOURCE
 #include <brlapi.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -128,15 +129,16 @@ static void check_shows(const char *text, const char *what)
     check(shows(text, 3000), what, NULL);
 }
 
-/* A message in letters and spaces. */
+/* A message in letters, digits and spaces. */
 static void check_says(const char *text, long timeout_ms)
 {
     static const unsigned char letters[] = {
         0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d,
         0x1d, 0x15, 0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35};
+    static const unsigned char digits[] = {0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14};
     unsigned char want[CELLS] = {0};
     for (int i = 0; text[i]; i++)
-        want[i] = text[i] == ' ' ? 0 : letters[text[i] - 'a'];
+        want[i] = text[i] == ' ' ? 0 : isdigit(text[i]) ? digits[text[i] - '0'] : letters[text[i] - 'a'];
     check(display_matches(want, timeout_ms), text, "(message)");
 }
 
@@ -710,7 +712,7 @@ static void standard_usb_test(int perkins_off)
 static void phone_test(void)
 {
     home_command(1, 2300);
-    check_says("pairing", 1000);
+    check_says("bt1 pairing", 1000);
     phone("phone");
     check(shows("⠏⠁⠊⠗⠑⠙⠱ " PHONE_NAME, 5000), "a device pairs: its name", NULL);
     sleep_ms(2000);
@@ -798,14 +800,14 @@ static void phone_test(void)
     phone("unplug");
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "the device ends the pairing");
     home_command(1, 2300);
-    check_says("pairing", 1000);
+    check_says("bt1 pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "pairs again", NULL);
 
     /* Paired again in another slot: it moves there, and its old slot is empty. */
     phone("leave");
     home_command(4, 2300);
-    check_says("pairing", 1000);
+    check_says("bt4 pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "pairs again in slot 4", NULL);
     home_command(1, 100);
@@ -813,7 +815,7 @@ static void phone_test(void)
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "it left slot 1");
     phone("leave");
     home_command(1, 2300);
-    check_says("pairing", 1000);
+    check_says("bt1 pairing", 1000);
     phone("phone");
     check(shows(PC, 10000), "and moves back", NULL);
     home_command(4, 100);
@@ -824,7 +826,7 @@ static void phone_test(void)
 
     /* A second device, one connection at a time. */
     home_command(3, 2300);
-    check_says("pairing", 1000);
+    check_says("bt3 pairing", 1000);
     phone("phone2");
     check(shows(P2, 10000), "a second device pairs", NULL);
     phone("come");
@@ -1185,7 +1187,7 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and space, however long: home does nothing else");
     home_command(3, 2300);
-    check_says("pairing", 1000);
+    check_says("bt3 pairing", 1000);
     tap(41, 50);
     check_says("pairing stopped", 2000); /* by a dot, with the keyboard on */
     sleep_ms(3500);
@@ -1216,7 +1218,7 @@ static void slots_test(int buttons)
     sleep_ms(500);
     check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home, command 3 and dot 3 do nothing");
     home_command(3, 2300);
-    check_says("pairing", 1000);
+    check_says("bt3 pairing", 1000);
     tap(41, 50);
     sleep_ms(3500);
     check_shows(SLOT(BT3, "⣉", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
@@ -1282,7 +1284,7 @@ static void slots_test(int buttons)
 
     scan(123, 1);
     scan(54, 1);
-    check_says("pairing", 5000);
+    check_says("bt4 pairing", 5000);
     sleep_ms(3500);
     check_shows(SLOT(BT4, "⣉", "⣮⣵"), "command 4 held: pairing");
     scan(54, 0);
@@ -1297,7 +1299,7 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(SLOT(BT4, "⣤", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
     home_command(5, 2300);
-    check_says("pairing", 1000);
+    check_says("bt5 pairing", 1000);
     check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
     check_says("pairing stopped", 2000);
@@ -1305,7 +1307,7 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
     scan(123, 1);
     scan(124, 1);
-    check_says("pairing", 4000); /* with the keys still down */
+    check_says("bt5 pairing", 4000); /* with the keys still down */
     check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
     scan(124, 0);
     scan(123, 0);
@@ -1333,9 +1335,9 @@ static void failure_test(void)
     check_says("bluetooth failed", 30000);
     sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins on unsaved", 5000);
+    check_says("setting not saved", 5000);
     sleep_ms(3000);
-    check_shows(STATUS("⠤", "⣎⣱"), "unsaved, but switched");
+    check_shows(STATUS("⠤", "⣎⣱"), "not saved, but switched");
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");

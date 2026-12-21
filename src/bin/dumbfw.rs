@@ -468,11 +468,11 @@ fn message(text: &str, until: f64) {
 // ---- Switches ----
 // Saving and the chip take a while, so they get a thread; the main loop never waits.
 
-/// Saves a setting as it is by then, and says so when that fails: `text` still holds then.
-fn save(name: &str, get: fn(&Settings) -> bool, text: &str) {
+/// Saves a setting as it is by then, and says so when that fails: it still holds then.
+fn save(name: &str, get: fn(&Settings) -> bool) {
     if let Err(e) = settings::save(name, || get(&fw().state.lock().unwrap().settings)) {
         say!("settings: {name} not saved: {e}");
-        notice(&format!("{text} unsaved"));
+        notice("setting not saved");
     }
 }
 
@@ -484,7 +484,7 @@ fn toggle_perkins() {
         st.settings.perkins_text()
     };
     notice(text);
-    std::thread::spawn(move || save(settings::DISABLE_PERKINS, |s| s.disable_perkins, text));
+    std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
 }
 
 const STARTING_TEXT: &str = "bluetooth starting";
@@ -546,7 +546,7 @@ fn turn_on_bluetooth() -> bool {
 }
 
 fn save_bluetooth_on() {
-    save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth on");
+    save(settings::BLUETOOTH, |s| s.bluetooth);
 }
 
 /// Who switches the chip: what that does to connections is only told to the user when they
@@ -648,7 +648,7 @@ fn toggle_bluetooth() {
         to_usb();
         notice("bluetooth off");
         bluetooth_cue(false);
-        save(settings::BLUETOOTH, |s| s.bluetooth, "bluetooth off");
+        save(settings::BLUETOOTH, |s| s.bluetooth);
     });
 }
 
@@ -832,11 +832,12 @@ fn pair(slot: usize) {
         return st.notice(text);
     }
     let start = move |st: &mut Shared| {
-        say!("pairing {}", Target::Slot(slot).name());
+        let name = Target::Slot(slot).name();
+        say!("pairing {name}");
         st.hosts.start_pairing(slot, now());
         st.show(false);
         st.save_hosts();
-        st.notice("pairing");
+        st.notice(&format!("{name} pairing"));
         st.cues.push(sound::Cue::PairingStarted);
         st.pairing_echo = now() + sound::PAIRING_ECHO;
     };
@@ -884,7 +885,7 @@ fn save_hosts() {
             let wait = 30.0 * f64::from(1u32 << st.hosts_failures.min(5).saturating_sub(1));
             say!("slots: not saved: {e}; again in {wait} s");
             if st.hosts_failures == 1 {
-                st.notice(&format!("{name} unsaved"));
+                st.notice("slots not saved");
             }
             st.hosts_unsaved = true;
             st.hosts_due.get_or_insert(now() + wait);
@@ -1367,19 +1368,19 @@ fn emmc_job(t: &str, model: &Model) {
     // shortcut: BI 40X only, until a tester's model has booted this way.
     if !model.is_bi40x() {
         say!("emmc: {t} ignored: only tried on the BI 40X");
-        return notice("emmc: bi40x only");
+        return notice("only on BI 40X");
     }
     let install = t == emmc::ON_STICK_INSTALL;
-    announce(if install { "emmc installing" } else { "emmc removing" });
+    announce(if install { "installing" } else { "removing" });
     match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            notice(if install { "emmc installed" } else { "emmc removed" });
+            notice(if install { "installed" } else { "removed" });
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            notice("emmc failed");
+            notice(if install { "install failed" } else { "remove failed" });
         }
     }
 }
@@ -1389,7 +1390,7 @@ fn emmc_job(t: &str, model: &Model) {
 fn upgrade(model: &Model, route: Option<sound::Route>) {
     say("emmc: upgrade asked");
     if !model.is_bi40x() {
-        return notice("emmc: bi40x only");
+        return notice("only on BI 40X");
     }
     if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
         return notice("no stick");
@@ -1553,7 +1554,7 @@ fn main() {
     }
 
     let Some(ep0) = usb::setup_gadget(model) else {
-        announce("err usb");
+        announce("usb failed");
         dumbfw::stop_here();
     };
     std::thread::spawn(usb::out_thread);
@@ -1866,7 +1867,7 @@ fn main() {
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
         if no_input && is_reader {
             say("no keypad or buttons 20 s after boot");
-            announce("err no keys");
+            announce("no keys");
             msleep(3000);
         }
         if is_reader && (exit || no_input) {

@@ -204,7 +204,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      and with how much current, the kind of power source, its voltage and the input limit.
 
    **Switch something** with the routing key right above its symbol on the first line.
-   A message confirms it, and it is saved in stock's settings; `unsaved` after the message
+   A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
    - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
@@ -227,7 +227,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      so going past a slot wakes nothing. Home with a command key looks at once.
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
    - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
-     active slot (on USB that does nothing). The slot's old device is removed, `pairing`
+     active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
      shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
      compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
@@ -295,7 +295,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 The reader also stops by itself:
 - If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It
   can't catch a kernel hang.
-- If it finds neither the keypad nor the buttons within 20 s of boot, it shows `err no keys`
+- If it finds neither the keypad nor the buttons within 20 s of boot, it shows `no keys`
   and reboots to stock.
 - Below 3% on the fuel gauge itself, read twice (10 s apart) with no cable attached, it
   shows `battery empty` and switches off.
@@ -777,7 +777,7 @@ Not chosen, for later:
 ## Booting from the reader's own storage (BI 40X)
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
-The cells show `emmc installing`, then `emmc installed`, and the file is deleted. From
+The cells show `installing`, then `installed`, and the file is deleted. From
 then on:
 
 - **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
