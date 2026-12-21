@@ -546,13 +546,9 @@ mod tests {
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
     }
 
-    /// All models in device/bread-model.c.
     #[test]
-    fn every_shipping_model_has_a_route() {
-        let models = [
-            "_NLSBR20", "_APHQT40", "_HWQT40", "_APHBT20", "_HWBT20", "_HWBI20", "_HWBI40",
-        ];
-        for model in models {
+    fn every_model_has_a_route() {
+        for (model, _) in crate::model::MODELS {
             assert!(route(model).is_some(), "{model} has no sound route");
         }
     }

@@ -23,6 +23,7 @@ What is here:
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
+| `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
@@ -109,7 +110,7 @@ everything in CI, without privileges or KVM.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
-  Like the real driver it refuses writes until the model is set (`vm/bread-model.sh`).
+  Like the real driver it refuses writes until the model is set. It also has a BI 40X's EEPROM.
 - A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
@@ -429,7 +430,7 @@ services they ask for.
   a cable it is off, so a PC connects anew with each cable, and a charger is never taken for
   a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
-  - The model comes from `bread-model`'s EEPROM name. 40 → C131 BI 40X, 20 → C141 BI 20X.
+  - The model comes from the EEPROM (`src/model.rs`). 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
   - `_HWQT40` has no known PID and borrows the Mantis one.
 - **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw

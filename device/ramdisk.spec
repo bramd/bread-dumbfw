@@ -16,7 +16,6 @@ dir /etc/dumbfw 0755 0 0
 dir /usr 0755 0 0
 dir /usr/sbin 0755 0 0
 file /init @INIT@ 0755 0 0
-file /usr/sbin/bread-model @WORK@/bread-model 0755 0 0
 file /usr/sbin/fw_printenv @WORK@/fw_printenv 0755 0 0
 slink /usr/sbin/fw_setenv fw_printenv 0777 0 0
 file /etc/dumbfw/keymap.txt @TOP@/device/keymap.txt 0644 0 0

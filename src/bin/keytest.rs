@@ -309,11 +309,8 @@ fn capture_chip_ids(log: &mut String) {
         }
     }
 
-    // Same paths as bread-model. Byte 68 is the cell type, also when bread-model refuses it.
-    let eeprom = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"]
-        .iter()
-        .find_map(|p| std::fs::read(p).ok());
-    match eeprom {
+    // Byte 68 is the cell type, also when model.rs refuses it.
+    match dumbfw::model::record() {
         Some(e) if e.len() > 68 => {
             let _ = writeln!(
                 log,

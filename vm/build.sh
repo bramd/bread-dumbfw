@@ -23,7 +23,7 @@ sed -i '/EP_INFO("ep1in-bulk",/{n;s/USB_EP_CAPS_TYPE_BULK,/TYPE_BULK_OR_INT,/}; 
 grep -A1 'EP_INFO("ep1in-bulk"' "$linux/drivers/usb/gadget/udc/dummy_hcd.c" | grep -q TYPE_BULK_OR_INT
 kmake="make -C $linux O=$WORK/vm-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$HERE/vm.config $kmake allnoconfig >/dev/null
-for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031 GPIO_SIM GPIO_CDEV BT_HCIUART_H4 THUMB2_KERNEL; do
+for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031 GPIO_SIM GPIO_CDEV BT_HCIUART_H4 THUMB2_KERNEL NVMEM_SYSFS; do
     grep -q "^CONFIG_$option=y" "$WORK/vm-kernel/.config" || { echo "VM kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage >/dev/null
@@ -52,8 +52,6 @@ cp "$WORK/hidtest" "$WORK/fakechip" "$R/usr/bin/"
 cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
 # The reader default (BI 40X): the PID 1 scenario must get its map from the stick.
 cp "$TOP/device/keymap.txt" "$R/etc/dumbfw/keymap.txt"
-cp "$HERE/bread-model.sh" "$R/usr/sbin/bread-model"
-chmod 755 "$R/usr/sbin/bread-model"
 # Made-up firmware for the simulated Bluetooth chip, in the real layout.
 python3 -I - "$R/etc/dumbfw/bluetooth.bin" <<'PY'
 import struct, sys
@@ -83,8 +81,6 @@ mkdir -p "$K"/bin "$K"/usr/bin "$K"/usr/sbin "$K"/dev "$K"/proc "$K"/sys "$K"/ru
 cp "$A/bin/busybox" "$K/bin/busybox"
 cp "$WORK/keytest-arm" "$K/usr/sbin/keytest"
 cp "$WORK/fakeuser" "$K/usr/bin/"
-cp "$HERE/bread-model.sh" "$K/usr/sbin/bread-model"
-chmod 755 "$K/usr/sbin/bread-model"
 cp "$HERE/keytest-init.sh" "$K/init"
 chmod 755 "$K/init"
 mknod -m 600 "$K/dev/console" c 5 1
@@ -98,8 +94,6 @@ mkdir -p "$B"/bin "$B"/usr/bin "$B"/usr/sbin "$B"/dev "$B"/proc "$B"/sys "$B"/ru
 cp "$A/bin/busybox" "$B/bin/busybox"
 cp "$WORK/bttest-arm" "$B/usr/sbin/bttest"
 cp "$WORK/fakechip" "$B/usr/bin/"
-cp "$HERE/bread-model.sh" "$B/usr/sbin/bread-model"
-chmod 755 "$B/usr/sbin/bread-model"
 cp "$HERE/bttest-init.sh" "$B/init"
 chmod 755 "$B/init"
 mknod -m 600 "$B/dev/console" c 5 1

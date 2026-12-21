@@ -62,10 +62,8 @@ if [ ! -x "$WORK/fw_printenv" ]; then
     cp "$uboot/tools/env/fw_printenv" "$WORK/fw_printenv"
 fi
 
-CFLAGS="-std=gnu11 -O2 -Wall -Wextra -Werror -static -mcpu=cortex-a5 -mfpu=vfpv3-d16 -mfloat-abi=hard"
-${CROSS}gcc $CFLAGS "$HERE/bread-model.c" -o "$WORK/bread-model"
 sh "$TOP/scripts/build-fw.sh"
-for program in bread-model fw_printenv dumbfw-arm keytest-arm bttest-arm; do
+for program in fw_printenv dumbfw-arm keytest-arm bttest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1
     fi

@@ -13,6 +13,7 @@ pub mod hosts;
 pub mod idle;
 pub mod keys;
 pub mod linklog;
+pub mod model;
 pub mod partition;
 pub mod power_test;
 pub mod radio;
@@ -263,9 +264,10 @@ pub fn reader_init() {
         say!("usb-storage delay not changed: {e}");
     }
 
-    let cell_type = run(&["/usr/sbin/bread-model", "--cell-type"]);
-    match &cell_type {
-        None => say("bread-model --cell-type failed; display stays off"),
+    let cmdline = read_file("/proc/cmdline").unwrap_or_default();
+    let cell_type = model::record().and_then(|r| model::cell_type(&r, &cmdline));
+    match cell_type {
+        None => say("no valid cell type in the EEPROM; display stays off"),
         Some(t) => {
             if write_file(&format!("{DISPLAY_DEV}cells_model"), t).is_err() {
                 say!("could not set cells_model={t}");
@@ -276,7 +278,7 @@ pub fn reader_init() {
     show("starting");
     say!(
         "cells on (type {}, {} cells)",
-        cell_type.as_deref().unwrap_or(""),
+        cell_type.unwrap_or(""),
         cells()
     );
 

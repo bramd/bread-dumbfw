@@ -13,7 +13,7 @@ echo "== dumbfw VM test, kernel $(uname -r)"
 /usr/sbin/dumbfw --keymap /etc/dumbfw/vm-keymap.txt --model _HWBI40 --sleep 20 >/run/dumbfw.log 2>&1 &
 # The display refuses writes at first: run.sh checks that this is logged once.
 sleep 5
-bread-model --cell-type >/sys/class/misc/brailledisplay/device/cells_model
+echo KGS_HV513 >/sys/class/misc/brailledisplay/device/cells_model
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /run/brltty >/run/brltty.log 2>&1 &
 /usr/bin/hidtest --sleep-test
