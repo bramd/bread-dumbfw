@@ -1,4 +1,4 @@
-# The reader RAM disk, in the kernel's gen_init_cpio format for leaven's ramdisk tool.
+# The reader RAM disk, for the kernel's gen_init_cpio.
 # @WORK@, @TOP@ and @INIT@ are filled in by device/build.sh.
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
@@ -20,5 +20,5 @@ file /usr/sbin/bread-model @WORK@/bread-model 0755 0 0
 file /usr/sbin/fw_printenv @WORK@/fw_printenv 0755 0 0
 slink /usr/sbin/fw_setenv fw_printenv 0777 0 0
 file /etc/dumbfw/keymap.txt @TOP@/device/keymap.txt 0644 0 0
-# Same redundant environment layout as leaven's recovery image.
+# Where U-Boot keeps the two copies of its environment.
 file /etc/fw_env.config @TOP@/device/fw_env.config 0644 0 0

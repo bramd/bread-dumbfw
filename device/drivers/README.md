@@ -6,4 +6,7 @@ in `braille_keypad.c`; in `braille_display.c` the 5 V kept on for USB, and `cell
 cells off, 2: the 5 V too).
 
 - `*.c`, `*.h`, `Makefile`: GPL-2.0-only (SPDX headers).
-- `hardware.md`: MIT, leaven's license in `third_party/leaven/LICENSE`.
+- `hardware.md`: MIT, leaven's license (`LICENSE` here).
+
+The kernel's config and the device trees (`../device.config`, `../dts/`) started from the
+same commit's `src/boards/`. That commit is no longer reachable.

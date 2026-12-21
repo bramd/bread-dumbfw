@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
     }
 
-    /// All models in third_party/leaven's bread-model.c.
+    /// All models in device/bread-model.c.
     #[test]
     fn every_shipping_model_has_a_route() {
         let models = [

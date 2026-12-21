@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* Original recovery board description. Only hardware facts were consulted in
- * local stock DTBs; all SoC definitions come from upstream Linux.
- * PMIC settings are preserved from the bootloader, never reprogrammed.
- */
+/* What the three boards share. It started as leaven's recovery board description: only
+ * hardware facts come from stock's DTs, the SoC's description from upstream Linux. The
+ * PMIC keeps the bootloader's settings. */
 #include "sama5d3.dtsi"
 
 / {
@@ -62,6 +61,12 @@
 			              AT91_PIOA 19 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
 		};
 	};
+
+	dumbfw {
+		dumbfw_keypad_irq: dumbfw-keypad-irq {
+			atmel,pins = <AT91_PIOC 3 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
+		};
+	};
 };
 
 &i2c2 {
@@ -70,18 +75,25 @@
 	pinctrl-0 = <&keypad_i2c_pins>;
 	/delete-property/ dmas;
 	/delete-property/ dma-names;
+	/* The controller pulls PC3 low while any key is down (measured on the BI 40X), as in
+	 * stock's DT for all three models: it wakes the driver, which polls only while keys are
+	 * in use instead of every 20 ms. */
 	keypad@8 {
 		compatible = "braille-unlocker,keypad";
 		reg = <8>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_keypad_irq>;
+		interrupt-parent = <&pioC>;
+		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&pioC 1 GPIO_ACTIVE_HIGH>;
 		boot0-gpios = <&pioE 23 GPIO_ACTIVE_HIGH>;
 	};
 };
 
+/* The cells. With DMA, as in the SoC's own DT: one interrupt per frame instead of one per
+ * byte. Stock's DT leaves the DMA out. */
 &spi1 {
 	status = "okay";
-	/delete-property/ dmas;
-	/delete-property/ dma-names;
 	braille_display: display@0 {
 		compatible = "braille-unlocker,display";
 		reg = <0>;
@@ -103,3 +115,21 @@
 
 &usb1 { status = "okay"; num-ports = <3>; };
 &usb2 { status = "okay"; };
+
+/* The USB device port (UDC). */
+&usb0 { status = "okay"; };
+
+/* The system timer on the first TC block, as in stock's DT for all three models. It fires
+ * only when a timer is due, so the kernel goes tickless when idle (NO_HZ_IDLE). The PIT alone
+ * ticks every 10 ms, also when idle, and is too coarse to measure an idle period. */
+&tcb0 {
+	timer@0 {
+		compatible = "atmel,tcb-timer";
+		reg = <0>;
+	};
+
+	timer@1 {
+		compatible = "atmel,tcb-timer";
+		reg = <1>;
+	};
+};

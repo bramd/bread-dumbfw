@@ -3,7 +3,6 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 TOP=$HERE/..
-LEAVEN=${LEAVEN:-$TOP/third_party/leaven}
 WORK=${WORK:-/work}
 JOBS=${JOBS:-$(nproc)}
 CROSS=arm-linux-gnueabihf-

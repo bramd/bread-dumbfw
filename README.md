@@ -27,16 +27,14 @@ What is here:
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
-| `device/` | Builds the reader images from leaven's kernel and boards | Builds; DTB checked |
-| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): leaven's, with dumbfw's changes | Builds; BI 40X |
-| `third_party/leaven/` | The other parts of [leaven](https://github.com/LibreBraille/leaven) the build uses, unchanged (see its `VENDORED.md`) | |
+| `device/` | Builds the reader images: the kernel's config, the device trees and the RAM disk | Builds; DTB checked |
+| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](https://github.com/LibreBraille/leaven), with dumbfw's changes | Builds; BI 40X |
 
 ## Build and test
 
 You only need Docker. On Windows, `wslc` does too: it comes with WSL, and the script uses it
 when there is no Docker. Run it from Git Bash there. `CONTAINER=...` picks another program
-that takes Docker's commands. To build against another leaven checkout than
-`third_party/leaven/`, set `LEAVEN=/path/to/leaven` inside the container.
+that takes Docker's commands.
 
 ```sh
 sh scripts/docker.sh all      # VM tests, then the reader images
@@ -443,11 +441,11 @@ services they ask for.
   bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
   PE24, `ok` in the stock DT: Home on the Mantis Q40, and on the 20-cell models not known.
-  leaven's DTs leave them out, so `device/dts/buttons-*.dtsi` adds a `gpio-keys` node per
-  model with the stock DT's pins and pin settings. The exception is volume down on the
-  BI 40X: keypad scan 124, code 254 in the key map.
+  Each model's DT (`device/dts/`) has a `gpio-keys` node with the stock DT's pins and pin
+  settings. The exception is volume down on the BI 40X: keypad scan 124, code 254 in the
+  key map.
 - **The rest is reused from the boot-time image:**
-  - leaven's kernel and boards
+  - the kernel's config and the boards, which came from leaven
   - `quiet lpj=1757184`
   - the UDC enabled in the DT
   - `bootinprod` cleared at boot
@@ -474,7 +472,7 @@ services they ask for.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
 - **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
-  - The wake-up lines are in `device/dts/buttons-bi40.dtsi`: power, the charger and alarm 2 of
+  - The wake-up lines are in `device/dts/bread-sama5d3_bi40.dts`: power, the charger and alarm 2 of
     the DS1337, which at least every hour lets the firmware check the battery and the time to
     switch off.
   - The log has the fuel gauge's values before and after. If the kernel doesn't sleep, the
@@ -734,7 +732,7 @@ Chosen:
   - The charger interrupts when it finds a source and sets its own input limit, power comes
     or goes, charging is done or a fault comes. Its line also wakes the reader from deep
     sleep, and a pin can only have one owner, so it is an interrupt key of the wake-up device
-    (`buttons-bi40.dtsi`).
+    (`device/dts/bread-sama5d3_bi40.dts`).
 - **dumbfw makes the BI 40X's USB-C port device only** (TUSB320 register 0x0A, mode UFP), so
   it can't take the host role with a PC's USB-C port, and never powers the port. Sticks go
   into the USB-A port, which is where U-Boot boots from, the log is saved and upgrades are
@@ -746,7 +744,7 @@ Chosen:
     `device/usbc/usbc.c` does that. After a kernel panic the chip keeps its registers until
     it loses power, but at the firmware's next start it turns Rd and Rp back on if a crash
     left them off.
-- **Unused and outside-driven pins on the BI 40X** (`device/dts/pins-bi40.dtsi`), from
+- **Unused and outside-driven pins on the BI 40X** (`device/dts/bread-sama5d3_bi40.dts`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
@@ -761,9 +759,9 @@ Chosen:
 - **One beat for the safety nets:** the main loop's 10 s and the Bluetooth thread's look
   in case something was missed fall on whole multiples of 10 s since boot, and the minute's
   reads on one of them, so the CPU wakes once for all of them.
-- **The cells' SPI with DMA** (`device/dts/spi-dma.dtsi`, as in the SoC's own DT; leaven
-  and stock leave it out): one interrupt per 40-cell frame instead of about 40. With only
-  USB in use, the CPU was woken about half as often.
+- **The cells' SPI with DMA** (as in the SoC's own DT; stock leaves it out): one interrupt
+  per 40-cell frame instead of about 40. With only USB in use, the CPU was woken about half
+  as often.
 - **Asking the radio chip about links** soon after a link comes, then hourly instead of
   each 10 s: with quiet links that was all the traffic on its serial line.
 
@@ -858,8 +856,9 @@ Still needed from a real reader:
 
 ## License
 
-MIT (see `LICENSE`), except kernel code and device trees (`device/drivers/`,
-`device/radio/`, `device/usbc/`, `device/dts/`, `vm/fake_display.c`): GPL, as in each file's SPDX header.
-`device/drivers/` comes from leaven; see its `README.md`. The built dumbfw and Bluetooth
+MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
+`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`):
+GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
+trees started as leaven's; see `device/drivers/README.md`. The built dumbfw and Bluetooth
 tester images also have Laird's Bluetooth firmware, with the licences from its release next
 to it. NXP's may not allow distributing it.

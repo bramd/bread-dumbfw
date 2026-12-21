@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+/* The 20-cell models. They share this DT: those with a piezo and those with a speaker. */
+#include "bread-sama5d3-common.dtsi"
+#include <dt-bindings/input/input.h>
+
+/* The piezo: PWMH3 on PB12, peripheral B, with pull-up, as in stock's DT. */
+&pinctrl {
+	recovery {
+		piezo_pins: piezo-pins {
+			atmel,pins = <AT91_PIOB 12 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
+		};
+	};
+};
+
+&pwm0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&piezo_pins>;
+};
+
+/* SSC0's board wiring matches the upstream default TK/TF/TD pin group.
+ * #sound-dai-cells asks upstream atmel-ssc to register its ASoC DMA DAI.
+ */
+&ssc0 {
+	#sound-dai-cells = <0>;
+	pinctrl-0 = <&pinctrl_ssc0_tx>;
+	status = "okay";
+};
+
+/* The speaker. No codec enable GPIOs: the piezo models have this DT too. */
+/ {
+	sound {
+		compatible = "braille-unlocker,da7213-speaker";
+		audio-cpu = <&ssc0>;
+		audio-codec = <&recovery_da7213>;
+	};
+};
+
+&pinctrl {
+	recovery {
+		audio_mclk_pins: audio-mclk-pins {
+			atmel,pins = <AT91_PIOD 30 AT91_PERIPH_B AT91_PINCTRL_NONE>;
+		};
+	};
+};
+
+&i2c0 {
+	recovery_da7213: codec@1a {
+		compatible = "dlg,da7213";
+		reg = <0x1a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&audio_mclk_pins>;
+		clocks = <&pmc PMC_TYPE_SYSTEM 8>;
+		clock-names = "mclk";
+		/* Use the existing 12 MHz oscillator, without changing MCK/PLLA.
+		 * Upstream DA7213 automatically uses its SRM PLL in slave mode.
+		 */
+		assigned-clocks = <&pmc PMC_TYPE_PROGRAMMABLE 0>;
+		assigned-clock-parents = <&pmc PMC_TYPE_CORE PMC_MAIN>;
+		assigned-clock-rates = <12000000>;
+	};
+};
+
+/ { model = "BR20 recovery"; };
+&braille_display { cell-count = <20>; };
+
+/* 20-cell buttons, as in the stock DT: power (PA8), OK (PE24, pulled up), volume up
+ * (PB14) and down (PB15), active low, with glitch filtering. dumbfw finds them by
+ * the label. */
+&pinctrl {
+	dumbfw {
+		dumbfw_button_pins: dumbfw-button-pins {
+			atmel,pins = <AT91_PIOA 8 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
+				      AT91_PIOE 24 AT91_PERIPH_GPIO (AT91_PINCTRL_PULL_UP | AT91_PINCTRL_DEGLITCH)
+				      AT91_PIOB 14 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
+				      AT91_PIOB 15 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH>;
+		};
+	};
+};
+
+/ {
+	dumbfw-buttons {
+		compatible = "gpio-keys";
+		label = "dumbfw-buttons";
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_button_pins>;
+
+		power {
+			label = "power";
+			linux,code = <KEY_POWER>;
+			gpios = <&pioA 8 GPIO_ACTIVE_LOW>;
+		};
+
+		ok {
+			label = "ok";
+			linux,code = <KEY_OK>;
+			gpios = <&pioE 24 GPIO_ACTIVE_LOW>;
+		};
+
+		volume-up {
+			label = "volume up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&pioB 14 GPIO_ACTIVE_LOW>;
+		};
+
+		volume-down {
+			label = "volume down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pioB 15 GPIO_ACTIVE_LOW>;
+		};
+	};
+};
