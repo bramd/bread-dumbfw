@@ -332,7 +332,7 @@ test's voltages leave out the first 10 s after each switch, and with them the lo
 2. Charge the reader, then unplug the charger and any PC. Turn Bluetooth off on nearby
    hosts, or one may connect during the test (`bt_host=true`).
 3. Plug the stick into the USB-A port while the firmware runs. The cells show
-   `power test started`, or `no test: unplug charger`. Starting deletes the file, so the test
+   `power test started`, or `unplug charger first`. Starting deletes the file, so the test
    runs once.
 4. **Leave the stick in until the reader switches off.** A stick draws power itself: an idle
    one pulled the voltage down by 11 mV, twice as much as a busy CPU. `drain.py` leaves out
@@ -787,7 +787,7 @@ then on:
   while off still starts stock's charge mode.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
   hold **Home with volume up for 2 s**, pressed in either order. The cells show `checking`,
-  then `upgrading`, then `upgraded: press power`, and the reader turns off: the next power-on
+  then `upgrading`, then `upgraded: power off`, and the reader turns off: the next power-on
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.

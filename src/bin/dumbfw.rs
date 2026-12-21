@@ -1405,12 +1405,12 @@ fn upgrade(model: &Model, route: Option<sound::Route>) {
     match result {
         Ok(()) => {
             say("emmc: upgraded");
-            announce("upgraded: press power");
+            announce("upgraded: power off");
             for _ in 0..3 {
                 feed_watchdog();
                 msleep(1000);
             }
-            power_off("upgraded: press power", route);
+            power_off("upgraded: power off", route);
         }
         Err((e, shown)) => {
             say!("emmc: upgrade: {e}");
@@ -1968,7 +1968,7 @@ fn main() {
                     power_test = Some(test);
                     notice("power test started");
                 } else if wanted {
-                    notice("no test: unplug charger");
+                    notice("unplug charger first");
                 } else {
                     notice("log saved");
                 }
