@@ -69,7 +69,7 @@ for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISAB
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 # Power while in use (device.config's last lines).
-for option in PM ATMEL_PM CPU_IDLE ARM_AT91_CPUIDLE CPU_IDLE_GOV_MENU ATMEL_CLOCKSOURCE_TCB NO_HZ_IDLE HIGH_RES_TIMERS; do
+for option in PM ATMEL_PM ATMEL_CLOCKSOURCE_TCB NO_HZ_IDLE HIGH_RES_TIMERS; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 codecs="rl6231 rt5640"

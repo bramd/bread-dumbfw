@@ -701,13 +701,13 @@ Once started, the CPU is busy only a few percent of the time, so what counts is 
 it idles and how often it is woken. Suspend is a separate matter (#12).
 
 Chosen:
-- **cpuidle:** when idle the CPU stops (WFI), and for longer idles the DDR goes into
-  power-down too.
-  - The state is called RAM_SR, but on the SAMA5D3 the kernel uses power-down: automatic
-    self-refresh is broken there while running (erratum 59.4.3 in the datasheet).
-  - The menu governor: in 180 s windows on the BI 40X it kept the DDR in power-down 97-99% of
-    the time, teo 91-96%, with the CPU awake 0.3-1%.
-  - The log has a line an hour with the share of time in each state, deep sleep left out.
+- **Only the CPU stops when idle (WFI), the memory never sleeps while running.** Don't turn
+  on `CONFIG_CPU_IDLE`: memory sleep is buggy on the SAMA5D3.
+  - Automatic self-refresh is broken (erratum 59.4.3 in the datasheet).
+  - The kernel's lighter variant, DDR power-down, loses writes by DMA: on the BI 40X up to 1
+    in 60 reads of the image from the eMMC had 16 or 32 bytes of zeros, none without it.
+  - Deep sleep is something else: nothing uses the memory then.
+  - The log has a line an hour with the share of time idle, deep sleep left out.
 - **The system timer on a TC block**, as in stock's DT. It fires only when a timer is due, so
   the kernel goes tickless when idle (`NO_HZ_IDLE`). The PIT alone ticks every 10 ms, also
   when idle, and is too coarse to measure an idle period.
@@ -762,13 +762,9 @@ Chosen:
 
 Not chosen, for later:
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
-  clock that the peripherals' speeds come from would change with it. Deep idle gains
-  more.
+  clock that the peripherals' speeds come from would change with it.
 - **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and
   lists PC2, the clock alarm, among them. Most pins already have their pull-up from reset.
-- **More DDR power-down:** outside cpuidle too, a shorter target residency for RAM_SR, or the
-  fast power-down exit. The DDR is already in power-down 97-99% of the time, so less than a
-  milliwatt is left, not worth changing kernel defaults.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)

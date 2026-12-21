@@ -291,8 +291,8 @@ fn capture_chip_ids(log: &mut String) {
             let _ = writeln!(log, "soc: /dev/mem read failed: {e}");
         }
     }
-    // Which low-power mode the DDR controller uses outside cpuidle, as the bootloader left
-    // it: LPCB 0 none, 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
+    // Which low-power mode the DDR controller uses, as the bootloader left it: LPCB 0 none,
+    // 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
     match sys::read_ddrc() {
         Ok((lpr, md, rtr)) => {
             let memory = match md & 7 { 3 => "LPDDR1", 6 => "DDR2", 7 => "LPDDR2", _ => "other" };
