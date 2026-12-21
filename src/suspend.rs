@@ -80,7 +80,8 @@ fn enter() -> Result<f64, String> {
 
 /// What `/sys/power/pm_test` can try, each going further than the one before, and none really
 /// sleeping: the kernel comes back by itself after 5 s.
-pub const TESTS: [&str; 5] = ["freezer", "devices", "platform", "processors", "core"];
+/// Without "processors": with only one, that is the same as "platform".
+pub const TESTS: [&str; 4] = ["freezer", "devices", "platform", "core"];
 
 pub fn test(level: &str) -> Result<(), String> {
     write_file("/sys/power/pm_test", level).map_err(|e| e.to_string())?;
