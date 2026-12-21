@@ -123,7 +123,8 @@ for image in dumbfw keytest bttest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
     mkdir -p "$dir"
-    cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$dir/"
+    # System.map is only for reading crashes: not in SHA256SUMS, so never installed.
+    cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$WORK/dev-kernel/System.map" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
     bluetooth=$WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin
@@ -143,5 +144,7 @@ for image in dumbfw keytest bttest; do
     # leaven's activation marker: the stock firmware reboots into a stick that has it.
     : >"$dir/boottoprod.cca106dead404bcdbfa2092c5c89ffda"
     (cd "$dir" && sha256sum zImage rootfs.cpio.uboot ./*.dtb >SHA256SUMS)
+    # The version the reader shows once installed.
+    sha256sum "$dir/SHA256SUMS" | cut -c1-8 >"$dir/version.txt"
 done
 ls -l "$OUT"/flash-*

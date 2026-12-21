@@ -116,6 +116,9 @@ The VM swaps the reader's hardware for test doubles behind the same interfaces:
 Copy the contents of one `out/flash-*` folder, and nothing else, to the top level of a
 FAT32 stick. With the reader on the main menu, plug the stick in: stock reboots into it.
 
+A kernel crash in the log only has addresses. `System.map` gives the function: the last
+one at or below the address. Use the file built with that image; it is never installed.
+
 ### 1. Key tester (`out/flash-keytest`)
 
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
