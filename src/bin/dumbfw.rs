@@ -171,9 +171,9 @@ impl Shared {
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether the cells show the running clock, which then needs a refresh each second.
-    fn shows_clock(&self) -> bool {
-        !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == status::CLOCK_LINE
+    /// Whether the cells show this status line. The running clock then needs a refresh each second.
+    fn shows(&self, line: usize) -> bool {
+        !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == line
     }
 
     /// After `Sleep` said so.
@@ -1667,6 +1667,7 @@ fn main() {
     }
     let mut stick_check = true;
     let mut settling = false;
+    let mut first_line_shown = false;
     loop {
         feed_watchdog();
         if boot_stats_due && now() >= 20.0 {
@@ -1687,7 +1688,7 @@ fn main() {
         let busy = usbc_irq.is_none() || confirm_down || settling;
         let (state_due, clock_shown) = {
             let st = fw().state.lock().unwrap();
-            (st.due(), st.shows_clock())
+            (st.due(), st.shows(status::CLOCK_LINE))
         };
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
         let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
@@ -1803,7 +1804,7 @@ fn main() {
             let mut st = fw().state.lock().unwrap();
             if st.message.as_ref().is_some_and(|m| now() >= m.1) {
                 st.message = None;
-                st.refresh();
+                keys.view_changed = true;
             }
             if st.hosts.pairing_due(now()) {
                 st.stop_pairing();
@@ -1972,9 +1973,12 @@ fn main() {
                 }
             }
         }
-        // Battery and charger: each minute, on the interrupts, for the charger's report, and
-        // again soon when the battery seems empty.
-        let chips = minute || usbc_changed || charger_changed || now() >= charge_control.due() || now() >= empty_again;
+        // Battery and charger: each minute, when the status line that has them appears, on the
+        // interrupts, for the charger's report, and again soon when the battery seems empty.
+        let shows = fw().state.lock().unwrap().shows(0);
+        let appeared = shows && !first_line_shown;
+        first_line_shown = shows;
+        let chips = minute || appeared || usbc_changed || charger_changed || now() >= charge_control.due() || now() >= empty_again;
         if chips {
             let raw = battery(gauge.as_ref());
             let charge = raw.map(scaled_charge);

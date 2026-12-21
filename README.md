@@ -723,8 +723,9 @@ Chosen:
   - The controller itself draws little: holding it in reset barely changed the drain, so
     its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
-  DT). Both, and the battery, are also read each minute. Other models read their USB-C chip
-  four times a second, to notice a quick change of cables.
+  DT). Both, and the battery, are also read each minute; battery and charger also when the
+  status line appears. Other models read their USB-C chip four times a second, to notice a
+  quick change of cables.
   - The USB-C chip interrupts when it changes. Its interrupt is cleared and checked, as its
     datasheet asks, and its line is read through the GPIO character device.
   - The charger interrupts when it finds a source and sets its own input limit, power comes
