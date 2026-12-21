@@ -434,8 +434,8 @@ fn announce(text: &str) {
     message(text, f64::INFINITY);
 }
 
-fn message(text: &str, until: f64) {
-    fw().state.lock().unwrap().put_message(Message::new(text, until));
+fn message(text: &str, seconds: f64) {
+    fw().state.lock().unwrap().put_message(Message::new(text, seconds, now()));
     say!("shown: {text}");
 }
 
@@ -509,7 +509,7 @@ fn start_service(chip: &mut Chip) -> Result<(), String> {
 /// Bluetooth on because the user wants that; returns whether it worked. The caller replaces
 /// the message about starting, and saves the setting.
 fn turn_on_bluetooth() -> bool {
-    message(messages::BLUETOOTH_STARTING, now() + 60.0);
+    message(messages::BLUETOOTH_STARTING, 60.0);
     if !switch_chip(true) {
         notice(messages::BLUETOOTH_FAILED);
         return false;

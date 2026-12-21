@@ -10,7 +10,7 @@ const CELLS: usize = 20;
 macro_rules! messages {
     ($room:expr; $($name:ident = $text:literal;)*) => {
         $(pub const $name: &str = {
-            assert!($text.len() <= $room, concat!("'", $text, "' is too long: make it 20 characters or fewer, or implement panning with the thumb keys"));
+            assert!($text.len() <= $room, concat!("'", $text, "' is too long: make it 20 characters or fewer"));
             $text
         };)*
     };
@@ -84,7 +84,7 @@ pub fn slot(slot: &str, text: &str) -> String {
     format!("{slot} {text}")
 }
 
-/// A device's name can make this and `paired` longer than the cells.
+/// A device's name can make this and `paired` longer than the cells: then they pan.
 pub fn slot_device(slot: &str, device: &str) -> String {
     format!("{slot}: {device}")
 }
@@ -98,33 +98,41 @@ pub fn sleep_test(level: &str) -> String {
     format!("sleep test: {level}")
 }
 
-/// How long a message shows, unless said otherwise.
+/// How long a message shows, in seconds, unless said otherwise.
 pub const NOTICE: f64 = 3.0;
 /// How long a page of details shows: longer, as there is more to read and a key ends it.
 const DETAILS: f64 = 10.0;
 
-/// On the cells over everything else, for a while.
+/// On the cells over everything else, for a while. The thumb keys go through its pages, and
+/// each time it stays that long again.
 pub struct Message {
-    pages: Vec<String>, // never empty; the one shown first
+    pages: Vec<String>,
+    page: usize,
+    /// From the last page back to the first.
+    round: bool,
+    seconds: f64,
     until: f64,
 }
 
 impl Message {
-    pub fn new(text: &str, until: f64) -> Message {
-        Message { pages: vec![text.into()], until }
+    /// One line. What doesn't fit on the cells is on the next pages.
+    pub fn new(text: &str, seconds: f64, now: f64) -> Message {
+        let text: Vec<char> = text.chars().collect();
+        let pages = text.chunks(crate::cells()).map(String::from_iter).collect();
+        Message { pages, page: 0, round: false, seconds, until: now + seconds }
     }
 
     pub fn notice(text: &str, now: f64) -> Message {
-        Message::new(text, now + NOTICE)
+        Message::new(text, NOTICE, now)
     }
 
-    /// In pages for the thumb keys; `None` without any.
+    /// `None` without any pages.
     pub fn details(pages: Vec<String>, now: f64) -> Option<Message> {
-        (!pages.is_empty()).then_some(Message { pages, until: now + DETAILS })
+        (!pages.is_empty()).then_some(Message { pages, page: 0, round: true, seconds: DETAILS, until: now + DETAILS })
     }
 
     pub fn text(&self) -> &str {
-        &self.pages[0]
+        self.pages.get(self.page).map_or("", String::as_str)
     }
 
     pub fn until(&self) -> f64 {
@@ -135,18 +143,18 @@ impl Message {
         now >= self.until
     }
 
-    /// The next or previous page; returns whether there is more than one.
+    /// A thumb key: the next or previous page. Returns whether it is another one.
     pub fn turn_page(&mut self, forward: bool, now: f64) -> bool {
-        if self.pages.len() < 2 {
-            return false;
-        }
-        if forward {
-            self.pages.rotate_left(1);
-        } else {
-            self.pages.rotate_right(1);
-        }
-        self.until = now + DETAILS;
-        true
+        self.until = now + self.seconds;
+        let before = self.page;
+        let last = self.pages.len().saturating_sub(1);
+        self.page = match (forward, self.round) {
+            (true, true) if before == last => 0,
+            (false, true) if before == 0 => last,
+            (true, _) => last.min(before + 1),
+            (false, _) => before.saturating_sub(1),
+        };
+        self.page != before
     }
 }
 
@@ -155,17 +163,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_notice_is_over_after_3_s() {
+    fn a_notice_is_over_3_s_after_the_last_thumb_key() {
         let mut m = Message::notice(LOG_SAVED, 10.0);
         assert_eq!((m.text(), m.until()), ("log saved", 13.0));
         assert!(!m.over(12.9) && m.over(13.0));
         assert!(!m.turn_page(true, 12.0), "only one page");
-        assert_eq!(m.until(), 13.0);
-        assert!(!Message::new(NO_KEYS, f64::INFINITY).over(1e9));
+        assert_eq!((m.text(), m.until()), ("log saved", 15.0));
+        let mut m = Message::new(INSTALLING, f64::INFINITY, 0.0);
+        m.turn_page(true, 1.0);
+        assert!(!m.over(1e9), "stays until something replaces it");
     }
 
     #[test]
-    fn details_turn_both_ways_and_each_page_stays_10_s() {
+    fn a_long_notice_pans_and_stops_at_both_ends() {
+        let pages = ["é".repeat(crate::cells()), "b".repeat(crate::cells()), "c".into()];
+        let mut m = Message::notice(&pages.concat(), 0.0);
+        assert_eq!(m.text(), pages[0]);
+        for (forward, turned, page) in [(false, false, 0), (true, true, 1), (true, true, 2), (true, false, 2), (false, true, 1)] {
+            assert_eq!((m.turn_page(forward, 1.0), m.text()), (turned, pages[page].as_str()));
+        }
+        assert!(!Message::notice(&pages[0], 0.0).turn_page(true, 0.0), "just fits");
+    }
+
+    #[test]
+    fn details_go_round_and_each_page_stays_10_s() {
         let mut m = Message::details(["a", "b", "c"].map(String::from).to_vec(), 0.0).unwrap();
         assert_eq!((m.text(), m.until()), ("a", 10.0));
         for (forward, text) in [(true, "b"), (true, "c"), (true, "a"), (false, "c"), (false, "b")] {

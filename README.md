@@ -193,7 +193,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
 
    **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. No other key reaches the host meanwhile, nor until all keys are up again.
+   nothing else. The thumb keys pan one that is longer than the cells, such as a long device
+   name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
+   host meanwhile, nor until all keys are up again.
 
    **See details** with a routing key above one of these on the first line. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
