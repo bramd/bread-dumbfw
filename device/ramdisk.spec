@@ -13,6 +13,7 @@ dir /var 0755 0 0
 dir /var/lock 0755 0 0
 dir /etc 0755 0 0
 dir /etc/dumbfw 0755 0 0
+dir /lib 0755 0 0
 dir /usr 0755 0 0
 dir /usr/sbin 0755 0 0
 file /init @INIT@ 0755 0 0

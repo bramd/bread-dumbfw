@@ -532,7 +532,10 @@ services they ask for.
     left alone. Nothing is ever repaired or formatted.
   - It happens in a thread, so keys and braille never wait. A reboot or power-off waits
     for it, at most 5 s.
-- **Bluetooth:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
+- **Bluetooth on the BI 20X and the Mantis:** not yet in the firmware. The image has what their
+  Realtek RTL8723DS needs: the kernel's own driver, and the chip's firmware and settings from
+  linux-firmware. Not tried on a real reader yet.
+- **Bluetooth on the BI 40X:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
   Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
@@ -885,5 +888,5 @@ MIT (see `LICENSE`), except kernel code, its config and device trees (`device/dr
 `device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`):
 GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
 trees started as leaven's; see `device/drivers/README.md`. The built dumbfw and Bluetooth
-tester images also have Laird's Bluetooth firmware, with the licences from its release next
-to it. NXP's may not allow distributing it.
+tester images also have Laird's and Realtek's Bluetooth firmware, with their licences next to
+it. NXP's may not allow distributing it.

@@ -34,7 +34,7 @@ grep -q dumbfw-usbc "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-usbc
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS KCFLAGS=-mtune=cortex-a5"
 KCONFIG_ALLCONFIG=$HERE/device.config $kmake allnoconfig >/dev/null
 for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
-    PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC THUMB2_KERNEL; do
+    PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 BT_HCIUART_RTL BT_RTL FW_LOADER SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC THUMB2_KERNEL; do
     grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 # Power while in use (device.config's last lines).
@@ -81,6 +81,18 @@ rm -rf "$WORK/laird"
 mkdir "$WORK/laird"
 tar -xf "$archive" -C "$WORK/laird"
 
+# Realtek's firmware for the BI 20X's and the Mantis's Bluetooth chip, version 0xBAB8_07C7.
+realtek=$WORK/downloads/realtek-8731ca92
+mkdir -p "$realtek"
+for f in rtl_bt/rtl8723ds_fw.bin rtl_bt/rtl8723ds_config.bin LICENSES/LICENCE.rtlwifi-firmware.txt; do
+    [ -f "$realtek/${f##*/}" ] || curl -fsSL -o "$realtek/${f##*/}" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8731ca921dd587957ab9bf262b74a45e30c119ba/$f"
+done
+(cd "$realtek" && sha256sum -c --quiet -) <<EOF
+455f2616f050a377c6410f5d1b2c83737819b4d2a667288913a1fd7a6102f2ed  rtl8723ds_fw.bin
+d327455f8bea779c461aab361eaa73fced3e488a6379a01d080fc883e8810213  rtl8723ds_config.bin
+a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e  LICENCE.rtlwifi-firmware.txt
+EOF
+
 for image in dumbfw keytest bttest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
@@ -93,12 +105,15 @@ for image in dumbfw keytest bttest; do
     case $image in
     dumbfw)
         echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec"
-        printf 'dir /lib 0755 0 0\ndir /lib/modules 0755 0 0\n' >>"$WORK/$image.spec"
+        echo 'dir /lib/modules 0755 0 0' >>"$WORK/$image.spec"
         for codec in $codecs; do echo "file /lib/modules/snd-soc-$codec.ko $WORK/snd-soc-$codec.ko 0644 0 0" >>"$WORK/$image.spec"; done
         ;;
     bttest) mkdir "$dir/bttest" && cp "$bluetooth" "$dir/bttest/sdio-laird-5.5.59.5.bin" ;;
     esac
     if [ $image != keytest ]; then
+        printf 'dir /lib/firmware 0755 0 0\ndir /lib/firmware/rtl_bt 0755 0 0\n' >>"$WORK/$image.spec"
+        for f in fw config; do echo "file /lib/firmware/rtl_bt/rtl8723ds_$f.bin $realtek/rtl8723ds_$f.bin 0644 0 0" >>"$WORK/$image.spec"; done
+        cp "$realtek/LICENCE.rtlwifi-firmware.txt" "$dir/bluetooth-license-realtek.txt"
         for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
     fi
     "$WORK/dev-kernel/usr/gen_init_cpio" "$WORK/$image.spec" >"$WORK/$image.cpio"
