@@ -40,7 +40,8 @@ that takes Docker's commands. To build against another leaven checkout than
 `third_party/leaven/`, set `LEAVEN=/path/to/leaven` inside the container.
 
 ```sh
-sh scripts/docker.sh all      # VM tests, then the reader images
+sh scripts/docker.sh all      # everything below, in this order
+sh scripts/docker.sh check    # Clippy and the unit tests: seconds, once compiled
 sh scripts/docker.sh test     # VM tests only
 sh scripts/docker.sh device   # reader images only
 ```
