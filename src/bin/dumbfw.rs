@@ -2154,7 +2154,7 @@ fn main() {
         // After any timer, interrupt or wake-up too: that also retries a failed write.
         if std::mem::take(&mut keys.view_changed) || timed || chips || woken {
             let mut st = fw().state.lock().unwrap();
-            st.info.tilted ^= now() >= next_tick;
+            st.info.joined ^= now() >= next_tick;
             next_tick = now() + clock::until_next_second();
             st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.clock = st.settings.utc_offset.and_then(clock::local);

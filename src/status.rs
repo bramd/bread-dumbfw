@@ -52,7 +52,7 @@ pub struct Info {
     pub link: Link,
     pub bluetooth: Bluetooth,
     /// Changes every second, for the symbol while pairing.
-    pub tilted: bool,
+    pub joined: bool,
     pub battery: Option<u8>,
     pub power: Power,
     pub sound: bool,
@@ -88,10 +88,9 @@ impl Info {
         let bluetooth = match self.bluetooth {
             Bluetooth::Off => "⣀⣀",
             Bluetooth::On => "⡇⣀",
-            Bluetooth::Paired => "⡇⢸",
+            Bluetooth::Pairing if self.joined => "⡷⢾",
+            Bluetooth::Paired | Bluetooth::Pairing => "⡇⢸",
             Bluetooth::Connected => "⡷⢾",
-            Bluetooth::Pairing if self.tilted => "⡠⠊",
-            Bluetooth::Pairing => "⠑⢄",
         };
         let sound = if self.sound { "⢾⡱" } else { "⢾⣀" };
         let keyboard = if self.perkins_off { "⣮⣵" } else { "⣎⣱" };
@@ -189,13 +188,13 @@ mod tests {
         assert_eq!(i.line(0, 20), "100% ⣀⣀⣀ ⡇⣀ ⢾⣀ ⣮⣵ ⣿⣿");
         i = Info { link: Link::WrongRole, battery: None, power: Power::None, ..i };
         assert_eq!(i.line(0, 20), "---% ⣿⣿⣿ ⡇⣀ ⢾⣀ ⣮⣵ ⣀⣀");
-        for (bluetooth, tilted, symbol) in [
+        for (bluetooth, joined, symbol) in [
             (Bluetooth::Paired, false, "⡇⢸"),
             (Bluetooth::Connected, true, "⡷⢾"),
-            (Bluetooth::Pairing, false, "⠑⢄"),
-            (Bluetooth::Pairing, true, "⡠⠊"),
+            (Bluetooth::Pairing, false, "⡇⢸"),
+            (Bluetooth::Pairing, true, "⡷⢾"),
         ] {
-            i = Info { link: Link::Slot("bt3"), bluetooth, tilted, ..i };
+            i = Info { link: Link::Slot("bt3"), bluetooth, joined, ..i };
             assert_eq!(i.line(0, 20), format!("---% bt3 {symbol} ⢾⣀ ⣮⣵ ⣀⣀"));
         }
     }

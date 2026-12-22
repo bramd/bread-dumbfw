@@ -868,7 +868,7 @@ static void phone_test(int buttons)
     /* The old device stays until another has paired. */
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
-    check(shows(SLOT(BT1, "⠑⢄", "⣮⣵"), 6000), "pairing with a device connected", NULL);
+    check(shows(SLOT(BT1, "⡇⢸", "⣮⣵"), 6000), "pairing with a device connected", NULL);
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     check(shows(PC, 5000), "stopped: still the old device", NULL);
@@ -1288,7 +1288,7 @@ static void slots_test(int buttons)
     check_says("bt3 pairing", 1000);
     tap(41, 50);
     sleep_ms(3500);
-    check_shows(SLOT(BT3, "⠑⢄", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
+    check_shows(SLOT(BT3, "⡇⢸", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
     tap(51, 50);
     check_says("pairing stopped", 2000);
     scan(51, 1);
@@ -1345,21 +1345,21 @@ static void slots_test(int buttons)
     scan(54, 1);
     check_says("bt4 pairing", 5000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⠑⢄", "⣮⣵"), "command 4 held: pairing");
+    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "command 4 held: pairing");
     scan(54, 0);
     scan(123, 0);
     set_authorized(0);
     sleep_ms(1500);
     set_authorized(1);
     sleep_ms(1500);
-    check_shows(SLOT(BT4, "⡠⠊", "⣮⣵"), "pairing goes on");
+    check_shows(SLOT(BT4, "⡷⢾", "⣮⣵"), "pairing goes on");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 still has its device, and the key did nothing else");
     home_command(5, 2300);
     check_says("bt5 pairing", 1000);
-    check(shows(SLOT(BT5, "⠑⢄", "⣮⣵"), 5000), "pairing slot 5", NULL);
+    check(shows(SLOT(BT5, "⡇⢸", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);

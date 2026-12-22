@@ -182,7 +182,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
        BI 40X, whose USB-C port dumbfw makes device only.
      - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
-       connected, ⠑⢄ and ⡠⠊ in turn while pairing. At start it is ⣀⣀ until the chip is ready.
+       connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
      - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
        full, ⣀⣀ not plugged in.
    - `2026-09-29   14:51:43`: local date and time, dashes when unknown.
@@ -240,7 +240,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
    - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
-     then the status line with, say, `bt4   ⠑⢄`. On the PC, add a Bluetooth device and choose
+     then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth device and choose
      `Brailliant BI 40X` with the serial number; there is no code to compare. `paired: ` and
      the device's name show for 3 s. Only then does the slot's old device, if any, go. Any
      key or button, or 3 minutes without a device, stops it: `pairing stopped`. A long low
