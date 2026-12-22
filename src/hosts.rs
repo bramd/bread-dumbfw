@@ -139,8 +139,8 @@ pub struct Hosts {
     devices: [Option<Device>; SLOTS],
     /// Of the devices in the slots, by address.
     keys: Vec<(String, LinkKey)>,
-    /// The slot, which is then the active one, and when it ends.
-    pairing: Option<(usize, f64)>,
+    /// With the active slot: where to go back to without a device, and when.
+    pairing: Option<(Target, f64)>,
     /// When the reader may start looking for the active slot's device.
     look_from: f64,
 }
@@ -283,8 +283,9 @@ impl Hosts {
 
     /// The slot becomes the active one, and keeps its device until another has paired.
     pub fn start_pairing(&mut self, slot: usize, now: f64) {
+        let before = self.active;
         self.select(Target::Slot(slot));
-        self.pairing = Some((slot, now + PAIRING_TIME));
+        self.pairing = Some((before, now + PAIRING_TIME));
     }
 
     /// Returns whether there was a device in it.
@@ -313,15 +314,17 @@ impl Hosts {
         self.pairing.is_some_and(|p| now >= p.1)
     }
 
-    /// Returns whether that ended anything.
+    /// Back to where it started. Returns whether that ended anything.
     pub fn stop_pairing(&mut self) -> bool {
-        self.pairing.take().is_some()
+        let Some((before, _)) = self.pairing else { return false };
+        self.select(before);
+        true
     }
 
     /// A device has paired; returns whether we were still waiting for one. A device in
     /// another slot moves: one slot per device.
     pub fn paired(&mut self, address: &str, name: &str, key: LinkKey) -> bool {
-        let Some((slot, _)) = self.pairing.take() else { return false };
+        let (Target::Slot(slot), Some(_)) = (self.active, self.pairing.take()) else { return false };
         match self.slot_of(address) {
             // Its connection and braille move along.
             Some(old) => {
@@ -379,7 +382,7 @@ impl Hosts {
     }
 
     pub fn radio_off(&mut self) {
-        self.pairing = None;
+        self.stop_pairing();
         (0..SLOTS).for_each(|s| self.set_connected(Target::Slot(s), false));
     }
 
@@ -414,7 +417,8 @@ impl Hosts {
     }
 
     pub fn to_text(&self) -> String {
-        let mut text = format!("# dumbfw: the connection in use and the device in each Bluetooth slot\nactive {}\n", self.active.name());
+        let active = self.pairing.map_or(self.active, |p| p.0);
+        let mut text = format!("# dumbfw: the connection in use and the device in each Bluetooth slot\nactive {}\n", active.name());
         for (slot, device) in self.devices.iter().enumerate() {
             if let Some(d) = device {
                 text += format!("{} {} {}", Target::Slot(slot).name(), d.address, d.name).trim_end();
@@ -635,6 +639,7 @@ mod tests {
     fn pairing() {
         let mut h = with_devices(&[3, 4]);
         h.set_connected(Slot(3), true);
+        h.select(Slot(3));
         h.start_pairing(3, 10.0);
         assert_eq!((h.active(), h.connected(Slot(3)), h.bluetooth(true)), (Slot(3), true, Bluetooth::Pairing));
         assert!(!h.pairing_due(189.0) && h.pairing_due(190.0));
@@ -646,6 +651,22 @@ mod tests {
         assert!(h.paired(B, " Zoë's\nphone ", KEY));
         assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
+    }
+
+    #[test]
+    fn pairing_that_stops_goes_back() {
+        for before in [Usb, Slot(0), Slot(3)] {
+            let mut h = with_devices(&[0]);
+            h.select(before);
+            let saved = h.to_text();
+            h.start_pairing(3, 0.0);
+            assert_eq!((h.active(), h.to_text()), (Slot(3), saved));
+            assert!(h.stop_pairing());
+            assert_eq!(h.active(), before);
+            h.start_pairing(3, 0.0);
+            h.radio_off();
+            assert_eq!((h.active(), h.pairing()), (before, false));
+        }
     }
 
     #[test]
@@ -692,6 +713,7 @@ mod tests {
         assert_eq!((known(&h), h.connected(Slot(0)), h.slot_of(A)), (vec![B.to_string()], false, None));
         // The old device goes once another has paired, and isn't looked for meanwhile.
         h.set_device_connected(B, true, 60.0);
+        h.select(Slot(1));
         h.start_pairing(1, 0.0);
         assert_eq!((known(&h), h.wanted_address(60.0)), (vec![B.to_string()], None));
         assert!(h.stop_pairing() && h.wanted_address(60.0) == Some(B));

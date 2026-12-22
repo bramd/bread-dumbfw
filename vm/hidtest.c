@@ -1291,6 +1291,8 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT3, "⡇⢸", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
     tap(51, 50);
     check_says("pairing stopped", 2000);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "pairing stopped: back to slot 1");
     scan(51, 1);
     scan(123, 1);
     sleep_ms(3500);
@@ -1356,14 +1358,14 @@ static void slots_test(int buttons)
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 still has its device, and the key did nothing else");
+    check_shows(BRAILLE_DISPLAY, "back to usb, and the key did nothing else");
     home_command(5, 2300);
     check_says("bt5 pairing", 1000);
     check(shows(SLOT(BT5, "⡇⢸", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
-    check_shows(SLOT(BT5, "⡇⣀", "⣮⣵"), "volume only stops pairing");
+    check_shows(BRAILLE_DISPLAY, "volume only stops pairing");
     scan(124, 1);
     check_says("sound off", 4000); /* with the key still down */
     scan(124, 0);
@@ -1372,7 +1374,7 @@ static void slots_test(int buttons)
     check_says("sound on", 4000);
     volume_up_is(buttons, 0);
     sleep_ms(3500);
-    check_shows(SLOT(BT5, "⡇⣀", "⣮⣵"), "volume held: no slot step");
+    check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
     phone_test(buttons);
     home_command(5, 100);
     check_shows(SAYS(BT5, EMPTY), "back to slot 5");

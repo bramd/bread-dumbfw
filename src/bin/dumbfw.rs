@@ -1012,7 +1012,6 @@ impl Firmware for Real {
         say!("pairing {name}");
         st.hosts.start_pairing(slot, now());
         st.show(false);
-        st.save_hosts();
         st.notice(&messages::slot(name, messages::PAIRING));
         st.cues.push(sound::Cue::PairingStarted);
         st.pairing_echo = now() + sound::PAIRING_ECHO;
