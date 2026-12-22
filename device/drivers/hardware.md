@@ -77,6 +77,20 @@ resets the FIFO for new firmware, or drains and discards pending events for
 old firmware with a strict loop bound. Failed or incomplete transfers give no
 keys.
 
+Scans of the Mantis, from the table in stock 2.6's driver. The same driver's table for the
+20-cell reader matches a real one. In order, in the US layout:
+
+| Scans | Keys |
+| --- | --- |
+| 1-40 | routing keys |
+| 41-54 | Esc, F1 to F12, Delete |
+| 55-68 | grave accent, 1 to 0, minus, equals, Backspace |
+| 69-82 | Tab, Q to P, both brackets, backslash |
+| 83-95 | Caps Lock, A to L, semicolon, apostrophe, Enter |
+| 96-107 | left Shift, Z to M, comma, period, slash, right Shift |
+| 108-118 | left Ctrl, Fn, Windows, left Alt, Space, right Alt, right Ctrl, left, up, down and right arrow |
+| 119-122 | thumb next, right, left, previous |
+
 ## EEPROM
 
 The EEPROM record is 72 bytes at

@@ -15,8 +15,9 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 const PROMPT_MS: u64 = 20000;
-/// The one key leaven documents for the 40-cell braille keyboard.
+/// The keys leaven documents: dot 8 on the 40-cell braille keyboard, Enter on the Mantis.
 const DOT8_SCAN: usize = 48;
+const ENTER_SCAN: usize = 95;
 
 /// HumanWare key codes from BRLTTY's brldefs-hw.h (HW_KEY_*).
 const PROMPTS: &[(&str, u8)] = &[
@@ -29,6 +30,11 @@ const PROMPTS: &[(&str, u8)] = &[
     ("volume down", 254), // not a HumanWare key
 ];
 
+/// Samples of the Mantis's keyboard, to check the scan codes of stock's driver.
+const QWERTY: &[&str] = &["esc", "1", "6", "backspace", "q", "a", "fn", "space", "up arrow", "down arrow"];
+/// Those keys have no HumanWare code.
+const NO_CODE: u8 = 1;
+
 struct Tester {
     keypad: File,
     pending: VecDeque<sys::InputEvent>,
@@ -36,13 +42,16 @@ struct Tester {
     show_buttons: bool,
     code_of_scan: [u8; 128], // 0: not assigned
     name_of_scan: Vec<String>,
-    skipped_with_dot8: u32,
-    dot8_scan: Option<usize>,
+    /// Skips a prompt: dot 8, or Enter on a Mantis.
+    skip_name: &'static str,
+    skip_scan: Option<usize>,
+    skipped: u32,
     events_dropped: u32,
     routing_recorded: usize,
-    /// Routing skipped with dot 8: the key map lacks those keys, so it gets a name that dumbfw
-    /// doesn't read, so that the built-in map stays in use.
     routing_skipped: bool,
+    /// Without the routing keys, or from a Mantis: the key map gets a name that dumbfw doesn't
+    /// read, so that the built-in map stays in use.
+    partial: bool,
     /// Collected in RAM and written between prompts: per-event writes to a slow
     /// stick could let the evdev buffer overflow during a fast run over the routing keys.
     log: String,
@@ -127,7 +136,7 @@ impl Tester {
         let _ = writeln!(self.log, "map scan {scan} = {name} (code {code})");
     }
 
-    /// One prompt: the first press of a key not yet assigned. Dot 8 skips any other
+    /// One prompt: the first press of a key not yet assigned. The skip key skips any
     /// prompt, so keys the model lacks don't cost the full timeout.
     fn ask(&mut self, name: &str, code: u8) {
         show(&format!("press {name}"));
@@ -139,9 +148,9 @@ impl Tester {
                 show_for("skipped", 600);
                 return;
             };
-            if Some(scan) == self.dot8_scan {
-                self.skipped_with_dot8 += 1;
-                let _ = writeln!(self.log, "prompt {name}: skipped with dot 8");
+            if Some(scan) == self.skip_scan {
+                self.skipped += 1;
+                let _ = writeln!(self.log, "prompt {name}: skipped with {}", self.skip_name);
                 show_for("skipped", 600);
                 return;
             }
@@ -156,16 +165,26 @@ impl Tester {
         }
     }
 
+    /// Whether Fn and this key come through together, and as what: only for the log.
+    fn ask_with_fn(&mut self, name: &str) {
+        show(&format!("press fn and {name} together"));
+        let _ = writeln!(self.log, "prompt fn and {name}");
+        let mut wait = PROMPT_MS;
+        while self.next_press(wait).is_some() {
+            wait = 1500;
+        }
+    }
+
     /// Routing keys: pressed left to right, one new scan code per cell, until all
-    /// cells are done or 20 s pass without a new key. Dot 8 skips the whole run.
+    /// cells are done or 20 s pass without a new key. The skip key skips the whole run.
     fn ask_routing(&mut self) {
-        show("routing left to right dot8 skips");
+        show(&format!("routing left to right {} skips", self.skip_name));
         let mut done = 0;
         while done < cells() {
             let Some(scan) = self.next_press(PROMPT_MS) else { break };
-            if Some(scan) == self.dot8_scan {
-                self.routing_skipped = true;
-                let _ = writeln!(self.log, "routing keys: skipped with dot 8 after {done}");
+            if Some(scan) == self.skip_scan {
+                (self.routing_skipped, self.partial) = (true, true);
+                let _ = writeln!(self.log, "routing keys: skipped with {} after {done}", self.skip_name);
                 show_for("skipped", 600);
                 break;
             }
@@ -214,7 +233,7 @@ impl Tester {
                 let _ = writeln!(text, "# {s} unassigned {}", self.name_of_scan[s]);
             }
         }
-        let name = if self.routing_skipped { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" };
+        let name = if self.partial { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" };
         let path = format!("{STICK}/{name}");
         let _ = std::fs::remove_file(&path);
         if let Err(e) = dumbfw::append_file(&path, text.as_bytes()) {
@@ -336,6 +355,8 @@ fn capture_chip_ids(log: &mut String) {
     let _ = writeln!(log, "usb-c tusb320: reg a0 {} (revision on the TUSB320L)", byte(&usbc, 0xa0));
     let charger = sys::i2c_open(I2C0, 0x6a);
     let _ = writeln!(log, "charger bq2589x: reg 14 {} (bits 5:3 part: 7 BQ25895, 3 BQ25890, 0 BQ25896; bits 1:0 revision)", byte(&charger, 0x14));
+    let kind = sys::i2c_open_shared(I2C0, 0x68);
+    let _ = writeln!(log, "i2c0 0x68: reg 00 {} 01 {} 04 {} (USB3751 charger detection; on the BI 40X the clock)", byte(&kind, 0), byte(&kind, 1), byte(&kind, 4));
     let gauge = sys::i2c_open(I2C0, 0x36);
     let _ = writeln!(log, "fuel gauge rt9428: reg 08 {} (version on the MAX17048)", word(&gauge, 0x08));
     // The kernel's drivers hold the next two.
@@ -401,6 +422,8 @@ fn main() {
             say("keypad not found");
         }
         Some(keypad) => {
+            let qwerty = matches!(dumbfw::model::record().and_then(|r| dumbfw::model::name(&r)), Some("_APHQT40" | "_HWQT40"));
+            let (skip_name, skip_code, known_scan) = if qwerty { ("enter", NO_CODE, ENTER_SCAN) } else { ("dot8", 9, DOT8_SCAN) };
             let mut t = Tester {
                 keypad,
                 pending: VecDeque::new(),
@@ -408,37 +431,45 @@ fn main() {
                 show_buttons: false,
                 code_of_scan: [0; 128],
                 name_of_scan: vec![String::new(); 128],
-                skipped_with_dot8: 0,
-                dot8_scan: None,
+                skip_name,
+                skip_scan: None,
+                skipped: 0,
                 events_dropped: 0,
                 routing_recorded: 0,
                 routing_skipped: false,
+                partial: qwerty,
                 log,
             };
-            // Dot 8 first: it is the only known key, and it skips prompts afterwards.
-            show("press dot8");
+            // First the only known key, which skips prompts afterwards.
+            show(&format!("press {skip_name}"));
             let scan = t.next_press(60000);
             if let Some(s) = scan {
-                t.assign(s, 9, "dot8");
-                t.dot8_scan = Some(s);
-                show_for(&format!("dot8 {s}"), 800);
+                t.assign(s, skip_code, skip_name);
+                t.skip_scan = Some(s);
+                show_for(&format!("{skip_name} {s}"), 800);
             }
-            if scan != Some(DOT8_SCAN) {
-                let _ = writeln!(t.log, "dot 8 is scan {}, leaven documents {DOT8_SCAN}", scan.unwrap_or(0));
+            if scan != Some(known_scan) {
+                let _ = writeln!(t.log, "{skip_name} is scan {}, leaven documents {known_scan}", scan.unwrap_or(0));
             }
-            show_for("dot8 skips a key", 2500);
+            show_for(&format!("{skip_name} skips a key"), 2500);
             t.flush_log();
             // Where volume down is a button, the keypad doesn't report it.
             let volume_is_button = Path::new("/proc/device-tree/dumbfw-buttons/volume-down").exists();
-            for &(name, code) in PROMPTS.iter().filter(|p| p.1 != 9 && !(p.1 == 254 && volume_is_button)) {
+            // The Mantis has only the thumb keys of the usual ones; its Home is a button.
+            let usual = PROMPTS.iter().copied().filter(|p| if qwerty { (17..=20).contains(&p.1) } else { p.1 != 9 && !(p.1 == 254 && volume_is_button) });
+            let letters = QWERTY.iter().filter(|_| qwerty).map(|&name| (name, NO_CODE));
+            for (name, code) in letters.chain(usual) {
                 t.ask(name, code);
                 t.flush_log();
+            }
+            for name in ["1", "6", "backspace", "up arrow", "down arrow"].iter().filter(|_| qwerty) {
+                t.ask_with_fn(name);
             }
             t.ask_routing();
             t.flush_log();
             t.free_run();
             t.write_keymap();
-            let _ = writeln!(t.log, "prompts skipped with dot 8: {}", t.skipped_with_dot8);
+            let _ = writeln!(t.log, "prompts skipped with {skip_name}: {}", t.skipped);
             if t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
                 show_for("warning see log", 4000);
             }

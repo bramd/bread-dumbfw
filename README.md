@@ -130,9 +130,10 @@ one at or below the address. Use the file built with that image; it is never ins
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
    thumb keys, Home and volume down (not where it is a button instead of a keypad key).
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
+   On a Mantis, Enter takes the place of dot 8, and only some of its keyboard's keys are asked for.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
    Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
-   firmware doesn't read, so its built-in map stays in use.
+   firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
 4. `other keys then wait`: press any key not asked for yet, including power and
    volume (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
