@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::os::fd::AsRawFd;
+use std::path::Path;
 
 const PROMPT_MS: u64 = 20000;
 /// The one key leaven documents for the 40-cell braille keyboard.
@@ -25,7 +26,7 @@ const PROMPTS: &[(&str, u8)] = &[
     ("command4", 14), ("command5", 15), ("command6", 16),
     ("thumb previous", 17), ("thumb left", 18), ("thumb right", 19), ("thumb next", 20),
     ("home", 255), // the firmware's exit key, not a HumanWare key
-    ("volume down", 254), // not a HumanWare key; on the keypad only on the BI 40X
+    ("volume down", 254), // not a HumanWare key
 ];
 
 struct Tester {
@@ -427,7 +428,9 @@ fn main() {
             }
             show_for("dot8 skips a key", 2500);
             t.flush_log();
-            for &(name, code) in PROMPTS.iter().filter(|p| p.1 != 9) {
+            // Where volume down is a button, the keypad doesn't report it.
+            let volume_is_button = Path::new("/proc/device-tree/dumbfw-buttons/volume-down").exists();
+            for &(name, code) in PROMPTS.iter().filter(|p| p.1 != 9 && !(p.1 == 254 && volume_is_button)) {
                 t.ask(name, code);
                 t.flush_log();
             }

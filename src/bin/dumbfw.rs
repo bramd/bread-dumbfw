@@ -33,7 +33,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 #[path = "dumbfw/usb.rs"]
 mod usb;
 
-const KEYMAP_BUILTIN: &str = "/etc/dumbfw/keymap.txt";
+const KEYMAP_BI40: &str = "/etc/dumbfw/keymap-bi40.txt";
+const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -1484,8 +1485,6 @@ fn main() {
     });
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
-    let mut keymap_path = arg("--keymap").unwrap_or_else(|| KEYMAP_BUILTIN.into());
-    let forced_model = arg("--model");
     if is_reader {
         dumbfw::reader_init();
         // The BI 40X's codec driver needs 0.4 s to start, so it is a module: loading it
@@ -1494,6 +1493,9 @@ fn main() {
     }
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
+    let model = pick_model(arg("--model").as_deref());
+    let built_in = if model.eeprom == "_HWBI20" { KEYMAP_BI20 } else { KEYMAP_BI40 };
+    let mut keymap_path = arg("--keymap").unwrap_or_else(|| built_in.into());
 
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
     // while the stick is mounted: 1.9-4.3 s after init starts in the boot-time tests.
@@ -1532,7 +1534,6 @@ fn main() {
     let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(settings.off_minutes as f64 * 60.0);
     let timeout = |t: f64| (t > 0.0).then_some(t);
     let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
-    let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
     // "NLS eReader Humanware" is one cell too long for its 20.
     let name = model.product.trim_end_matches(" Humanware");
@@ -1541,8 +1542,8 @@ fn main() {
         (st.info.model, st.info.short) = (name, model.short);
     }
     // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
-    // back to stock. The built-in key map is only right for the BI 40X.
-    let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != KEYMAP_BUILTIN || model.is_bi40x());
+    // back to stock. The built-in key maps are only right for the BI 40X and the BI 20X.
+    let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != built_in || ["_HWBI40", "_HWBI20"].contains(&model.eeprom));
     if !home_known {
         say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
     }

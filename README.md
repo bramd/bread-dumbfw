@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08); in QEMU with a simulated user and USB stick |
+| `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
@@ -128,7 +128,7 @@ one at or below the address. Use the file built with that image; it is never ins
 1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
    leaven documents.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
-   thumb keys, Home and volume down (on the keypad only on the BI 40X).
+   thumb keys, Home and volume down (not where it is a button instead of a keypad key).
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
    Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
@@ -150,8 +150,9 @@ On the stick:
 
 ### 2. Firmware (`out/flash-dumbfw`)
 
-The built-in key map is the BI 40X's, recorded on a real reader. For other models, put
-`dumbfw-keymap.txt` from the key tester on the stick too.
+The BI 40X's and BI 20X's key maps are built in, recorded on real readers. For other
+models, put `dumbfw-keymap.txt` from the key tester on the stick too. The map on a stick
+goes before the built-in one, so don't start another model from that stick.
 
 **Marker files** on the stick, all empty:
 
@@ -840,8 +841,8 @@ removes it.
 
 Settled for now:
 - Presenting HumanWare's vendor ID and product names is fine.
-- Target reader: Brailliant BI 40X. Mantis Q40 and Brailliant 20 testers come later,
-  so their PIDs and key maps are still guesses.
+- Target reader: Brailliant BI 40X. The BI 20X's keys are known, its PID is still a guess.
+  Mantis Q40 testers come later, so its PID and key map are both guesses.
 - Hold Home to reboot to stock; hold power to switch off. On the Mantis Q40, Home is the
   button on PE24, as in stock (untested); holding Enter for 5 s also still works there.
 

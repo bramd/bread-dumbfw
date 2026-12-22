@@ -51,7 +51,7 @@ cp "$WORK/dumbfw-arm" "$R/usr/sbin/dumbfw"
 cp "$WORK/hidtest" "$WORK/fakechip" "$R/usr/bin/"
 cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
 # The reader default (BI 40X): the PID 1 scenario must get its map from the stick.
-cp "$TOP/device/keymap.txt" "$R/etc/dumbfw/keymap.txt"
+cp "$TOP/device/keymap-bi40.txt" "$R/etc/dumbfw/"
 # Made-up firmware for the simulated Bluetooth chip, in the real layout.
 python3 -I - "$R/etc/dumbfw/bluetooth.bin" <<'PY'
 import struct, sys
