@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Deep sleep: the kernel's suspend to RAM, with only the memory kept. On the BI 40X power,
-//! the charger and the DS1337 clock's alarm 2 wake the reader (device/dts/buttons-bi40.dtsi).
+//! the charger and the DS1337 clock's alarm 2 wake the reader (device/dts/bread-sama5d3_bi40.dts).
 
 use crate::{now, read_file, say, sys, write_file};
 use std::fs::File;

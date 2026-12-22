@@ -1,8 +1,0 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-/* The cells' SPI with DMA, as the SoC's own DT has it; leaven's DT and stock's leave it
- * out. One DMA interrupt per frame instead of one per byte. */
-&spi1 {
-	dmas = <&dma1 2 AT91_DMA_CFG_PER_ID(15)>,
-	       <&dma1 2 AT91_DMA_CFG_PER_ID(16)>;
-	dma-names = "tx", "rx";
-};

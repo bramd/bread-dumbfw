@@ -441,12 +441,7 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
 
 /// The reader's serial number. It stays out of the log.
 pub fn serial() -> Option<String> {
-    // Same paths as bread-model.
-    let record = ["/sys/bus/nvmem/devices/0-00500/nvmem", "/sys/bus/i2c/devices/0-0050/eeprom"].iter().find_map(|p| {
-        let mut record = [0; 60];
-        std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut record)).ok().map(|_| record)
-    })?;
-    bluez::serial_in(&record).map(String::from)
+    bluez::serial_in(crate::model::record()?.get(..60)?).map(String::from)
 }
 
 /// What devices see in their list: with the serial number, as stock, to tell readers apart.

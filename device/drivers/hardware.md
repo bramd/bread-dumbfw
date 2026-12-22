@@ -87,7 +87,7 @@ byte 6, and model at byte 7.
 The CRC accumulator at offset 60 covers bytes 0 through 59: reflected CRC-32
 polynomial `0xedb88320`, initial value `0xffffffff`, with no final XOR. The
 legacy utility replaces string terminators at bytes 23 and 35 before checking;
-the recovery helper validates the original bytes and rejects malformed records.
+`src/model.rs` validates the original bytes and rejects malformed records.
 
 The model values are:
 
@@ -105,7 +105,7 @@ Cell-type byte 68 is 0 = KGS_HV513, 1 = KGS_HV509, 2 = HW_HV509.
 **Byte 68 is outside the legacy checksum.** Truncated records,
 unsupported versions, bad checksum or magic, unknown models, and inconsistent
 cell counts fail. Unknown controller types, including the unresolved HW_HV509
-protocol, fail `--cell-type`.
+protocol, leave the cells off.
 
 The tested Mantis (firmware 2.6.0 build 5120) has a valid 72-byte EEPROM record
 with model 2, 40 cells and controller byte 0xff. Its working bootloader passes
@@ -116,12 +116,8 @@ and only with exactly one supported `cells_model` token in `/proc/cmdline`.
 Missing, duplicate, malformed or unsupported selections fail. Explicit EEPROM
 types 0/1 retain precedence; explicit HW_HV509 (2) remains unsupported.
 
-`bread-model [--cell-type] [--cmdline PATH] [EEPROM_PATH]` prints the validated model or supported
-controller type. It opens the EEPROM read-only and never updates serial flags.
-Without a path it tries the nvmem path above, then the upstream at24 EEPROM
-attribute `/sys/bus/i2c/devices/0-0050/eeprom`.
-The optional command-line path supports isolated diagnostics; its default is
-`/proc/cmdline`. A fallback selection is reported on stderr for the boot log.
+`src/model.rs` does this. It tries the nvmem path above, then the upstream at24 EEPROM
+attribute `/sys/bus/i2c/devices/0-0050/eeprom`, and never writes.
 
 ## Restart handoff
 

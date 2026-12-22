@@ -1,8 +1,0 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
-/* usbc.c, for the USB-C chip on i2c2. */
-/ {
-	dumbfw-usbc {
-		compatible = "dumbfw,usbc";
-		i2c-bus = <&i2c2>;
-	};
-};

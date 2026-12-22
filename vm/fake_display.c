@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Test double for leaven's braille display driver, for the QEMU harness. Same
+/* Test double for device/drivers/braille_display.c, for the QEMU harness. Same
  * userspace interface: /dev/brailledisplay takes one dot byte per cell, and the
  * parent device has nb_cells, cells_model and cells_off. Like the real one it refuses
  * writes until cells_model is set. Reading the device returns the last
- * cells written, so a test can check what the firmware sent. */
+ * cells written, so a test can check what the firmware sent. Also a BI 40X's EEPROM, without
+ * a serial number. */
+#include <linux/crc32.h>
 #include <linux/fs.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/nvmem-provider.h>
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
 
@@ -105,6 +108,15 @@ static struct attribute *fake_attrs[] = {
 };
 ATTRIBUTE_GROUPS(fake);
 
+/* The record in device/drivers/hardware.md: 40 cells, model 6, cell type 0 (KGS_HV513). */
+static unsigned char eeprom[128] = { 0xfe, 0xca, 0xad, 0xbe, 0, 40, 0, 6 };
+
+static int eeprom_read(void *priv, unsigned int offset, void *val, size_t bytes)
+{
+    memcpy(val, eeprom + offset, bytes);
+    return 0;
+}
+
 static int __init fake_init(void)
 {
     int ret;
@@ -114,6 +126,14 @@ static int __init fake_init(void)
     if (IS_ERR(pdev))
         return PTR_ERR(pdev);
     ret = sysfs_create_groups(&pdev->dev.kobj, fake_groups);
+    if (ret)
+        goto unregister;
+    *(__le32 *)(eeprom + 60) = cpu_to_le32(crc32_le(~0, eeprom, 60));
+    /* Shows up as 0-00500, as on the reader. */
+    ret = PTR_ERR_OR_ZERO(devm_nvmem_register(&pdev->dev, &(struct nvmem_config){
+        .dev = &pdev->dev, .name = "0-0050", .id = 0, .owner = THIS_MODULE, .read_only = true,
+        .size = sizeof(eeprom), .word_size = 1, .stride = 1, .reg_read = eeprom_read,
+    }));
     if (ret)
         goto unregister;
     fake_misc.parent = &pdev->dev;

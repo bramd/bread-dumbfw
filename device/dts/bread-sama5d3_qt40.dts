@@ -1,5 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+/dts-v1/;
+/* The Mantis Q40. */
+#include "bread-sama5d3-common.dtsi"
 #include <dt-bindings/input/input.h>
+
+/* The piezo: PWMH3 on PB12, peripheral B, with pull-up, as in stock's DT. */
+&pinctrl {
+	recovery {
+		piezo_pins: piezo-pins {
+			atmel,pins = <AT91_PIOB 12 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
+		};
+	};
+};
+
+&pwm0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&piezo_pins>;
+};
+
+/ { model = "QT40 recovery"; };
+&braille_display { cell-count = <40>; };
+
 /* Mantis Q40 buttons, as in the stock DT: power (PA8) and OK (PE24, pulled up),
  * active low, with glitch filtering. dumbfw finds them by the label. */
 &pinctrl {

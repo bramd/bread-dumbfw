@@ -56,7 +56,7 @@ static int make_keypad(void)
     return fd;
 }
 
-/* The reader's gpio-keys node (device/dts/buttons-*.dtsi), found by its label. */
+/* The reader's gpio-keys node (device/dts/), found by its label. */
 static int make_buttons(void)
 {
     int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);

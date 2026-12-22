@@ -47,7 +47,7 @@ const EMPTY_AGAIN: f64 = 10.0;
 
 
 struct Model {
-    eeprom: &'static str, // bread-model output
+    eeprom: &'static str, // the name in model.rs
     pid: u16,
     product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
     short: &'static str,   // on the first status line of 40-cell models
@@ -1436,10 +1436,10 @@ fn upgrade(model: &Model, route: Option<sound::Route>) {
 
 fn pick_model(forced: Option<&str>) -> &'static Model {
     let name = match forced {
-        Some(f) => f.to_string(),
-        None => dumbfw::run(&["/usr/sbin/bread-model"]).unwrap_or_else(|| {
-            say("bread-model failed; choosing the model by cell count");
-            String::new()
+        Some(f) => f,
+        None => dumbfw::model::record().and_then(|r| dumbfw::model::name(&r)).unwrap_or_else(|| {
+            say("no valid model in the EEPROM; choosing it by cell count");
+            ""
         }),
     };
     MODELS

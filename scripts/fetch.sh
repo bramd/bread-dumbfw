@@ -9,23 +9,18 @@ fix_hci_uart() {
     [ "$(grep -c dumbfw "$f")" = 1 ] || { echo "hci_uart patch did not apply" >&2; return 1; }
 }
 
-# A newer 6.6 than leaven's pin, for the stable fixes, Bluetooth's above all. From
-# https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc.
-LINUX_VERSION=6.6.164
-LINUX_SHA256=ec336ffa3bea57563b6ef880f7b2c4fa34b1ecb3e99a0fa5c70e2f5091111aa9
-
-# fetch_source NAME DIR [BUILD]: unpacks source NAME of
-# third_party/leaven/sources.lock.json (SHA-256 checked) into DIR, and prints DIR. For
-# another archive it does so again, and removes the build directory BUILD, as its objects
-# would look newer than the new sources.
+# fetch_source NAME DIR [BUILD]: unpacks source NAME (SHA-256 checked) into DIR, and prints
+# DIR. For another archive it does so again, and removes the build directory BUILD, as its
+# objects would look newer than the new sources.
 fetch_source() {
-    lock=$LEAVEN/sources.lock.json
-    url=$(jq -r ".sources.$1.url" "$lock")
-    sha=$(jq -r ".sources.$1.sha256" "$lock")
-    if [ "$1" = linux ]; then
-        url=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz
-        sha=$LINUX_SHA256
-    fi
+    case $1 in
+    linux) # From https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc.
+        url=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.164.tar.xz
+        sha=ec336ffa3bea57563b6ef880f7b2c4fa34b1ecb3e99a0fa5c70e2f5091111aa9 ;;
+    uboot) # From https://lists.buildroot.org/pipermail/buildroot/2025-January/770299.html.
+        url=https://sources.buildroot.net/uboot/u-boot-2025.01.tar.bz2
+        sha=cdef7d507c93f1bbd9f015ea9bc21fa074268481405501945abc6f854d5b686f ;;
+    esac
     archive=$WORK/downloads/${url##*/}
     if [ "$(cat "$2.unpacked" 2>/dev/null)" != "$sha" ]; then
         [ -z "${3:-}" ] || rm -rf "$3"
