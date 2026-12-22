@@ -83,8 +83,8 @@ everything in CI, without privileges or KVM.
     sends the identifier, writes cells, reads both reports back, and gets dots, routing,
     thumb and command keys as standard input reports; with perkins off no dots.
   - The firmware reboots when Home is held for 3 s.
-  - Keys switch the keyboard and Bluetooth. The simulated chip really starts and stops, and
-    gets its firmware each time, also after a crash. Only those settings change in stock's
+  - Keys switch sound, the keyboard and Bluetooth. The simulated chip really starts and stops, and
+    gets its firmware each time, also after a crash. Those settings change in stock's
     file, and Bluetooth on ends airplane mode there.
   - The slots, pairing mode, volume keys and remembered connection work with keys.
   - A simulated phone pairs with a slot, reads the service record and the cell count, writes
