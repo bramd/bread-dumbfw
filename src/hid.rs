@@ -44,8 +44,8 @@ impl Protocol {
 
     pub fn name(self) -> &'static str {
         match self {
-            Protocol::HumanWare => "HumanWare's protocol",
-            Protocol::Standard => "the standard braille protocol",
+            Protocol::HumanWare => "humanware",
+            Protocol::Standard => "standard",
         }
     }
 }

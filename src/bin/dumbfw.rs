@@ -11,6 +11,7 @@
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
+use dumbfw::bluez;
 use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
@@ -20,7 +21,7 @@ use dumbfw::messages::{self, Message};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
-use dumbfw::status::{self, Info, Link, Switch};
+use dumbfw::status::{self, Info, Link, Power, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -49,7 +50,7 @@ struct Model {
     eeprom: &'static str, // the name in model.rs
     pid: u16,
     product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
-    short: &'static str,   // on the status line: 3 cells on 20-cell models
+    short: &'static str,   // on the first status line of 40-cell models
 }
 
 impl Model {
@@ -60,12 +61,12 @@ impl Model {
 
 const MODELS: &[Model] = &[
     Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X" },
-    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "20X" },
-    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" },
-    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" }, // guess: no known PID of its own
-    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "C20" },
-    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "ONE" },
-    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "NLS" },
+    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "" },
+    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" },
+    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" }, // guess: no known PID of its own
+    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "" },
+    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "" },
+    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "" },
 ];
 
 struct Shared {
@@ -126,7 +127,7 @@ impl Shared {
             display_failed: false,
             display_retry: (0.0, 1.0),
             wrong_role: false,
-            info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
+            info: Info { sound: settings.sound, perkins_off: settings.disable_perkins, ..Info::default() },
             settings,
             bluetooth: None,
             bluetooth_busy: None,
@@ -166,9 +167,14 @@ impl Shared {
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether the cells show this status line. The running clock then needs a refresh each second.
+    /// Whether the cells show this status line.
     fn shows(&self, line: usize) -> bool {
         !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == line
+    }
+
+    /// Whether they need a refresh each second: for the running clock, or the symbol while pairing.
+    fn ticks(&self) -> bool {
+        self.shows(status::CLOCK_LINE) || (self.shows(0) && self.hosts.pairing())
     }
 
     /// After `Sleep` said so.
@@ -197,7 +203,7 @@ impl Shared {
 
     /// Whether the cells and keys are the host's, not the status line's.
     fn host_view(&self) -> bool {
-        self.hosts.connected(self.hosts.active()) && !self.on_status
+        self.hosts.connected(self.hosts.active()) && !self.on_status && !self.hosts.pairing()
     }
 
     /// Another view: the active host's, or the status, which always starts at its first line.
@@ -346,20 +352,12 @@ impl Shared {
         say!("shown: {target} and its device");
     }
 
-    /// Only the device; nothing for USB.
-    fn device_notice(&mut self) {
-        if let Some(device) = self.hosts.device_name().map(String::from) {
-            self.put_message(Message::notice(&device, now()));
-            say!("shown: the device of {}", self.hosts.active().name());
-        }
-    }
-
-    /// The switch right under a routing key, on the first status line.
+    /// The switch right under a routing key.
     fn switch_at(&self, code: u8) -> Option<Switch> {
-        if self.line != 0 || !ROUTING_KEYS.contains(&code) {
+        if !ROUTING_KEYS.contains(&code) {
             return None;
         }
-        self.info.switch_at((code - ROUTING_KEYS.start()) as usize, cells())
+        self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells())
     }
 
     /// Any other key pressed on the status; returns whether that changed what it shows.
@@ -448,17 +446,6 @@ fn save(name: &str, get: fn(&Settings) -> bool) {
         say!("settings: {name} not saved: {e}");
         notice(messages::SETTING_NOT_SAVED);
     }
-}
-
-fn toggle_perkins() {
-    let text = {
-        let mut st = fw().state.lock().unwrap();
-        st.settings.disable_perkins ^= true;
-        st.info.perkins_off = st.settings.disable_perkins;
-        st.settings.perkins_text()
-    };
-    notice(text);
-    std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
 }
 
 static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
@@ -597,32 +584,6 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
 fn bluetooth_cue(on: bool) {
     fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
     wake_main();
-}
-
-fn toggle_bluetooth() {
-    let mut st = fw().state.lock().unwrap();
-    if let Some(text) = st.no_bluetooth() {
-        return st.notice(text);
-    }
-    if st.bluetooth != Some(true) {
-        return with_chip(&mut st, messages::BLUETOOTH_STARTING, By::User, || {
-            if turn_on_bluetooth() {
-                notice(messages::BLUETOOTH_ON);
-                bluetooth_cue(true);
-                save_bluetooth_on();
-            }
-        });
-    }
-    with_chip(&mut st, messages::BLUETOOTH_STOPPING, By::User, || {
-        if !switch_chip(false) {
-            return notice(messages::BLUETOOTH_FAILED);
-        }
-        fw().state.lock().unwrap().settings.bluetooth = false;
-        to_usb();
-        notice(messages::BLUETOOTH_OFF);
-        bluetooth_cue(false);
-        save(settings::BLUETOOTH, |s| s.bluetooth);
-    });
 }
 
 // ---- Slots ----
@@ -798,29 +759,6 @@ fn to_usb() {
     }
 }
 
-/// Empties the slot and waits for a device to pair with it. Bluetooth must be on.
-fn pair(slot: usize) {
-    let mut st = fw().state.lock().unwrap();
-    if let Some(text) = st.no_bluetooth() {
-        return st.notice(text);
-    }
-    let start = move |st: &mut Shared| {
-        let name = Target::Slot(slot).name();
-        say!("pairing {name}");
-        st.hosts.start_pairing(slot, now());
-        st.show(false);
-        st.save_hosts();
-        st.notice(&messages::slot(name, messages::PAIRING));
-        st.cues.push(sound::Cue::PairingStarted);
-        st.pairing_echo = now() + sound::PAIRING_ECHO;
-    };
-    if st.bluetooth == Some(true) {
-        start(&mut st);
-    } else {
-        st.notice(messages::BLUETOOTH_OFF);
-    }
-}
-
 fn save_hosts() {
     let name = {
         let mut st = fw().state.lock().unwrap();
@@ -957,7 +895,7 @@ fn feed_watchdog() {
 fn heard(from: Target, protocol: Protocol) {
     let changed = fw().state.lock().unwrap().hosts.heard(from, protocol);
     if changed {
-        say!("{}: the host speaks {}", from.name(), protocol.name());
+        say!("{}: the host speaks the {} protocol", from.name(), protocol.name());
         // Keys that are down go again, in this protocol.
         let mut st = fw().state.lock().unwrap();
         if from == Target::Usb {
@@ -1019,9 +957,9 @@ impl Firmware for Real {
         (st.sleep.asleep(), st.activity())
     }
 
-    fn power_key_down(&mut self, time: f64) -> (bool, bool) {
+    fn power_key_down(&mut self, time: f64) -> (bool, bool, f64) {
         let mut st = fw().state.lock().unwrap();
-        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake())
+        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake(), st.sleep.held_from(time))
     }
 
     fn stop_pairing(&mut self) -> bool {
@@ -1055,34 +993,103 @@ impl Firmware for Real {
         if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
     }
 
-    fn active(&mut self) -> Target {
-        fw().state.lock().unwrap().hosts.active()
-    }
-
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.hosts.set_connected(Target::Usb, connected);
         (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
     }
 
+    /// Waits for a device to pair with the slot. Bluetooth must be on.
     fn pair(&mut self, slot: usize) {
-        pair(slot);
+        let mut st = fw().state.lock().unwrap();
+        if let Some(text) = st.no_bluetooth() {
+            return st.notice(text);
+        }
+        if st.bluetooth != Some(true) {
+            return st.notice(messages::BLUETOOTH_OFF);
+        }
+        let name = Target::Slot(slot).name();
+        say!("pairing {name}");
+        st.hosts.start_pairing(slot, now());
+        st.show(false);
+        st.notice(&messages::slot(name, messages::PAIRING));
+        st.cues.push(sound::Cue::PairingStarted);
+        st.pairing_echo = now() + sound::PAIRING_ECHO;
     }
 
-    fn toggle_bluetooth(&mut self) {
-        toggle_bluetooth();
+    fn empty_slot(&mut self) {
+        let mut st = fw().state.lock().unwrap();
+        let active = st.hosts.active();
+        let Target::Slot(slot) = active else { return st.notice(messages::NO_SLOT) };
+        if !st.hosts.empty(slot) {
+            return st.notice(&messages::slot(active.name(), messages::ALREADY_EMPTY));
+        }
+        st.save_hosts();
+        st.show(false);
+        st.connection_notice();
+    }
+
+    fn set_bluetooth(&mut self, on: bool) {
+        let mut st = fw().state.lock().unwrap();
+        if let Some(text) = st.no_bluetooth() {
+            return st.notice(text);
+        }
+        if st.bluetooth == Some(on) {
+            return st.notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
+        }
+        if on {
+            return with_chip(&mut st, messages::BLUETOOTH_STARTING, By::User, || {
+                if turn_on_bluetooth() {
+                    notice(messages::BLUETOOTH_ON);
+                    bluetooth_cue(true);
+                    save_bluetooth_on();
+                }
+            });
+        }
+        with_chip(&mut st, messages::BLUETOOTH_STOPPING, By::User, || {
+            if !switch_chip(false) {
+                return notice(messages::BLUETOOTH_FAILED);
+            }
+            fw().state.lock().unwrap().settings.bluetooth = false;
+            to_usb();
+            notice(messages::BLUETOOTH_OFF);
+            bluetooth_cue(false);
+            save(settings::BLUETOOTH, |s| s.bluetooth);
+        });
+    }
+
+    fn set_sound(&mut self, on: bool) {
+        let text = {
+            let mut st = fw().state.lock().unwrap();
+            (st.settings.sound, st.info.sound) = (on, on);
+            st.cues.push(sound::Cue::SoundOn); // silent when it is off now
+            st.settings.sound_text()
+        };
+        notice(text);
+        std::thread::spawn(|| save(settings::SOUND, |s| s.sound));
     }
 
     fn toggle_perkins(&mut self) {
-        toggle_perkins();
+        let text = {
+            let mut st = fw().state.lock().unwrap();
+            st.settings.disable_perkins ^= true;
+            st.info.perkins_off = st.settings.disable_perkins;
+            st.settings.perkins_text()
+        };
+        notice(text);
+        std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
     }
 
     fn switch(&mut self, switch: Switch) {
         match switch {
-            Switch::Connection => fw().state.lock().unwrap().device_notice(),
+            Switch::Connection => drop(std::thread::spawn(show_connection)), // the chip may take a while
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
-            Switch::Bluetooth => toggle_bluetooth(),
-            Switch::Keyboard => toggle_perkins(),
+            Switch::Bluetooth => {
+                let on = fw().state.lock().unwrap().bluetooth == Some(true);
+                self.set_bluetooth(!on);
+            }
+            Switch::Sound => self.set_sound(!sound_on()),
+            Switch::Keyboard => self.toggle_perkins(),
         }
     }
 
@@ -1192,7 +1199,8 @@ fn charge_state(charger: Option<&File>) -> Option<(u8, bool)> {
     charger.and_then(|f| sys::i2c_read_byte(f, 0x0b)).map(|r| ((r >> 3) & 3, r & 4 != 0))
 }
 
-fn model_facts(model: &Model) -> Vec<String> {
+/// Besides its name, which is on the status line.
+fn model_facts() -> Vec<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let image = if emmc::booted_from_emmc(&cmdline) {
         format!("firmware {}", emmc::booted_dir(&cmdline).trim_start_matches("dumbfw-"))
@@ -1200,12 +1208,46 @@ fn model_facts(model: &Model) -> Vec<String> {
         "started from a stick".into()
     };
     let serial = bthid::serial().map(|s| format!("s/n {s}"));
-    [Some(model.product.to_string()), serial, Some(image)].into_iter().flatten().collect()
+    [serial, Some(image)].into_iter().flatten().collect()
+}
+
+/// Over USB the protocol the screen reader uses, as a message. Of a Bluetooth slot the device,
+/// and while it is connected also its protocol and signal.
+fn show_connection() {
+    let mut st = fw().state.lock().unwrap();
+    let active = st.hosts.active();
+    let connected = st.hosts.connected(active);
+    let protocol = st.hosts.protocol(active).map(Protocol::name);
+    let Some(device) = st.hosts.device_name().map(String::from) else {
+        return st.notice(if connected { protocol.unwrap_or(messages::UNKNOWN) } else { messages::NO_HOST });
+    };
+    let address = st.hosts.active_address().filter(|_| connected).map(String::from);
+    drop(st);
+    let mut facts = vec![device];
+    facts.extend(protocol.map(String::from));
+    // Not when the chip is being switched on or off.
+    let chip = CHIP.try_lock().ok().and_then(|chip| chip.as_ref()?.number());
+    if let (Some(address), Some(chip)) = (address, chip) {
+        match bluez::signal(chip, &address) {
+            Ok(bluez::Signal { strength, quality, channels }) => {
+                say!("{}: rssi {strength}, quality {quality}, hops on {channels} of 79 channels", active.name());
+                facts.push(format!("{strength}dB"));
+                facts.push(format!("quality {}%", quality as u32 * 100 / 255));
+                facts.push(format!("{channels} channels"));
+            }
+            Err(e) => say!("{}: no signal strength: {e}", active.name()),
+        }
+    }
+    fw().state.lock().unwrap().details(&facts);
+}
+
+fn sound_on() -> bool {
+    fw().state.lock().unwrap().settings.sound
 }
 
 /// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
 fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
-    if let Some(r) = route {
+    if let Some(r) = route.filter(|_| sound_on()) {
         within(3, "a sound", move || sound::play_now(r, cue));
     }
 }
@@ -1492,7 +1534,12 @@ fn main() {
     let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
-    fw().state.lock().unwrap().info.model = model.short;
+    // "NLS eReader Humanware" is one cell too long for its 20.
+    let name = model.product.trim_end_matches(" Humanware");
+    {
+        let mut st = fw().state.lock().unwrap();
+        (st.info.model, st.info.short) = (name, model.short);
+    }
     // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
     // back to stock. The built-in key map is only right for the BI 40X.
     let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != KEYMAP_BUILTIN || model.is_bi40x());
@@ -1501,7 +1548,7 @@ fn main() {
     }
     // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
     // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
-    let ok_is_home = model.short == "Mantis Q40";
+    let ok_is_home = model.product == "APH Mantis Q40";
     // shortcut: OK does nothing, unless it is Home.
     let ok = if ok_is_home { HOME_CODE } else { 0 };
     for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
@@ -1510,6 +1557,11 @@ fn main() {
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
+    let beep = |cue| {
+        if let Some(b) = beeper.as_ref().filter(|_| sound_on()) {
+            let _ = b.send(cue);
+        }
+    };
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     let mut sleep_test = false;
@@ -1660,17 +1712,17 @@ fn main() {
         // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
         let busy = usbc_irq.is_none() || confirm_down || settling;
-        let (state_due, clock_shown) = {
+        let (state_due, ticks) = {
             let st = fw().state.lock().unwrap();
-            (st.due(), st.shows(status::CLOCK_LINE))
+            (st.due(), st.ticks())
         };
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
-        let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
+        let tick_due = if ticks { next_tick } else { f64::INFINITY };
         // Only while ahead: a cable can hold it off, and then any pass looks again.
         let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, clock_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1804,7 +1856,7 @@ fn main() {
             let facts = match what {
                 Switch::Battery => status::battery_facts(battery(gauge.as_ref()).map(scaled_charge), gauge.as_ref().and_then(|g| sys::i2c_read_word(g, 2))),
                 Switch::Charger => charger::facts(|reg| charger.as_ref().and_then(|c| sys::i2c_read_byte(c, reg)), charge_off_pin.is_some() && !charge_on),
-                _ => model_facts(model),
+                _ => model_facts(),
             };
             fw().state.lock().unwrap().details(&facts);
         }
@@ -1820,16 +1872,10 @@ fn main() {
         }
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
-            if let Some(b) = &beeper {
-                let _ = b.send(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
-            }
+            beep(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
         }
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
-        if let Some(b) = &beeper {
-            for cue in cues {
-                let _ = b.send(cue);
-            }
-        }
+        cues.into_iter().for_each(&beep);
         // Exit: to stock. Without a known Home, dot 8 or Enter.
         let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
@@ -2003,8 +2049,12 @@ fn main() {
             }
             let mut st = fw().state.lock().unwrap();
             st.info.battery = charge;
-            st.info.charging = matches!(cs, Some(1 | 2));
-            if st.info.charging {
+            st.info.power = match charger_now {
+                Some((1 | 2, _)) => Power::Charging,
+                Some((_, true)) => Power::Idle,
+                _ => Power::None,
+            };
+            if st.info.power == Power::Charging {
                 st.sleep.charging(now());
             }
         }
@@ -2012,9 +2062,7 @@ fn main() {
         let cue = charger_cue.step(now(), power_now.filter(|_| charger_irq.is_some()), usb_up);
         if let Some(cue) = cue {
             notice(if cue == sound::Cue::ChargerIn { messages::CHARGER_CONNECTED } else { messages::CHARGER_DISCONNECTED });
-            if let Some(b) = &beeper {
-                let _ = b.send(cue);
-            }
+            beep(cue);
         }
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
         let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));
@@ -2104,8 +2152,9 @@ fn main() {
         }
         // After any timer, interrupt or wake-up too: that also retries a failed write.
         if std::mem::take(&mut keys.view_changed) || timed || chips || woken {
-            next_tick = now() + clock::until_next_second();
             let mut st = fw().state.lock().unwrap();
+            st.info.joined ^= now() >= next_tick;
+            next_tick = now() + clock::until_next_second();
             st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.clock = st.settings.utc_offset.and_then(clock::local);
             st.refresh();

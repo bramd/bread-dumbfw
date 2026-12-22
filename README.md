@@ -39,7 +39,8 @@ when there is no Docker. Run it from Git Bash there. `CONTAINER=...` picks anoth
 that takes Docker's commands.
 
 ```sh
-sh scripts/docker.sh all      # VM tests, then the reader images
+sh scripts/docker.sh all      # everything below, in this order
+sh scripts/docker.sh check    # Clippy and the unit tests: seconds, once compiled
 sh scripts/docker.sh test     # VM tests only
 sh scripts/docker.sh device   # reader images only
 ```
@@ -81,8 +82,8 @@ everything in CI, without privileges or KVM.
     sends the identifier, writes cells, reads both reports back, and gets dots, routing,
     thumb and command keys as standard input reports; with perkins off no dots.
   - The firmware reboots when Home is held for 3 s.
-  - Keys switch the keyboard and Bluetooth. The simulated chip really starts and stops, and
-    gets its firmware each time, also after a crash. Only those settings change in stock's
+  - Keys switch sound, the keyboard and Bluetooth. The simulated chip really starts and stops, and
+    gets its firmware each time, also after a crash. Those settings change in stock's
     file, and Bluetooth on ends airplane mode there.
   - The slots, pairing mode, volume keys and remembered connection work with keys.
   - A simulated phone pairs with a slot, reads the service record and the cell count, writes
@@ -171,17 +172,20 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    A charger gives a chord and `charger connected` 3 s after it is plugged in, and a lower
    chord and `charger disconnected` when it is unplugged; a computer only has its USB notes.
 3. **Press Home** to switch between the PC and the status line. On the status
-   line no key reaches the PC, and the thumb keys go through its two lines: right and next
+   line no key reaches the PC, and the thumb keys go through its three lines: right and next
    forward, left and previous back.
-   - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
-     battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
-     names and gaps are shorter.
-     - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
+   - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
+     Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
+     On 20 cells there is no model, and the gaps are one cell.
+     - The connection: `usb` with a PC, ⣀⣀⣀ without, ⣿⣿⣿ if the USB-C port took the wrong
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
        BI 40X, whose USB-C port dumbfw makes device only.
-     - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
-       connected, ⣉ pairing. At start it is ⠤ until the chip is ready.
-   - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
+     - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
+       connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
+     - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
+       full, ⣀⣀ not plugged in.
+   - `2026-09-29   14:51:43`: local date and time, dashes when unknown.
+   - `Brailliant BI 40X`: the model's full name.
 
    **Home, volume and power** never reach the PC.
    - Only exact combinations work. With any other key down, the PC is told that all keys are
@@ -196,22 +200,29 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
    host meanwhile, nor until all keys are up again.
 
-   **See details** with a routing key above one of these on the first line. They show for
+   **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
    through the lines. A routing key or Home goes back to the status line.
-   - The model: full name, serial number, and the firmware's image on the eMMC, or
-     `started from a stick`.
+   - The model, on the first or third line: its serial number, and the firmware's image on
+     the eMMC, or `started from a stick`.
    - The battery: its charge and voltage.
-   - The charging symbol, also while it is empty: `no external power`, or whether it charges
-     and with how much current, the kind of power source, its voltage and the input limit.
+   - `usb`: the protocol the host's screen reader uses, `humanware` or `standard`, or `unknown`
+     until it has sent something. With no PC, phone or tablet connected, `no host`. For 3 s.
+   - `bt1` to `bt5`: the device's name and, while it is connected, its protocol, the signal's
+     strength, how clean it comes in, and how many of the 79 channels are free of
+     interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
+   - The power symbol: `no external power`, or whether it charges and with how much current,
+     the kind of power source, its voltage and the input limit.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
-   - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
+   - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all. Volume up held for
+     2 s switches it on, volume down off, in both views.
+   - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
-   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
-     released within 2 s, does the same in both views.
+   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume up
+     switches it on, Home with volume down off, in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
@@ -227,16 +238,18 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too, when
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
-   - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
-   - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
-     active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
-     shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
+   - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
+     then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
-     compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
-     minutes without a device, stops it: `pairing stopped`. A long low note says pairing has
-     started, and comes back softly every 10 s while it lasts; three notes in minor say it
-     stopped without a device, also when Bluetooth goes off. With Bluetooth off it only says
-     `bluetooth off`.
+     compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
+     device, if any, go. Any key or button, or 3 minutes without a device, stops it:
+     `pairing stopped`, and the connection from before is back. A long low note says pairing
+     has started, and comes back softly every 10 s while it lasts; three notes in minor say
+     it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
+     says `bluetooth off`.
+   - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
+     can't connect until it is paired again. Otherwise `bt1 already empty`, or on USB
+     `no slot in use`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
      yet, the firmware takes over the five most recently connected, the last one in `bt1`;
      the reader still starts on USB. After that each firmware keeps its own keys: a device
@@ -467,7 +480,7 @@ services they ask for.
     with a paired device's address.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
   on the cells. The cells are written when their content changes, and each second only while
-  the clock shows.
+  the clock shows or while pairing.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth).
   - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
@@ -501,6 +514,7 @@ services they ask for.
   - "Disable perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both
     space bars are not sent to the host, the same keys stock's 2.6 terminal drops. The
     default sends all keys.
+  - `Beep`: when off, the reader makes no sound. The default is on.
   - `BluetoothEnabled` starts the Bluetooth chip, unless `AirplaneMode` is on.
 - **Saving settings:** stock formats the profile partition when it fails to mount, so
   `src/partition.rs` is careful with it.
@@ -648,10 +662,11 @@ under **Home, volume and power** above.
 | Home | status line or braille | 3 s: back to stock |
 | Home + one space bar | Perkins keyboard on or off | |
 | Home + command 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
-| Home + command 6 | USB | |
-| Home + volume down | Bluetooth on or off | 2 s: pair the active slot |
-| Home + volume up | | 2 s: upgrade from the stick |
-| Volume up, volume down | next, previous connection | |
+| Home + command 6 | USB | 2 s: empty the active slot |
+| Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
+| Home + volume down | Bluetooth off | |
+| Volume up | next connection | 2 s: sound on |
+| Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
 
 - What is held acts as soon as its time has passed; the release then does nothing more.
@@ -754,8 +769,8 @@ Chosen:
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
   floated, pulled up.
 - **The main loop** sleeps until an event or its next timer: each second only while the
-  clock shows, otherwise up to 10 s (the watchdog, 30 s); a quarter of a second only while
-  USB or a charger is settling. A stick for the log is noticed through the
+  clock shows or while pairing, otherwise up to 10 s (the watchdog, 30 s); a quarter of a
+  second only while USB or a charger is settling. A stick for the log is noticed through the
   kernel's device messages (uevents), not by looking.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
   something else (a slot, pairing, a key press). It still looks every quarter of a

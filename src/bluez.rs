@@ -325,6 +325,18 @@ pub(crate) fn hci_socket(device: u16, channel: u16, flags: libc::c_int) -> io::R
     Ok(s)
 }
 
+/// Which events a raw socket gets, a bit each: none until this is called.
+pub(crate) fn hear_events(socket: &File, events: u64) -> io::Result<()> {
+    const SOL_HCI: libc::c_int = 0;
+    const HCI_FILTER: libc::c_int = 2;
+    const EVENT_PACKETS: u32 = 1 << 4;
+    // struct hci_ufilter: packet types, events, opcode.
+    let mut filter = [0u8; 16];
+    filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
+    filter[4..12].copy_from_slice(&events.to_le_bytes());
+    check(unsafe { libc::setsockopt(socket.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) }).map(drop)
+}
+
 /// Sends an HCI command on a raw socket. The answer is an event, for whoever listens.
 pub fn hci_command(mut socket: &File, opcode: u16, params: &[u8]) -> io::Result<()> {
     let mut packet = vec![1]; // a command
@@ -334,6 +346,10 @@ pub fn hci_command(mut socket: &File, opcode: u16, params: &[u8]) -> io::Result<
     socket.write_all(&packet)
 }
 
+const COMMAND_COMPLETE: u8 = 0x0e;
+pub const LINK_QUALITY: u16 = 0x1403;
+pub const RSSI: u16 = 0x1405;
+pub const AFH_MAP: u16 = 0x1406;
 pub const QOS_SETUP: u16 = 0x0807;
 pub const FLOW_SPEC: u16 = 0x0810;
 pub const PACKET_TYPE: u16 = 0x040f;
@@ -427,6 +443,47 @@ pub fn link(device: u16, address: &str) -> io::Result<Link> {
     check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
     let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
     Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0, encrypted: link_mode & 4 != 0 })
+}
+
+/// How well we hear a device.
+pub struct Signal {
+    /// In dB.
+    pub strength: i8,
+    /// How clean its packets come in, of 255.
+    pub quality: u8,
+    /// The link hops over these, of 79: the chip leaves out the ones with interference.
+    pub channels: u32,
+}
+
+/// Asks the chip, so it takes a few ms.
+pub fn signal(device: u16, address: &str) -> io::Result<Signal> {
+    let handle = link(device, address)?.handle.to_le_bytes();
+    let socket = hci_raw(device)?;
+    hear_events(&socket, 1 << COMMAND_COMPLETE)?;
+    let ask = |op: u16, len: usize| -> io::Result<Vec<u8>> {
+        hci_command(&socket, op, &handle)?;
+        let end = Instant::now() + Duration::from_millis(200);
+        while let Some(p) = receive(&socket, end.saturating_duration_since(Instant::now()))? {
+            if let Some(values) = link_answer(&p, op, handle) {
+                return values.filter(|v| v.len() >= len).map(<[u8]>::to_vec).ok_or_else(|| io::Error::other("the chip refused"));
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    };
+    Ok(Signal { strength: ask(RSSI, 1)?[0] as i8, quality: ask(LINK_QUALITY, 1)?[0], channels: channels(&ask(AFH_MAP, 11)?) })
+}
+
+/// How many channels an answer to `AFH_MAP` has: whether any are left out, then a bit for each.
+pub fn channels(answer: &[u8]) -> u32 {
+    if answer[0] == 0 { 79 } else { answer[1..11].iter().map(|b| b.count_ones()).sum() }
+}
+
+/// The chip's answer to a question about a link, if this packet is that: its values, or None
+/// inside when it refused.
+fn link_answer(p: &[u8], op: u16, handle: [u8; 2]) -> Option<Option<&[u8]>> {
+    // Packet type, event, length, commands allowed, opcode, status, handle, values.
+    let ours = p.len() >= 9 && p[1] == COMMAND_COMPLETE && half(p, 4) == op && p[7..9] == handle;
+    ours.then(|| (p[6] == 0).then_some(&p[9..]))
 }
 
 /// Only for devices we have a key of, and encrypted.
@@ -565,6 +622,18 @@ pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signal_answers() {
+        let answer = |status, value| [4, COMMAND_COMPLETE, 7, 1, 0x05, 0x14, status, 11, 0, value];
+        assert_eq!(link_answer(&answer(0, 0xdb), RSSI, [11, 0]), Some(Some(&[0xdb][..])));
+        assert_eq!(link_answer(&answer(2, 0), RSSI, [11, 0]), Some(None), "refused");
+        assert_eq!(link_answer(&answer(0, 1), LINK_QUALITY, [11, 0]), None, "another question");
+        assert_eq!(link_answer(&answer(0, 1), RSSI, [12, 0]), None, "another link");
+        assert_eq!(link_answer(&answer(0, 1)[..7], RSSI, [11, 0]), None);
+        assert_eq!(channels(&[1, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0x7f]), 15);
+        assert_eq!(channels(&[0; 11]), 79, "none left out");
+    }
 
     #[test]
     fn link_tuning_is_what_was_measured() {

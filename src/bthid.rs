@@ -185,6 +185,10 @@ fn is_mode(text: &str) -> bool {
     ["awake", "asleep", "on hold"].iter().any(|m| text.starts_with(m))
 }
 
+fn is_signal(text: &str) -> bool {
+    ["rssi ", "quality ", "hops on "].iter().any(|s| text.starts_with(s))
+}
+
 impl Diagnosis {
     fn add(&mut self, who: String, text: String) {
         match self.lines.iter_mut().find(|l| l.0 == who) {
@@ -996,6 +1000,8 @@ impl Session {
                     }
                 }
                 linklog::Note::Link { handle, text, now: true } => say!("bluetooth: {} {text}", self.on_link(handle)),
+                // Asked for the cells (`bluez::signal`), not for the log.
+                linklog::Note::Link { text, now: false, .. } if self.diagnosis.asked.is_none() && is_signal(&text) => {}
                 linklog::Note::Link { handle, text, now: false } => self.diagnosis.add(self.on_link(handle), text),
                 linklog::Note::Chip { text, now: true } => say!("bluetooth: chip: {text}"),
                 linklog::Note::Chip { text, now: false } => self.diagnosis.add("chip".into(), text),

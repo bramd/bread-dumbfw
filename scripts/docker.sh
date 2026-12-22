@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the container and runs a make target in it: scripts/docker.sh [test|device|all]
+# Builds the container and runs a make target in it: scripts/docker.sh [check|test|device|all]
 # Uses Docker, or WSL's own wslc where there is no Docker; CONTAINER=... picks another.
 # Caches downloads and kernel builds in the dumbfw-work volume. Works from Linux, WSL and Git Bash.
 set -eu

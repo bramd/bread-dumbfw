@@ -29,6 +29,8 @@ pub enum Cue {
     PairingEcho,
     /// Without a device: by time, a key or Bluetooth going off.
     PairingEnded,
+    /// Sounds are switched on again.
+    SoundOn,
 }
 
 /// Seconds between the echoes while pairing.
@@ -50,7 +52,7 @@ impl Cue {
     /// Each kind has its own pattern: connections are melodies, two notes for USB and three
     /// for Bluetooth; switching Bluetooth repeats a note; power is a chord. Pairing is a long
     /// low note, echoed softly while it lasts, and ends without a device in minor, its rhythm
-    /// unlike a disconnect.
+    /// unlike a disconnect. One short note says that sounds are on.
     fn tune(self) -> Tune {
         const WOOD: &[(u32, f64)] = &[(1, 1.0), (4, 0.25)];
         const WARM: &[(u32, f64)] = &[(1, 1.0), (2, 0.3), (3, 0.1)];
@@ -66,6 +68,7 @@ impl Cue {
             Cue::PowerOff => (&[(523, 0), (392, 60)], 60, WOOD, 1.0),
             Cue::PairingStarted => (&[(523, 0)], 300, WARM, 1.0),
             Cue::PairingEcho => (&[(523, 0)], 150, WARM, 0.4),
+            Cue::SoundOn => (&[(784, 0)], 70, WOOD, 1.0),
             Cue::PairingEnded => (&[(415, 0), (349, 90), (277, 330)], 150, WARM, 1.0),
         };
         Tune { notes, decay_ms, partials, level }
@@ -490,7 +493,7 @@ mod tests {
     #[test]
     fn tones_fade_in_and_out() {
         use Cue::*;
-        let all = [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff, PairingStarted, PairingEcho, PairingEnded];
+        let all = [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff, PairingStarted, PairingEcho, PairingEnded, SoundOn];
         for cue in all {
             let pcm = tone_pcm(cue, 0);
             let sound = &pcm[..pcm.len() - 2 * RATE as usize / 5];

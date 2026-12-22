@@ -3,8 +3,11 @@
 WORK ?= /work
 export WORK
 
-.PHONY: all test vm device
-all: test device
+.PHONY: all check test vm device
+all: check test device
+
+check:
+	sh scripts/check.sh
 
 vm:
 	sh vm/build.sh
