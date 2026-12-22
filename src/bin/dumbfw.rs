@@ -20,7 +20,7 @@ use dumbfw::messages::{self, Message};
 use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
-use dumbfw::status::{self, Info, Link, Switch};
+use dumbfw::status::{self, Info, Link, Power, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -49,7 +49,7 @@ struct Model {
     eeprom: &'static str, // bread-model output
     pid: u16,
     product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
-    short: &'static str,   // on the status line: 3 cells on 20-cell models
+    short: &'static str,   // on the first status line of 40-cell models
 }
 
 impl Model {
@@ -60,12 +60,12 @@ impl Model {
 
 const MODELS: &[Model] = &[
     Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X" },
-    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "20X" },
-    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" },
-    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis Q40" }, // guess: no known PID of its own
-    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "C20" },
-    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "ONE" },
-    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "NLS" },
+    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "" },
+    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" },
+    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" }, // guess: no known PID of its own
+    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "" },
+    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "" },
+    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "" },
 ];
 
 struct Shared {
@@ -166,9 +166,14 @@ impl Shared {
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether the cells show this status line. The running clock then needs a refresh each second.
+    /// Whether the cells show this status line.
     fn shows(&self, line: usize) -> bool {
         !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == line
+    }
+
+    /// Whether they need a refresh each second: for the running clock, or the symbol while pairing.
+    fn ticks(&self) -> bool {
+        self.shows(status::CLOCK_LINE) || (self.shows(0) && self.hosts.pairing())
     }
 
     /// After `Sleep` said so.
@@ -354,12 +359,12 @@ impl Shared {
         }
     }
 
-    /// The switch right under a routing key, on the first status line.
+    /// The switch right under a routing key.
     fn switch_at(&self, code: u8) -> Option<Switch> {
-        if self.line != 0 || !ROUTING_KEYS.contains(&code) {
+        if !ROUTING_KEYS.contains(&code) {
             return None;
         }
-        self.info.switch_at((code - ROUTING_KEYS.start()) as usize, cells())
+        self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells())
     }
 
     /// Any other key pressed on the status; returns whether that changed what it shows.
@@ -1192,7 +1197,8 @@ fn charge_state(charger: Option<&File>) -> Option<(u8, bool)> {
     charger.and_then(|f| sys::i2c_read_byte(f, 0x0b)).map(|r| ((r >> 3) & 3, r & 4 != 0))
 }
 
-fn model_facts(model: &Model) -> Vec<String> {
+/// Besides its name, which is on the status line.
+fn model_facts() -> Vec<String> {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let image = if emmc::booted_from_emmc(&cmdline) {
         format!("firmware {}", emmc::booted_dir(&cmdline).trim_start_matches("dumbfw-"))
@@ -1200,7 +1206,7 @@ fn model_facts(model: &Model) -> Vec<String> {
         "started from a stick".into()
     };
     let serial = bthid::serial().map(|s| format!("s/n {s}"));
-    [Some(model.product.to_string()), serial, Some(image)].into_iter().flatten().collect()
+    [serial, Some(image)].into_iter().flatten().collect()
 }
 
 /// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
@@ -1492,7 +1498,12 @@ fn main() {
     let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let model = pick_model(forced_model.as_deref());
     let _ = FW.set(Fw { state: Mutex::new(shared), keys_changed: Condvar::new(), display, report_desc: hid::report_descriptor(cells()), product: model.product });
-    fw().state.lock().unwrap().info.model = model.short;
+    // "NLS eReader Humanware" is one cell too long for its 20.
+    let name = model.product.trim_end_matches(" Humanware");
+    {
+        let mut st = fw().state.lock().unwrap();
+        (st.info.model, st.info.short) = (name, model.short);
+    }
     // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
     // back to stock. The built-in key map is only right for the BI 40X.
     let home_known = keys.map.contains(&HOME_CODE) && (keymap_path != KEYMAP_BUILTIN || model.is_bi40x());
@@ -1501,7 +1512,7 @@ fn main() {
     }
     // The Mantis Q40's Home is the OK button (PE24, stock U-Boot's gpioQT40HomeButton), not a
     // keypad key. Untested there, so the dot 8 or Enter hold above stays as well.
-    let ok_is_home = model.short == "Mantis Q40";
+    let ok_is_home = model.product == "APH Mantis Q40";
     // shortcut: OK does nothing, unless it is Home.
     let ok = if ok_is_home { HOME_CODE } else { 0 };
     for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
@@ -1660,17 +1671,17 @@ fn main() {
         // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
         let busy = usbc_irq.is_none() || confirm_down || settling;
-        let (state_due, clock_shown) = {
+        let (state_due, ticks) = {
             let st = fw().state.lock().unwrap();
-            (st.due(), st.shows(status::CLOCK_LINE))
+            (st.due(), st.ticks())
         };
         let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
-        let clock_due = if clock_shown { next_tick } else { f64::INFINITY };
+        let tick_due = if ticks { next_tick } else { f64::INFINITY };
         // Only while ahead: a cable can hold it off, and then any pass looks again.
         let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, clock_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1804,7 +1815,7 @@ fn main() {
             let facts = match what {
                 Switch::Battery => status::battery_facts(battery(gauge.as_ref()).map(scaled_charge), gauge.as_ref().and_then(|g| sys::i2c_read_word(g, 2))),
                 Switch::Charger => charger::facts(|reg| charger.as_ref().and_then(|c| sys::i2c_read_byte(c, reg)), charge_off_pin.is_some() && !charge_on),
-                _ => model_facts(model),
+                _ => model_facts(),
             };
             fw().state.lock().unwrap().details(&facts);
         }
@@ -2003,8 +2014,12 @@ fn main() {
             }
             let mut st = fw().state.lock().unwrap();
             st.info.battery = charge;
-            st.info.charging = matches!(cs, Some(1 | 2));
-            if st.info.charging {
+            st.info.power = match charger_now {
+                Some((1 | 2, _)) => Power::Charging,
+                Some((_, true)) => Power::Idle,
+                _ => Power::None,
+            };
+            if st.info.power == Power::Charging {
                 st.sleep.charging(now());
             }
         }
@@ -2104,8 +2119,9 @@ fn main() {
         }
         // After any timer, interrupt or wake-up too: that also retries a failed write.
         if std::mem::take(&mut keys.view_changed) || timed || chips || woken {
-            next_tick = now() + clock::until_next_second();
             let mut st = fw().state.lock().unwrap();
+            st.info.tilted ^= now() >= next_tick;
+            next_tick = now() + clock::until_next_second();
             st.wrong_role = last_attach == 1 && !dumbfw::any_usb_disk(); // right for a stick
             st.info.clock = st.settings.utc_offset.and_then(clock::local);
             st.refresh();

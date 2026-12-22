@@ -173,17 +173,20 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    A charger gives a chord and `charger connected` 3 s after it is plugged in, and a lower
    chord and `charger disconnected` when it is unplugged; a computer only has its USB notes.
 3. **Press Home** to switch between the PC and the status line. On the status
-   line no key reaches the PC, and the thumb keys go through its two lines: right and next
+   line no key reaches the PC, and the thumb keys go through its three lines: right and next
    forward, left and previous back.
-   - `BI 40X  usb ⠤   86%  ⢎⡱  ⣎⣱`: the model; the connection in use; Bluetooth; the
-     battery; ⢎⡱ while charging; the braille keyboard on ⣎⣱ or off ⣮⣵. On 20 cells the
-     names and gaps are shorter.
-     - The connection: `usb` with a PC, ⠤⠤⠤ without, ⠿⠿⠿ if the USB-C port took the wrong
+   - `BI 40X    86%   usb   ⡇⣀   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
+     Bluetooth; the braille keyboard on ⣎⣱ or off ⣮⣵; external power. On 20 cells there is no
+     model, and the gaps are one cell.
+     - The connection: `usb` with a PC, ⣀⣀⣀ without, ⣿⣿⣿ if the USB-C port took the wrong
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
        BI 40X, whose USB-C port dumbfw makes device only.
-     - Bluetooth: ⠤ off, ⣤ on, ⣶ this slot has a device but it isn't connected, ⣿
-       connected, ⣉ pairing. At start it is ⠤ until the chip is ready.
-   - `2026-09-29  14:51:43`: local date and time, dashes when unknown.
+     - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
+       connected, ⠑⢄ and ⡠⠊ in turn while pairing. At start it is ⣀⣀ until the chip is ready.
+     - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
+       full, ⣀⣀ not plugged in.
+   - `2026-09-29   14:51:43`: local date and time, dashes when unknown.
+   - `Brailliant BI 40X`: the model's full name.
 
    **Home, volume and power** never reach the PC.
    - Only exact combinations work. With any other key down, the PC is told that all keys are
@@ -198,14 +201,14 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
    host meanwhile, nor until all keys are up again.
 
-   **See details** with a routing key above one of these on the first line. They show for
+   **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
    through the lines. A routing key or Home goes back to the status line.
-   - The model: full name, serial number, and the firmware's image on the eMMC, or
-     `started from a stick`.
+   - The model, on the first or third line: its serial number, and the firmware's image on
+     the eMMC, or `started from a stick`.
    - The battery: its charge and voltage.
-   - The charging symbol, also while it is empty: `no external power`, or whether it charges
-     and with how much current, the kind of power source, its voltage and the input limit.
+   - The power symbol: `no external power`, or whether it charges and with how much current,
+     the kind of power source, its voltage and the input limit.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
@@ -232,7 +235,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
    - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
      active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
-     shows for 3 s, and then the status line with, say, `bt4 ⣉`. On the PC, add a Bluetooth
+     shows for 3 s, and then the status line with, say, `bt4   ⠑⢄`. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
      compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
      minutes without a device, stops it: `pairing stopped`. A long low note says pairing has

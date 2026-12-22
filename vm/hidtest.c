@@ -157,7 +157,7 @@ static int shows_clock(void)
         for (int off = -1; off <= 1; off++) {
             time_t t = (time_t)(utc + 7174 + off);
             char ascii[32], text[128] = "";
-            strftime(ascii, sizeof ascii, "%Y-%m-%d  %H:%M:%S", gmtime(&t));
+            strftime(ascii, sizeof ascii, "%Y-%m-%d   %H:%M:%S", gmtime(&t));
             for (char *c = ascii; *c; c++)
                 strcat(text, *c == ' ' ? " " : *c == '-' ? "⠤" : *c == ':' ? "⠱" : digit[*c - '0']);
             unsigned char want[CELLS];
@@ -348,13 +348,18 @@ static void sleep_test(int buttons, const char *line1)
     check(display_matches(dots, 3000), "home after waking: newest braille", NULL);
 }
 
-#define STATUS(bluetooth, keyboard) "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ " bluetooth "  ⠤⠤⠤⠩      " keyboard
-/* Routing keys right above the symbols for Bluetooth and the keyboard. */
-#define BLUETOOTH_KEY 82
-#define KEYBOARD_KEY 95
+/* The first status line, here without a gauge or a charger. */
+#define LINE(link, bluetooth, keyboard) "⡃⡊ ⠲⠴⡭   ⠤⠤⠤⠩   " link "   " bluetooth "   " keyboard "   ⣀⣀"
+#define STATUS(bluetooth, keyboard) LINE("⠥⠎⠃", bluetooth, keyboard)
+#define SLOT(name, bluetooth, keyboard) LINE(name, bluetooth, keyboard)
+#define MODEL "⡃⠗⠁⠊⠇⠇⠊⠁⠝⠞ ⡃⡊ ⠲⠴⡭"
+/* Routing keys above the first cell of each block. */
 #define MODEL_KEY 70
-#define BATTERY_KEY 85
-#define CHARGER_KEY 91
+#define BATTERY_KEY 79
+#define CONNECTION_KEY 86
+#define BLUETOOTH_KEY 92
+#define KEYBOARD_KEY 97
+#define CHARGER_KEY 102
 
 /* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
  * keyboard on. */
@@ -391,47 +396,52 @@ static void switch_test(void)
     tap(KEYBOARD_KEY - 1, 50);
     tap(KEYBOARD_KEY + 2, 50);
     tap(BLUETOOTH_KEY - 1, 50);
-    tap(BLUETOOTH_KEY + 1, 50);
+    tap(BLUETOOTH_KEY + 2, 50);
     sleep_ms(500);
-    check_shows(STATUS("⣤", "⣮⣵"), "keys next to the symbols");
-    /* Details; here without a serial number, a gauge or a charger. */
-    tap(MODEL_KEY, 50);
-    check_shows("⡃⠗⠁⠊⠇⠇⠊⠁⠝⠞ ⡃⡊ ⠲⠴⡭⠠ ⠎⠞⠁⠗⠞⠑⠙ ⠋⠗⠕⠍ ⠁ ⠎⠞⠊⠉⠅", "details of the reader");
-    tap(KEYBOARD_KEY, 50);
-    check_shows(STATUS("⣤", "⣮⣵"), "a routing key ends them, and does nothing else");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "keys next to the symbols");
     tap(BATTERY_KEY + 3, 50);
     check_says("battery unknown", 2000);
     tap(63, 50); /* a thumb key: there is no other page */
     sleep_ms(4000);
     check_says("battery unknown", 0); /* longer than other messages */
-    tap(MODEL_KEY, 50);
+    tap(KEYBOARD_KEY, 50);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "a routing key ends them, and does nothing else");
     tap(CHARGER_KEY + 1, 50);
     check_says("charger unknown", 2000);
-    tap(MODEL_KEY, 50);
-    tap(61, 50);
+    tap(BATTERY_KEY, 50);
+    tap(63, 50);
     sleep_ms(500);
-    tap(KEYBOARD_KEY, 50);
-    tap(61, 50);
-    check_shows(STATUS("⣤", "⣮⣵"), "nor on the second line");
+    tap(KEYBOARD_KEY, 50); /* nothing on the clock line */
+    tap(63, 50);
+    check_shows(MODEL, "third line: the model");
+    tap(MODEL_KEY, 50);
+    check_says("started from a stick", 2000); /* no serial number here */
+    tap(MODEL_KEY, 50);
+    check_shows(MODEL, "the model after its details");
+    tap(63, 50);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "and round to the first line");
+    tap(MODEL_KEY + 5, 50);
+    check_says("started from a stick", 2000);
+    tap(MODEL_KEY, 50);
 
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
     sleep_ms(2000);
     check_says("perkins on", 0);
     sleep_ms(1000);
-    check_shows(STATUS("⣤", "⣎⣱"), "keyboard on after the message");
+    check_shows(STATUS("⡇⣀", "⣎⣱"), "keyboard on after the message");
     tap(KEYBOARD_KEY + 1, 50);
     check_says("perkins off", 2000);
     tap(BLUETOOTH_KEY, 50);
-    check_shows(STATUS("⣤", "⣮⣵"), "a routing key only takes the message away");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "a routing key only takes the message away");
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "bluetooth off after the message");
+    check_shows(STATUS("⣀⣀", "⣮⣵"), "bluetooth off after the message");
     tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again: quick here */
     check_says("bluetooth on", 2000);
     sleep_ms(3000);
-    check_shows(STATUS("⣤", "⣮⣵"), "bluetooth on after the message");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth on after the message");
 
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
@@ -440,7 +450,7 @@ static void switch_test(void)
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth failed", 20000);
     sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "no service: bluetooth stays off");
+    check_shows(STATUS("⣀⣀", "⣮⣵"), "no service: bluetooth stays off");
     close(taken);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth on", 20000);
@@ -451,7 +461,7 @@ static void switch_test(void)
     check_says("bluetooth failed", 10000);
     allow_files(files);
     sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "the service gave up: bluetooth is off");
+    check_shows(STATUS("⣀⣀", "⣮⣵"), "the service gave up: bluetooth is off");
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth on", 20000);
     sleep_ms(3500);
@@ -462,7 +472,7 @@ static void switch_test(void)
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 30000);
     sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣮⣵"), "the chip died while on: it still goes off");
+    check_shows(STATUS("⣀⣀", "⣮⣵"), "the chip died while on: it still goes off");
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth on", 20000);
     sleep_ms(3500);
@@ -482,20 +492,18 @@ static void switch_test(void)
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
     sleep_ms(3500);
-    check_shows(STATUS("⠤", "⣎⣱"), "both switched");
+    check_shows(STATUS("⣀⣀", "⣎⣱"), "both switched");
 }
 
 #define NAME2 "⠏⠓⠕⠝⠑"
 #define NAME4 "⡞⠑⠎⠞⠄⠎ ⡏⡉ ⠷⠆⠾"
 #define EMPTY "⠑⠍⠏⠞⠽"
 #define SAYS(slot, device) slot "⠱ " device
-#define CONNECTION_KEY 78 /* the first of three */
 #define BT1 "⠃⠞⠂"
 #define BT2 "⠃⠞⠆"
 #define BT3 "⠃⠞⠒"
 #define BT4 "⠃⠞⠲"
 #define BT5 "⠃⠞⠢"
-#define SLOT(name, bluetooth, keyboard) "⡃⡊ ⠲⠴⡭  " name " " bluetooth "  ⠤⠤⠤⠩      " keyboard
 #define BRAILLE_DISPLAY "⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽"
 
 /* Home with command key 1 to 6. */
@@ -736,24 +744,24 @@ static void phone_test(void)
     sleep_ms(3500);
     check_shows(PC, "its braille is there");
     tap(123, 100);
-    check_shows(SLOT(BT1, "⣿", "⣮⣵"), "connected on the status line");
+    check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "connected on the status line");
     tap(123, 100);
     check_shows(PC, "and back");
 
     phone("leave");
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device leaves");
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "the device leaves");
     tap(123, 50); /* Home may be on its way to another slot */
     sleep_ms(12000);
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "it is left alone");
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "it is left alone");
     tap(51, 50);
     check(shows(PC, 20000), "a key connects again", NULL);
     phone("leave");
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device leaves again");
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "the device leaves again");
     home_command(1, 100);
     sleep_ms(3500);
     check(shows(PC, 20000), "its slot chosen again connects too", NULL);
     tap(123, 100);
-    check_shows(SLOT(BT1, "⣿", "⣮⣵"), "status line again");
+    check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "status line again");
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
@@ -787,18 +795,18 @@ static void phone_test(void)
     /* Its link times out: called back by itself, slowly. Ended by the device: not. */
     phone("lost");
     check(logs(log, "bt1 link ended, reason 08 (timeout)", 3000), "a link that times out: its reason logged", NULL);
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "the device is gone");
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "the device is gone");
     sleep_ms(5000);
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "not called back at once");
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "not called back at once");
     check(shows(PC, 15000), "called back after 10 s", NULL);
     phone("leave");
     check(logs(log, "bt1 link ended, reason 13 (host ended it)", 3000), "a link the device ends: its reason logged", NULL);
-    check_shows(SLOT(BT1, "⣶", "⣮⣵"), "it left"); /* a key from before that doesn't count */
+    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "it left"); /* a key from before that doesn't count */
     tap(51, 50);
     check(shows(PC, 10000), "a key connects it", NULL);
 
     phone("unplug");
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "the device ends the pairing");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "the device ends the pairing");
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone");
@@ -812,7 +820,7 @@ static void phone_test(void)
     check(shows(PC, 10000), "pairs again in slot 4", NULL);
     home_command(1, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "it left slot 1");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "it left slot 1");
     phone("leave");
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
@@ -820,7 +828,7 @@ static void phone_test(void)
     check(shows(PC, 10000), "and moves back", NULL);
     home_command(4, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⣤", "⣮⣵"), "leaving slot 4 empty");
+    check_shows(SLOT(BT4, "⡇⣀", "⣮⣵"), "leaving slot 4 empty");
     home_command(1, 100);
     check(shows(PC, 10000), "slot 1 again", NULL);
 
@@ -867,7 +875,7 @@ static void phone_test(void)
     home_command(3, 100);
     check(logs(log, "shown: bt3 unpaired by host", 10000), "a device without our key: told", NULL);
     sleep_ms(3500);
-    check_shows(SLOT(BT3, "⣤", "⣮⣵"), "and its slot is empty");
+    check_shows(SLOT(BT3, "⡇⣀", "⣮⣵"), "and its slot is empty");
     close(log);
     home_command(1, 100);
     check(shows(PC, 10000), "back to the first", NULL);
@@ -1012,7 +1020,7 @@ static void usb_keys_test(void)
     scan(63, 0);
     check(usb_key_is(fd, 0), "usb keys: nor for the release", NULL);
     tap(123, 100);
-    check_shows(STATUS("⣤", "⣮⣵"), "usb keys: nor for home");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb keys: nor for home");
     tap(123, 100);
     check_shows(BRAILLE_DISPLAY, "usb keys: and back");
     scan(41, 0);
@@ -1081,13 +1089,13 @@ static void slots_test(int buttons)
     /* A slot leaves Bluetooth off, and pairing needs it on. */
     home_command(2, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT2, "⠤", "⣮⣵"), "slot 2 again, bluetooth stays off");
+    check_shows(SLOT(BT2, "⣀⣀", "⣮⣵"), "slot 2 again, bluetooth stays off");
     home_command(2, 2300);
     check_says("bluetooth off", 1000);
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 5000);
-    check(shows(SLOT(BT2, "⣶", "⣮⣵"), 20000), "slot 2, bluetooth switched on", NULL);
+    check(shows(SLOT(BT2, "⡇⢸", "⣮⣵"), 20000), "slot 2, bluetooth switched on", NULL);
 
     volume_up(buttons);
     check(shows(SAYS(BT3, EMPTY), 5000), "volume up: the empty slot 3 too", NULL);
@@ -1102,11 +1110,11 @@ static void slots_test(int buttons)
     sleep_ms(2000);
     check(shows(SAYS(BT4, NAME4), 0), "for 3 s", NULL);
     sleep_ms(1500);
-    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "slot 4: a device, not connected");
+    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4: a device, not connected");
     tap(CONNECTION_KEY, 50);
     check_shows(NAME4, "routing key: its name");
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⣶", "⣮⣵"), "slot 4 after its name");
+    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 after its name");
     tap(CONNECTION_KEY + 2, 50);
     check_shows(NAME4, "the last of the three routing keys");
 
@@ -1134,10 +1142,10 @@ static void slots_test(int buttons)
     sleep_ms(3000);
     check_shows(BRAILLE_DISPLAY, "usb: connected");
     tap(123, 100);
-    check_shows(STATUS("⣤", "⣮⣵"), "usb: status line");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb: status line");
     tap(CONNECTION_KEY, 50);
     sleep_ms(500);
-    check_shows(STATUS("⣤", "⣮⣵"), "usb has no name to show");
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb has no name to show");
     volume_up(buttons);
     check_shows(SAYS(BT1, EMPTY), "volume up: round to slot 1");
     volume_up(buttons);
@@ -1176,7 +1184,7 @@ static void slots_test(int buttons)
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
     sleep_ms(3500);
-    check_shows(SLOT(BT3, "⣤", "⣮⣵"), "slot 3: empty");
+    check_shows(SLOT(BT3, "⡇⣀", "⣮⣵"), "slot 3: empty");
     home_command(6, 100);
     check_says("usb", 2000);
     sleep_ms(3500);
@@ -1207,7 +1215,7 @@ static void slots_test(int buttons)
     scan(52, 0);
     scan(123, 0);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "two command keys do nothing");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "two command keys do nothing");
     scan(123, 1);
     scan(53, 1);
     scan(43, 1);
@@ -1216,12 +1224,12 @@ static void slots_test(int buttons)
     scan(53, 0);
     scan(123, 0);
     sleep_ms(500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home, command 3 and dot 3 do nothing");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home, command 3 and dot 3 do nothing");
     home_command(3, 2300);
     check_says("bt3 pairing", 1000);
     tap(41, 50);
     sleep_ms(3500);
-    check_shows(SLOT(BT3, "⣉", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
+    check_shows(SLOT(BT3, "⠑⢄", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
     tap(51, 50);
     check_says("pairing stopped", 2000);
     scan(51, 1);
@@ -1231,7 +1239,7 @@ static void slots_test(int buttons)
     scan(51, 0);
     home_command(1, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home held with another key: no reboot");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home held with another key: no reboot");
     /* A key or button pressed while Home is held stops the exit too. */
     scan(123, 1);
     sleep_ms(300);
@@ -1239,14 +1247,14 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "a key pressed while home is held: no reboot");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "a key pressed while home is held: no reboot");
     scan(123, 1);
     sleep_ms(300);
     volume_up(buttons);
     sleep_ms(3500);
     scan(123, 0);
     sleep_ms(500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
     /* Home with volume up: no slot step; held, the upgrade, which needs firmware on the stick. */
     scan(123, 1);
     sleep_ms(300);
@@ -1255,7 +1263,7 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     scan(123, 0);
     sleep_ms(500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home and volume up briefly: no slot step");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home and volume up briefly: no slot step");
     scan(123, 1);
     sleep_ms(300);
     volume_up_is(buttons, 1);
@@ -1263,7 +1271,7 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     scan(123, 0);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "home and volume up held: no firmware on the stick, no reboot");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home and volume up held: no firmware on the stick, no reboot");
     /* The same with volume up first. */
     volume_up_is(buttons, 1);
     sleep_ms(300);
@@ -1272,11 +1280,11 @@ static void slots_test(int buttons)
     scan(123, 0);
     volume_up_is(buttons, 0);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
 
     set_authorized(0);
     sleep_ms(1500);
-    check_shows(SLOT(BT1, "⣤", "⣮⣵"), "slot 1: usb leaves");
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "slot 1: usb leaves");
     set_authorized(1);
     check_says("usb", 5000);
     sleep_ms(3500);
@@ -1286,33 +1294,33 @@ static void slots_test(int buttons)
     scan(54, 1);
     check_says("bt4 pairing", 5000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⣉", "⣮⣵"), "command 4 held: pairing");
+    check_shows(SLOT(BT4, "⠑⢄", "⣮⣵"), "command 4 held: pairing");
     scan(54, 0);
     scan(123, 0);
     set_authorized(0);
     sleep_ms(1500);
     set_authorized(1);
     sleep_ms(1500);
-    check_shows(SLOT(BT4, "⣉", "⣮⣵"), "pairing goes on");
+    check_shows(SLOT(BT4, "⡠⠊", "⣮⣵"), "pairing goes on");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⣤", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
+    check_shows(SLOT(BT4, "⡇⣀", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
     home_command(5, 2300);
     check_says("bt5 pairing", 1000);
-    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "pairing slot 5", NULL);
+    check(shows(SLOT(BT5, "⠑⢄", "⣮⣵"), 5000), "pairing slot 5", NULL);
     volume_up(buttons);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
-    check_shows(SLOT(BT5, "⣤", "⣮⣵"), "volume only stops pairing");
+    check_shows(SLOT(BT5, "⡇⣀", "⣮⣵"), "volume only stops pairing");
     scan(123, 1);
     scan(124, 1);
     check_says("bt5 pairing", 4000); /* with the keys still down */
-    check(shows(SLOT(BT5, "⣉", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
+    check(shows(SLOT(BT5, "⠑⢄", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
     scan(124, 0);
     scan(123, 0);
     sleep_ms(500);
-    check_shows(SLOT(BT5, "⣉", "⣮⣵"), "and nothing more when released");
+    check_shows(SLOT(BT5, "⠑⢄", "⣮⣵"), "and nothing more when released");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
@@ -1329,7 +1337,7 @@ static void slots_test(int buttons)
 /* A dead chip, and a profile partition marked as damaged. */
 static void failure_test(void)
 {
-    check_shows(STATUS("⠤", "⣮⣵"), "dead chip: bluetooth off");
+    check_shows(STATUS("⣀⣀", "⣮⣵"), "dead chip: bluetooth off");
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 2000);
     check_says("bluetooth failed", 30000);
@@ -1337,10 +1345,10 @@ static void failure_test(void)
     tap(KEYBOARD_KEY, 50);
     check_says("setting not saved", 5000);
     sleep_ms(3000);
-    check_shows(STATUS("⠤", "⣎⣱"), "not saved, but switched");
+    check_shows(STATUS("⣀⣀", "⣎⣱"), "not saved, but switched");
     home_command(2, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT2, "⠤", "⣎⣱"), "dead chip: slot 2, bluetooth off");
+    check_shows(SLOT(BT2, "⣀⣀", "⣎⣱"), "dead chip: slot 2, bluetooth off");
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -1477,7 +1485,7 @@ int main(int argc, char **argv)
 reader_keys:;
     /* Home, never sent to the host, switches to the status line and back. No battery
      * here. The Bluetooth and keyboard blocks follow the settings. */
-    const char *line1 = perkins_off ? "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⣤  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠥⠎⠃ ⠤  ⠤⠤⠤⠩      ⣎⣱";
+    const char *line1 = perkins_off ? STATUS("⡇⣀", "⣮⣵") : STATUS("⣀⣀", "⣎⣱");
     scan(61, 1);
     check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held", NULL);
     tap(123, 100);
@@ -1492,16 +1500,18 @@ reader_keys:;
     tap(76, 50); /* a routing key above no symbol */
     check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
     check_shows(line1, "status: stays over new braille");
-    tap(61, 50);
+    tap(63, 50);
     if (perkins_off) {
         check(shows_clock(), "thumb key: date and time", NULL);
         sleep_ms(3000);
         check(shows_clock(), "the clock runs", NULL);
     } else {
-        check_shows("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤  ⠤⠤⠱⠤⠤⠱⠤⠤", "thumb key: unknown date and time");
+        check_shows("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤   ⠤⠤⠱⠤⠤⠱⠤⠤", "thumb key: unknown date and time");
     }
+    tap(62, 50);
+    check_shows(MODEL, "another thumb key: the model");
     tap(63, 50);
-    check_shows(line1, "another thumb key: first line");
+    check_shows(line1, "and round to the first line");
     tap(60, 50);
     sleep_ms(500);
     tap(123, 100);
@@ -1601,7 +1611,7 @@ reader_keys:;
         check(cells_off(), "sleep: before disconnecting", NULL);
     }
     set_authorized(0);
-    check_shows(perkins_off ? "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⣤  ⠤⠤⠤⠩      ⣮⣵" : "⡃⡊ ⠲⠴⡭  ⠤⠤⠤ ⠤  ⠤⠤⠤⠩      ⣎⣱", "disconnected: status line");
+    check_shows(perkins_off ? LINE("⣀⣀⣀", "⡇⣀", "⣮⣵") : LINE("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
     if (sleep_on)
         check(falls_asleep(), "sleep: before connecting", NULL);
     else
