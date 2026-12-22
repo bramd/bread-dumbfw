@@ -175,9 +175,9 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
 3. **Press Home** to switch between the PC and the status line. On the status
    line no key reaches the PC, and the thumb keys go through its three lines: right and next
    forward, left and previous back.
-   - `BI 40X    86%   usb   ⡇⣀   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
-     Bluetooth; the braille keyboard on ⣎⣱ or off ⣮⣵; external power. On 20 cells there is no
-     model, and the gaps are one cell.
+   - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
+     Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
+     On 20 cells there is no model, and the gaps are one cell.
      - The connection: `usb` with a PC, ⣀⣀⣀ without, ⣿⣿⣿ if the USB-C port took the wrong
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
        BI 40X, whose USB-C port dumbfw makes device only.
@@ -213,7 +213,8 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
-   - The keyboard (either of its two cells): `perkins on` or `perkins off`. Home with one
+   - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all.
+   - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
    - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
      released within 2 s, does the same in both views.
@@ -506,6 +507,7 @@ services they ask for.
   - "Disable perkins in terminal" (`DisablePerkinsInTerminal`): when on, dots 1-8 and both
     space bars are not sent to the host, the same keys stock's 2.6 terminal drops. The
     default sends all keys.
+  - `Beep`: when off, the reader makes no sound. The default is on.
   - `BluetoothEnabled` starts the Bluetooth chip, unless `AirplaneMode` is on.
 - **Saving settings:** stock formats the profile partition when it fails to mount, so
   `src/partition.rs` is careful with it.

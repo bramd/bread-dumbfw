@@ -78,6 +78,7 @@ cat >"$config" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
 <BrailleReaderProfile version="0.4">
 	<Setting name="AirplaneMode">false</Setting>
+	<Setting name="Beep">1</Setting>
 	<Setting name="BluetoothEnabled">true</Setting>
 	<Setting name="CursorVisibility">true</Setting>
 	<Setting name="DisablePerkinsInTerminal">1</Setting>
@@ -140,7 +141,9 @@ debugfs -w -R 'set_inode_field /userprofile/globalConfig.xml mode 0100640' "$pro
 was=$(features "$profile")
 make_stick
 run switches $with_profile
-[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 13 ] || bad "not 13 settings saved"
+[ "$(grep -c 'dumbfw: settings: saved' "$log")" = 15 ] || bad "not 15 settings saved"
+want 'dumbfw: settings: saved Beep false' "$log"
+want 'dumbfw: sound: SoundOn' "$log"
 # Off cuts the chip's power, so every on loads the firmware; the one
 # after the crash takes two attempts. One off isn't in this log: the service gave up because
 # the test let the firmware open no files, /dev/kmsg included.

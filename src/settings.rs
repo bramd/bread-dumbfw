@@ -13,6 +13,7 @@ const CONFIG_MAX: u64 = 256 * 1024;
 
 pub const DISABLE_PERKINS: &str = "DisablePerkinsInTerminal";
 pub const BLUETOOTH: &str = "BluetoothEnabled";
+pub const SOUND: &str = "Beep";
 const AIRPLANE: &str = "AirplaneMode";
 
 /// The settings in use. The defaults are those of stock's DefaultSettingsValues.xml.
@@ -22,6 +23,8 @@ pub struct Settings {
     pub disable_perkins: bool,
     /// Bluetooth switched on, and stock's airplane mode off.
     pub bluetooth: bool,
+    /// Off, the reader makes no sound at all.
+    pub sound: bool,
     /// Seconds from the hardware clock to local time, summer time included.
     pub utc_offset: Option<i64>,
     /// Minutes without activity until the cells go off; 0 is never.
@@ -32,7 +35,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { disable_perkins: false, bluetooth: false, utc_offset: None, sleep_minutes: 5, off_minutes: 180 }
+        Settings { disable_perkins: false, bluetooth: false, sound: true, utc_offset: None, sleep_minutes: 5, off_minutes: 180 }
     }
 }
 
@@ -44,6 +47,7 @@ impl Settings {
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
             bluetooth: bool_value(config, BLUETOOTH).unwrap_or(default.bluetooth) && bool_value(config, AIRPLANE) != Some(true),
+            sound: bool_value(config, SOUND).unwrap_or(default.sound),
             utc_offset: user_time.map_or(Some(0), utc_offset),
             sleep_minutes: value(config, "SleepTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.sleep_minutes),
             off_minutes: value(config, "AutoPowerOffTimeout").and_then(|v| v.parse().ok()).unwrap_or(default.off_minutes),
@@ -59,6 +63,10 @@ impl Settings {
     /// For the log and the cells.
     pub fn perkins_text(&self) -> &'static str {
         if self.disable_perkins { messages::PERKINS_OFF } else { messages::PERKINS_ON }
+    }
+
+    pub fn sound_text(&self) -> &'static str {
+        if self.sound { messages::SOUND_ON } else { messages::SOUND_OFF }
     }
 }
 
@@ -200,6 +208,7 @@ pub fn load() -> Settings {
     say!("settings: {}", settings.perkins_text());
     let on_off = |on| if on { "on" } else { "off" };
     say!("settings: bluetooth {}", on_off(settings.bluetooth));
+    say!("settings: {}", settings.sound_text());
     say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
@@ -249,6 +258,12 @@ mod tests {
         };
         assert_eq!([on("true", "false"), on("1", "0"), on("true", "")], [true; 3]);
         assert_eq!([on("false", "false"), on("true", "true"), on("1", "1"), on("", "")], [false; 4]);
+    }
+
+    #[test]
+    fn sound() {
+        let on = |v: &str| Settings::from_xml(&format!("<Setting name=\"Beep\">{v}</Setting>"), Some("")).sound;
+        assert_eq!([on("1"), on("0"), on("false"), on("")], [true, false, false, true]);
     }
 
     #[test]

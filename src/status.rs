@@ -55,6 +55,7 @@ pub struct Info {
     pub tilted: bool,
     pub battery: Option<u8>,
     pub power: Power,
+    pub sound: bool,
     pub perkins_off: bool,
     /// Seconds since 1970, local time.
     pub clock: Option<i64>,
@@ -67,6 +68,7 @@ pub enum Switch {
     /// The connection in use.
     Connection,
     Bluetooth,
+    Sound,
     Battery,
     Charger,
     Keyboard,
@@ -91,6 +93,7 @@ impl Info {
             Bluetooth::Pairing if self.tilted => "⡠⠊",
             Bluetooth::Pairing => "⠑⢄",
         };
+        let sound = if self.sound { "⢾⡱" } else { "⢾⣀" };
         let keyboard = if self.perkins_off { "⣮⣵" } else { "⣎⣱" };
         let charger = match self.power {
             Power::None => "⣀⣀",
@@ -101,6 +104,7 @@ impl Info {
             (Switch::Battery, battery),
             (Switch::Connection, link.into()),
             (Switch::Bluetooth, bluetooth.into()),
+            (Switch::Sound, sound.into()),
             (Switch::Keyboard, keyboard.into()),
             (Switch::Charger, charger.into()),
         ];
@@ -178,12 +182,12 @@ mod tests {
 
     #[test]
     fn first_line() {
-        let mut i = Info { short: "BI 40X", link: Link::Usb, battery: Some(86), power: Power::Charging, ..Info::default() };
-        assert_eq!(i.line(0, 40), "BI 40X    86%   usb   ⣀⣀   ⣎⣱   ⢎⡱");
+        let mut i = Info { short: "BI 40X", link: Link::Usb, battery: Some(86), power: Power::Charging, sound: true, ..Info::default() };
+        assert_eq!(i.line(0, 40), "BI 40X    86%   usb   ⣀⣀   ⢾⡱   ⣎⣱   ⢎⡱");
         i = Info { perkins_off: true, bluetooth: Bluetooth::On, battery: Some(100), power: Power::Idle, ..Info::default() };
-        assert_eq!(i.line(0, 20), "100% ⣀⣀⣀ ⡇⣀ ⣮⣵ ⣿⣿");
+        assert_eq!(i.line(0, 20), "100% ⣀⣀⣀ ⡇⣀ ⢾⣀ ⣮⣵ ⣿⣿");
         i = Info { link: Link::WrongRole, battery: None, power: Power::None, ..i };
-        assert_eq!(i.line(0, 20), "---% ⣿⣿⣿ ⡇⣀ ⣮⣵ ⣀⣀");
+        assert_eq!(i.line(0, 20), "---% ⣿⣿⣿ ⡇⣀ ⢾⣀ ⣮⣵ ⣀⣀");
         for (bluetooth, tilted, symbol) in [
             (Bluetooth::Paired, false, "⡇⢸"),
             (Bluetooth::Connected, true, "⡷⢾"),
@@ -191,7 +195,7 @@ mod tests {
             (Bluetooth::Pairing, true, "⡠⠊"),
         ] {
             i = Info { link: Link::Slot("bt3"), bluetooth, tilted, ..i };
-            assert_eq!(i.line(0, 20), format!("---% bt3 {symbol} ⣮⣵ ⣀⣀"));
+            assert_eq!(i.line(0, 20), format!("---% bt3 {symbol} ⢾⣀ ⣮⣵ ⣀⣀"));
         }
     }
 
@@ -206,7 +210,7 @@ mod tests {
                 assert_eq!(under(0, switch), symbol);
             }
             assert_eq!(under(2, Switch::Model), i.model);
-            assert_eq!((0..cells).filter(|&c| i.switch_at(0, c, cells).is_some()).count(), 13 + short.len());
+            assert_eq!((0..cells).filter(|&c| i.switch_at(0, c, cells).is_some()).count(), 15 + short.len());
             assert!((0..cells).all(|c| i.switch_at(CLOCK_LINE, c, cells).is_none()));
         }
     }

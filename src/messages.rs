@@ -28,6 +28,8 @@ messages! { CELLS;
     // Until the screen reader sends braille.
     BRAILLE_DISPLAY = "braille display";
 
+    SOUND_ON = "sound on";
+    SOUND_OFF = "sound off";
     PERKINS_ON = "perkins on";
     PERKINS_OFF = "perkins off";
     SETTING_NOT_SAVED = "setting not saved";

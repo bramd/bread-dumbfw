@@ -349,17 +349,18 @@ static void sleep_test(int buttons, const char *line1)
 }
 
 /* The first status line, here without a gauge or a charger. */
-#define LINE(link, bluetooth, keyboard) "⡃⡊ ⠲⠴⡭   ⠤⠤⠤⠩   " link "   " bluetooth "   " keyboard "   ⣀⣀"
-#define STATUS(bluetooth, keyboard) LINE("⠥⠎⠃", bluetooth, keyboard)
-#define SLOT(name, bluetooth, keyboard) LINE(name, bluetooth, keyboard)
+#define LINE(link, bluetooth, sound, keyboard) "⡃⡊ ⠲⠴⡭   ⠤⠤⠤⠩   " link "   " bluetooth "   " sound "   " keyboard "   ⣀⣀"
+#define STATUS(bluetooth, keyboard) LINE("⠥⠎⠃", bluetooth, "⢾⡱", keyboard)
+#define SLOT(name, bluetooth, keyboard) LINE(name, bluetooth, "⢾⡱", keyboard)
 #define MODEL "⡃⠗⠁⠊⠇⠇⠊⠁⠝⠞ ⡃⡊ ⠲⠴⡭"
 /* Routing keys above the first cell of each block. */
 #define MODEL_KEY 70
 #define BATTERY_KEY 79
 #define CONNECTION_KEY 86
 #define BLUETOOTH_KEY 92
-#define KEYBOARD_KEY 97
-#define CHARGER_KEY 102
+#define SOUND_KEY 97
+#define KEYBOARD_KEY 102
+#define CHARGER_KEY 107
 
 /* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
  * keyboard on. */
@@ -423,6 +424,15 @@ static void switch_test(void)
     tap(MODEL_KEY + 5, 50);
     check_says("started from a stick", 2000);
     tap(MODEL_KEY, 50);
+
+    tap(SOUND_KEY, 50);
+    check_says("sound off", 2000);
+    sleep_ms(3500);
+    check_shows(LINE("⠥⠎⠃", "⡇⣀", "⢾⣀", "⣮⣵"), "sound off after the message");
+    tap(SOUND_KEY + 1, 50);
+    check_says("sound on", 2000);
+    sleep_ms(3500);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "sound on after the message");
 
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
@@ -1611,7 +1621,7 @@ reader_keys:;
         check(cells_off(), "sleep: before disconnecting", NULL);
     }
     set_authorized(0);
-    check_shows(perkins_off ? LINE("⣀⣀⣀", "⡇⣀", "⣮⣵") : LINE("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
+    check_shows(perkins_off ? SLOT("⣀⣀⣀", "⡇⣀", "⣮⣵") : SLOT("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
     if (sleep_on)
         check(falls_asleep(), "sleep: before connecting", NULL);
     else

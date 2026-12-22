@@ -126,7 +126,7 @@ impl Shared {
             display_failed: false,
             display_retry: (0.0, 1.0),
             wrong_role: false,
-            info: Info { perkins_off: settings.disable_perkins, ..Info::default() },
+            info: Info { sound: settings.sound, perkins_off: settings.disable_perkins, ..Info::default() },
             settings,
             bluetooth: None,
             bluetooth_busy: None,
@@ -464,6 +464,18 @@ fn toggle_perkins() {
     };
     notice(text);
     std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
+}
+
+fn toggle_sound() {
+    let text = {
+        let mut st = fw().state.lock().unwrap();
+        st.settings.sound ^= true;
+        st.info.sound = st.settings.sound;
+        st.cues.push(sound::Cue::SoundOn); // silent when it is off now
+        st.settings.sound_text()
+    };
+    notice(text);
+    std::thread::spawn(|| save(settings::SOUND, |s| s.sound));
 }
 
 static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
@@ -1087,6 +1099,7 @@ impl Firmware for Real {
             Switch::Connection => fw().state.lock().unwrap().device_notice(),
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
             Switch::Bluetooth => toggle_bluetooth(),
+            Switch::Sound => toggle_sound(),
             Switch::Keyboard => toggle_perkins(),
         }
     }
@@ -1209,9 +1222,13 @@ fn model_facts() -> Vec<String> {
     [serial, Some(image)].into_iter().flatten().collect()
 }
 
+fn sound_on() -> bool {
+    fw().state.lock().unwrap().settings.sound
+}
+
 /// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
 fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
-    if let Some(r) = route {
+    if let Some(r) = route.filter(|_| sound_on()) {
         within(3, "a sound", move || sound::play_now(r, cue));
     }
 }
@@ -1521,6 +1538,11 @@ fn main() {
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
+    let beep = |cue| {
+        if let Some(b) = beeper.as_ref().filter(|_| sound_on()) {
+            let _ = b.send(cue);
+        }
+    };
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
     let mut sleep_test = false;
@@ -1831,16 +1853,10 @@ fn main() {
         }
         if usb_up != beeped_up && now() - usb_changed >= 0.5 {
             beeped_up = usb_up;
-            if let Some(b) = &beeper {
-                let _ = b.send(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
-            }
+            beep(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
         }
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
-        if let Some(b) = &beeper {
-            for cue in cues {
-                let _ = b.send(cue);
-            }
-        }
+        cues.into_iter().for_each(&beep);
         // Exit: to stock. Without a known Home, dot 8 or Enter.
         let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
@@ -2027,9 +2043,7 @@ fn main() {
         let cue = charger_cue.step(now(), power_now.filter(|_| charger_irq.is_some()), usb_up);
         if let Some(cue) = cue {
             notice(if cue == sound::Cue::ChargerIn { messages::CHARGER_CONNECTED } else { messages::CHARGER_DISCONNECTED });
-            if let Some(b) = &beeper {
-                let _ = b.send(cue);
-            }
+            beep(cue);
         }
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
         let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));
