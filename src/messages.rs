@@ -25,6 +25,9 @@ messages! { CELLS;
     CHARGER_DISCONNECTED = "charger disconnected";
     USB_FAILED = "usb failed";
     NO_KEYS = "no keys";
+    // No screen reader has sent anything yet, so its protocol is.
+    UNKNOWN = "unknown";
+    NO_HOST = "no host";
     // Until the screen reader sends braille.
     BRAILLE_DISPLAY = "braille display";
 

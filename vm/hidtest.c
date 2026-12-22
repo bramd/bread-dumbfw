@@ -755,6 +755,12 @@ static void phone_test(void)
     check_shows(PC, "its braille is there");
     tap(123, 100);
     check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "connected on the status line");
+    tap(CONNECTION_KEY, 50);
+    check_shows(PHONE_NAME "⠠ ⠓⠥⠍⠁⠝⠺⠁⠗⠑⠠ ⠤⠲⠆⠙⡃⠠", "its name, protocol and signal");
+    tap(63, 50);
+    check_shows("⠟⠥⠁⠇⠊⠞⠽ ⠔⠢⠩⠠ ⠢⠢ ⠉⠓⠁⠝⠝⠑⠇⠎", "its quality and channels on the next page");
+    tap(CONNECTION_KEY, 50);
+    check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "back to the status line");
     tap(123, 100);
     check_shows(PC, "and back");
 
@@ -1124,6 +1130,8 @@ static void slots_test(int buttons)
     tap(CONNECTION_KEY, 50);
     check_shows(NAME4, "routing key: its name");
     sleep_ms(3500);
+    check_shows(NAME4, "for longer than a message");
+    tap(CONNECTION_KEY, 50);
     check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 after its name");
     tap(CONNECTION_KEY + 2, 50);
     check_shows(NAME4, "the last of the three routing keys");
@@ -1154,8 +1162,9 @@ static void slots_test(int buttons)
     tap(123, 100);
     check_shows(STATUS("⡇⣀", "⣮⣵"), "usb: status line");
     tap(CONNECTION_KEY, 50);
-    sleep_ms(500);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb has no name to show");
+    check_says("unknown", 2000);
+    sleep_ms(3000);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "that shows for 3 s");
     volume_up(buttons);
     check_shows(SAYS(BT1, EMPTY), "volume up: round to slot 1");
     volume_up(buttons);
@@ -1510,6 +1519,10 @@ reader_keys:;
     tap(76, 50); /* a routing key above no symbol */
     check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
     check_shows(line1, "status: stays over new braille");
+    tap(CONNECTION_KEY, 50);
+    check_says("humanware", 2000); /* BRLTTY's protocol */
+    tap(CONNECTION_KEY, 50);
+    check_shows(line1, "status: the protocol taken away");
     tap(63, 50);
     if (perkins_off) {
         check(shows_clock(), "thumb key: date and time", NULL);
@@ -1624,8 +1637,11 @@ reader_keys:;
     check_shows(perkins_off ? SLOT("⣀⣀⣀", "⡇⣀", "⣮⣵") : SLOT("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
     if (sleep_on)
         check(falls_asleep(), "sleep: before connecting", NULL);
-    else
+    else {
+        tap(CONNECTION_KEY, 50);
+        check_says("no host", 2000);
         tap(61, 50);
+    }
     sleep_ms(500);
     set_authorized(1);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");

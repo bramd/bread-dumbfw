@@ -367,7 +367,7 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     unsigned char e[256] = {0};
     switch (opcode) {
     case 0x0405: case 0x0406: case 0x0409: case 0x040b: case 0x040c: case 0x0411: case 0x0413: case 0x0419:
-    case 0x041b: case 0x041c: case 0x042b: case 0x042c: case 0x0c2d: case 0x1405: case 0x1408:
+    case 0x041b: case 0x041c: case 0x042b: case 0x042c: case 0x0c2d: case 0x1403: case 0x1405: case 0x1406: case 0x1408:
         who = p[0] == 2; /* the first byte of the address, or the handle */
     }
     switch (opcode) {
@@ -468,8 +468,14 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x0c2d:
         complete(opcode, (unsigned char[]){HANDLE, 0, 4}, 3);
         break;
+    case 0x1403: /* 95% of 255 */
+        complete(opcode, (unsigned char[]){HANDLE, 0, 243}, 3);
+        break;
     case 0x1405:
         complete(opcode, (unsigned char[]){HANDLE, 0, (unsigned char)-42}, 3);
+        break;
+    case 0x1406: /* 55 of the 79 channels */
+        complete(opcode, (unsigned char[]){HANDLE, 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0}, 13);
         break;
     case 0x1408:
         complete(opcode, (unsigned char[]){HANDLE, 0, 16}, 3);

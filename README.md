@@ -207,6 +207,11 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - The model, on the first or third line: its serial number, and the firmware's image on
      the eMMC, or `started from a stick`.
    - The battery: its charge and voltage.
+   - `usb`: the protocol the host's screen reader uses, `humanware` or `standard`, or `unknown`
+     until it has sent something. With no PC, phone or tablet connected, `no host`. For 3 s.
+   - `bt1` to `bt5`: the device's name and, while it is connected, its protocol, the signal's
+     strength, how clean it comes in, and how many of the 79 channels are free of
+     interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
    - The power symbol: `no external power`, or whether it charges and with how much current,
      the kind of power source, its voltage and the input limit.
 
@@ -233,7 +238,6 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too, when
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
-   - On the status line, a routing key above `bt1` to `bt5` shows the device's name for 3 s.
    - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
      active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
      shows for 3 s, and then the status line with, say, `bt4   ⠑⢄`. On the PC, add a Bluetooth

@@ -3,7 +3,7 @@
 //! Everything comes as text for the log; devices are known by their link's handle.
 
 use crate::hci::op::{READ_ADDRESS, READ_BUFFERS as BUFFER_SIZE, READ_FEATURES as LOCAL_FEATURES, READ_LE_HOST as LE_HOST};
-use crate::bluez::{address_text, check, half as h16, hci_command, hci_socket, FLOW_SPEC, PACKET_TYPE, QOS_SETUP, WRITE_PAGE_SCAN_ACTIVITY};
+use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, FLOW_SPEC, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, RSSI, WRITE_PAGE_SCAN_ACTIVITY};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,9 +58,6 @@ const INQUIRY_SCAN_TYPE: u16 = 0x0c42;
 const PAGE_SCAN_TYPE: u16 = 0x0c46;
 const AFH_ASSESSMENT: u16 = 0x0c48;
 const FAILED_CONTACTS: u16 = 0x1401;
-const LINK_QUALITY: u16 = 0x1403;
-const RSSI: u16 = 0x1405;
-const AFH_MAP: u16 = 0x1406;
 const KEY_SIZE: u16 = 0x1408;
 const REMOTE_FEATURES: u16 = 0x041b;
 const REMOTE_VERSION: u16 = 0x041d;
@@ -87,18 +84,11 @@ impl LinkLog {
     /// The events read. `sent`: also Number of Completed Packets, which comes for nearly every
     /// packet we send, so only with the trace.
     pub fn filter(&self, sent: bool) -> io::Result<()> {
-        const SOL_HCI: libc::c_int = 0;
-        const HCI_FILTER: libc::c_int = 2;
-        const EVENT_PACKETS: u32 = 1 << 4;
-        // struct hci_ufilter: packet types, events (a bit each, 64), opcode.
-        let mut filter = [0u8; 16];
-        filter[..4].copy_from_slice(&EVENT_PACKETS.to_le_bytes());
         let mut events = if sent { 1u64 << 0x13 } else { 0 };
         for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
-        filter[4..12].copy_from_slice(&events.to_le_bytes());
-        check(unsafe { libc::setsockopt(self.socket.as_raw_fd(), SOL_HCI, HCI_FILTER, filter.as_ptr().cast(), 16) }).map(drop)
+        hear_events(&self.socket, events)
     }
 
     fn command(&self, opcode: u16, params: &[u8]) -> io::Result<()> {
@@ -262,7 +252,7 @@ fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
         RSSI => on(3, &|| format!("rssi {}", r[2] as i8)),
         LINK_QUALITY => on(3, &|| format!("quality {}", r[2])),
         FAILED_CONTACTS => on(4, &|| format!("failed contacts {}", h16(r, 2))),
-        AFH_MAP => on(13, &|| format!("hops on {} of 79 channels (afh {})", r[3..13].iter().map(|b| b.count_ones()).sum::<u32>(), r[2])),
+        AFH_MAP => on(13, &|| format!("hops on {} of 79 channels (afh {})", channels(&r[2..]), r[2])),
         KEY_SIZE => on(3, &|| format!("key {} bytes", r[2])),
         SCAN_ENABLE => chip(1, &|| format!("scans {}", ["nothing", "inquiry", "page", "inquiry+page"].get(r[0] as usize).unwrap_or(&"?"))),
         PAGE_SCAN_ACTIVITY => chip(4, &|| format!("page scan {} every {}", ms(h16(r, 2)), ms(h16(r, 0)))),

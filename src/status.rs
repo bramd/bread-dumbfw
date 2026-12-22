@@ -154,16 +154,17 @@ fn gap(cells: usize) -> &'static str {
 pub fn pages(facts: &[String], cells: usize) -> Vec<String> {
     let mut pages: Vec<String> = Vec::new();
     for (i, fact) in facts.iter().enumerate() {
-        let comma = (i + 1 < facts.len()) as usize;
-        match pages.last_mut() {
-            Some(page) if page.chars().count() + 1 + fact.chars().count() + comma <= cells => {
-                page.push(' ');
-                page.push_str(fact);
-            }
-            _ => pages.push(fact.clone()),
+        let mut text: Vec<char> = fact.chars().collect();
+        if i + 1 < facts.len() {
+            text.push(',');
         }
-        if comma == 1 {
-            pages.last_mut().unwrap().push(',');
+        match pages.last_mut() {
+            Some(page) if page.chars().count() + 1 + text.len() <= cells => {
+                page.push(' ');
+                page.extend(text);
+            }
+            // A device's name may be longer than the cells.
+            _ => pages.extend(text.chunks(cells).map(String::from_iter)),
         }
     }
     pages
@@ -223,6 +224,7 @@ mod tests {
         let exact = ["a".repeat(18), "b".into(), "c".repeat(20)];
         assert_eq!(pages(&exact[..2], 21), ["a".repeat(18) + ", b"]);
         assert_eq!(pages(&exact[1..], 20), ["b,".to_string(), "c".repeat(20)]);
+        assert_eq!(pages(&["n".repeat(25), "humanware".into()], 20), ["n".repeat(20), "nnnnn, humanware".into()]);
         assert!(pages(&[], 40).is_empty());
         assert_eq!(battery_facts(Some(86), Some(0xc9e0)), ["battery 86%", "4.04 V"]);
         assert_eq!(battery_facts(None, None), ["battery unknown"]);

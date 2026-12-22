@@ -11,6 +11,7 @@
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
+use dumbfw::bluez;
 use dumbfw::usbc;
 use dumbfw::charger::{self, Charger};
 use dumbfw::bthid::{self, Service, Wanted};
@@ -349,14 +350,6 @@ impl Shared {
         let text = self.hosts.device_name().map_or(target.into(), |device| messages::slot_device(target, device));
         self.put_message(Message::notice(&text, now()));
         say!("shown: {target} and its device");
-    }
-
-    /// Only the device; nothing for USB.
-    fn device_notice(&mut self) {
-        if let Some(device) = self.hosts.device_name().map(String::from) {
-            self.put_message(Message::notice(&device, now()));
-            say!("shown: the device of {}", self.hosts.active().name());
-        }
     }
 
     /// The switch right under a routing key.
@@ -974,7 +967,7 @@ fn feed_watchdog() {
 fn heard(from: Target, protocol: Protocol) {
     let changed = fw().state.lock().unwrap().hosts.heard(from, protocol);
     if changed {
-        say!("{}: the host speaks {}", from.name(), protocol.name());
+        say!("{}: the host speaks the {} protocol", from.name(), protocol.name());
         // Keys that are down go again, in this protocol.
         let mut st = fw().state.lock().unwrap();
         if from == Target::Usb {
@@ -1096,7 +1089,7 @@ impl Firmware for Real {
 
     fn switch(&mut self, switch: Switch) {
         match switch {
-            Switch::Connection => fw().state.lock().unwrap().device_notice(),
+            Switch::Connection => drop(std::thread::spawn(show_connection)), // the chip may take a while
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
             Switch::Bluetooth => toggle_bluetooth(),
             Switch::Sound => toggle_sound(),
@@ -1220,6 +1213,36 @@ fn model_facts() -> Vec<String> {
     };
     let serial = bthid::serial().map(|s| format!("s/n {s}"));
     [serial, Some(image)].into_iter().flatten().collect()
+}
+
+/// Over USB the protocol the screen reader uses, as a message. Of a Bluetooth slot the device,
+/// and while it is connected also its protocol and signal.
+fn show_connection() {
+    let mut st = fw().state.lock().unwrap();
+    let active = st.hosts.active();
+    let connected = st.hosts.connected(active);
+    let protocol = st.hosts.protocol(active).map(Protocol::name);
+    let Some(device) = st.hosts.device_name().map(String::from) else {
+        return st.notice(if connected { protocol.unwrap_or(messages::UNKNOWN) } else { messages::NO_HOST });
+    };
+    let address = st.hosts.active_address().filter(|_| connected).map(String::from);
+    drop(st);
+    let mut facts = vec![device];
+    facts.extend(protocol.map(String::from));
+    // Not when the chip is being switched on or off.
+    let chip = CHIP.try_lock().ok().and_then(|chip| chip.as_ref()?.number());
+    if let (Some(address), Some(chip)) = (address, chip) {
+        match bluez::signal(chip, &address) {
+            Ok(bluez::Signal { strength, quality, channels }) => {
+                say!("{}: rssi {strength}, quality {quality}, hops on {channels} of 79 channels", active.name());
+                facts.push(format!("{strength}dB"));
+                facts.push(format!("quality {}%", quality as u32 * 100 / 255));
+                facts.push(format!("{channels} channels"));
+            }
+            Err(e) => say!("{}: no signal strength: {e}", active.name()),
+        }
+    }
+    fw().state.lock().unwrap().details(&facts);
 }
 
 fn sound_on() -> bool {
