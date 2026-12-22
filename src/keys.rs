@@ -30,8 +30,13 @@ pub fn thumb_forward(code: u8) -> Option<bool> {
 }
 /// HumanWare codes of the routing keys, from the left.
 pub const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
-/// HumanWare codes of command keys 1 to 6. With Home they choose the slot, or USB.
+/// HumanWare codes of command keys 1 to 6.
 pub const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
+/// What a key chooses with Home: command 1 to 6, or dots 1 to 6 as not every model has those.
+fn target(code: u8) -> Option<Target> {
+    let keys = if COMMAND_KEYS.contains(&code) { COMMAND_KEYS } else { DOTS };
+    Target::nth(code.checked_sub(*keys.start())? as usize)
+}
 /// A combination held this long does its other action at once, and power switches off.
 const HOLD: f64 = 2.0;
 /// Home alone, held this long, is the exit. Longer than the others: coming back from stock
@@ -79,7 +84,7 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
         [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), None),
         [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
-        [HOME_CODE, key] if COMMAND_KEYS.contains(&key) => match Target::nth((key - COMMAND_KEYS.start()) as usize)? {
+        [HOME_CODE, key] => match target(key)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
             Target::Usb => (Some(Select(Target::Usb)), Some((Empty, HOLD))),
         },
@@ -485,7 +490,7 @@ mod tests {
         }
         fn switch(&mut self, _: Switch) {}
         fn keyboard_off(&mut self, code: u8) -> bool {
-            self.keyboard_off && matches!(code, 1 | 2 | SPACE_CODE)
+            self.keyboard_off && matches!(code, 1..=9 | SPACE_CODE)
         }
         fn press(&mut self, code: u8) -> Press {
             if self.takes {
@@ -582,6 +587,18 @@ mod tests {
     }
 
     #[test]
+    fn dots_with_home_choose_like_the_command_keys_also_with_the_keyboard_off() {
+        for (dot, does) in [(1, "select bt1 false"), (5, "select bt5 false"), (6, "select usb false"), (7, ""), (8, "")] {
+            let (mut k, mut fw) = (keys(), Fake { keyboard_off: true, ..Fake::default() });
+            k.map[DOT1] = DOTS.start() + dot - 1;
+            for (scan, down) in [(HOME, true), (DOT1, true), (DOT1, false), (HOME, false)] {
+                key(&mut k, &mut fw, scan, down, 0.0);
+            }
+            assert_eq!((fw.did.concat().as_str(), fw.saw.len()), (does, 0), "dot {dot}");
+        }
+    }
+
+    #[test]
     fn a_firmware_key_releases_the_hosts_keys_and_nothing_works_until_all_are_up() {
         for ours in [HOME, POWER] {
             let (mut k, mut fw) = (keys(), Fake::default());
@@ -634,7 +651,7 @@ mod tests {
                     blocked |= held.iter().any(ours)
                         && !match held[..] {
                             [one] => one != POWER,
-                            [HOME, two] => two != DOT1 && two != DOT2 && two != POWER,
+                            [HOME, two] => two != DOT1 && two != POWER, // code 1 chooses no slot, 2 does
                             [one, HOME] => volume(one),
                             _ => false,
                         };

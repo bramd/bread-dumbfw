@@ -234,6 +234,7 @@ goes before the built-in one, so don't start another model from that stick.
 4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
+     Dots 1 to 6 do the same as the command keys, which the BI 20X doesn't have.
      `bt1: ` and the device's name show for 3 s, or `bt3: empty`, then the braille of that
      device, or the status line if it isn't connected. With Bluetooth off you can still
      choose a slot, but nothing connects until you switch it on.
@@ -664,8 +665,8 @@ under **Home, volume and power** above.
 |---|---|---|
 | Home | status line or braille | 3 s: back to stock |
 | Home + one space bar | Perkins keyboard on or off | |
-| Home + command 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
-| Home + command 6 | USB | 2 s: empty the active slot |
+| Home + command or dot 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
+| Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
 | Volume up | next connection | 2 s: sound on |
