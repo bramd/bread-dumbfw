@@ -46,6 +46,7 @@ messages! { CELLS;
     BLUETOOTH_FAILED = "bluetooth failed";
     NO_BLUETOOTH_YET = "no bluetooth yet";
     PAIRING_STOPPED = "pairing stopped";
+    NO_SLOT = "no slot in use";
 
     // The stick, and the reader's own storage.
     LOG_SAVED = "log saved";
@@ -74,6 +75,7 @@ messages! { CELLS;
 // After the slot's name.
 messages! { CELLS - "bt1 ".len();
     PAIRING = "pairing";
+    ALREADY_EMPTY = "already empty";
     UNPAIRED = "unpaired by host";
     KEY_CHECK_FAILED = "key check failed";
 }

@@ -526,14 +526,6 @@ static void home_command(int n, long ms)
     scan(123, 0);
 }
 
-/* Home with volume down, briefly: Bluetooth on or off, in either view. */
-static void bluetooth_chord(void)
-{
-    scan(123, 1);
-    tap(124, 50);
-    scan(123, 0);
-}
-
 /* Waits until the firmware's log, from where it was read last, has `text`. */
 static int logs(int log, const char *text, long timeout_ms)
 {
@@ -573,6 +565,19 @@ static void volume_up(int buttons)
 {
     volume_up_is(buttons, 1);
     volume_up_is(buttons, 0);
+}
+
+/* Home with volume up or down: Bluetooth on or off, in either view. */
+static void bluetooth_chord(int buttons, int on)
+{
+    scan(123, 1);
+    sleep_ms(100);
+    if (on)
+        volume_up(buttons);
+    else
+        tap(124, 50);
+    sleep_ms(100);
+    scan(123, 0);
 }
 
 /* The braille keyboard: Home with one space bar. */
@@ -727,7 +732,7 @@ static void standard_usb_test(int perkins_off)
 #define PC "⠏⠉"
 #define P2 "⠏⠆"
 #define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
-static void phone_test(void)
+static void phone_test(int buttons)
 {
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
@@ -782,7 +787,7 @@ static void phone_test(void)
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "bluetooth off: disconnected, usb in use");
-    bluetooth_chord();
+    bluetooth_chord(buttons, 1);
     check_says("bluetooth on", 20000);
     sleep_ms(3500);
     home_command(1, 100);
@@ -847,6 +852,18 @@ static void phone_test(void)
     check_shows(SLOT(BT4, "⡇⣀", "⣮⣵"), "leaving slot 4 empty");
     home_command(1, 100);
     check(shows(PC, 10000), "slot 1 again", NULL);
+
+    home_command(6, 2300);
+    check_shows(SAYS(BT1, EMPTY), "home and command 6 held: slot 1 emptied");
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "still slot 1, its device gone");
+    home_command(6, 2300);
+    check_says("bt1 already empty", 1000);
+    sleep_ms(3500);
+    home_command(1, 2300);
+    check_says("bt1 pairing", 1000);
+    phone("phone");
+    check(shows(PC, 10000), "and pairs again", NULL);
 
     /* A second device, one connection at a time. */
     home_command(3, 2300);
@@ -1141,11 +1158,11 @@ static void slots_test(int buttons)
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
     int log = log_from_now();
-    /* With Home and volume down: off goes to usb, whose PC has the routing keys. */
+    /* Off goes to usb, whose PC has the routing keys. */
     for (int i = 0; i < 40; i++) {
-        bluetooth_chord();
+        bluetooth_chord(buttons, 0);
         switched += display_matches(off, 3000) && saved(log);
-        bluetooth_chord();
+        bluetooth_chord(buttons, 1);
         switched += display_matches(on, 3000) && saved(log);
     }
     close(log);
@@ -1177,10 +1194,13 @@ static void slots_test(int buttons)
     check_shows(SAYS(BT5, EMPTY), "volume down: round to slot 5");
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
-    bluetooth_chord();
+    bluetooth_chord(buttons, 0);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
+    bluetooth_chord(buttons, 0);
+    check_says("bluetooth off", 1000); /* it already was */
+    sleep_ms(3500);
     scan(123, 1);
     scan(51, 1);
     check_says("bluetooth off", 4000); /* with the keys still down */
@@ -1190,15 +1210,15 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(500);
     check_shows(BRAILLE_DISPLAY, "and nothing more when released");
-    scan(124, 1);
-    sleep_ms(20);
+    volume_up_is(buttons, 1);
+    sleep_ms(100);
     scan(123, 1);
     sleep_ms(1500);
-    scan(124, 0);
+    volume_up_is(buttons, 0);
     scan(123, 0);
-    check_says("bluetooth on", 5000); /* on release: held longer it pairs */
+    check_says("bluetooth on", 5000);
     sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume down before home: on, still usb");
+    check_shows(BRAILLE_DISPLAY, "volume up before home: on, still usb");
 
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "home and command 3");
@@ -1208,6 +1228,9 @@ static void slots_test(int buttons)
     check_says("usb", 2000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and command 6: usb");
+    home_command(6, 2300);
+    check_says("no slot in use", 1000);
+    sleep_ms(3500);
     usb_keys_test();
     home_space(49, 3500);
     check_says("perkins on", 2000);
@@ -1274,15 +1297,7 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
-    /* Home with volume up: no slot step; held, the upgrade, which needs firmware on the stick. */
-    scan(123, 1);
-    sleep_ms(300);
-    volume_up_is(buttons, 1);
-    sleep_ms(1000);
-    volume_up_is(buttons, 0);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home and volume up briefly: no slot step");
+    /* Home with volume up held: the upgrade, which needs firmware on the stick. */
     scan(123, 1);
     sleep_ms(300);
     volume_up_is(buttons, 1);
@@ -1332,18 +1347,16 @@ static void slots_test(int buttons)
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
     check_shows(SLOT(BT5, "⡇⣀", "⣮⣵"), "volume only stops pairing");
-    scan(123, 1);
     scan(124, 1);
-    check_says("bt5 pairing", 4000); /* with the keys still down */
-    check(shows(SLOT(BT5, "⠑⢄", "⣮⣵"), 5000), "home and volume down held: pairing the active slot", NULL);
+    check_says("sound off", 4000); /* with the key still down */
     scan(124, 0);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(SLOT(BT5, "⠑⢄", "⣮⣵"), "and nothing more when released");
-    tap(KEYBOARD_KEY, 50);
-    check_says("pairing stopped", 2000);
+    sleep_ms(100);
+    volume_up_is(buttons, 1);
+    check_says("sound on", 4000);
+    volume_up_is(buttons, 0);
     sleep_ms(3500);
-    phone_test();
+    check_shows(SLOT(BT5, "⡇⣀", "⣮⣵"), "volume held: no slot step");
+    phone_test(buttons);
     home_command(5, 100);
     check_shows(SAYS(BT5, EMPTY), "back to slot 5");
 

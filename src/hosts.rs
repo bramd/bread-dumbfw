@@ -284,10 +284,16 @@ impl Hosts {
     /// The slot becomes the active one, and loses the device it had.
     pub fn start_pairing(&mut self, slot: usize, now: f64) {
         self.select(Target::Slot(slot));
-        self.set_connected(self.active, false);
-        self.devices[slot] = None;
-        self.forget_keys();
+        self.empty(slot);
         self.pairing = Some((slot, now + PAIRING_TIME));
+    }
+
+    /// Returns whether there was a device in it.
+    pub fn empty(&mut self, slot: usize) -> bool {
+        self.set_connected(Target::Slot(slot), false);
+        let device = self.devices[slot].take();
+        self.forget_keys();
+        device.is_some()
     }
 
     pub fn pairing(&self) -> bool {
@@ -642,6 +648,19 @@ mod tests {
         assert!(h.paired(A, " Zoë's\nphone ", KEY));
         assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
+    }
+
+    #[test]
+    fn an_emptied_slot_stays_active_without_its_device_and_key() {
+        let mut h = Hosts::default();
+        for (slot, address) in [(0, A), (1, B)] {
+            h.start_pairing(slot, 0.0);
+            assert!(h.paired(address, "PC", KEY));
+        }
+        h.set_device_connected(B, true, 1.0);
+        assert!(h.empty(1) && !h.empty(1));
+        assert_eq!((h.active(), h.connected(Slot(1)), h.device_name()), (Slot(1), false, Some(messages::EMPTY)));
+        assert_eq!((h.keys().len(), h.slot_of(A), h.slot_of(B)), (1, Some(Slot(0)), None));
     }
 
     #[test]

@@ -459,11 +459,10 @@ fn toggle_perkins() {
     std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
 }
 
-fn toggle_sound() {
+fn set_sound(on: bool) {
     let text = {
         let mut st = fw().state.lock().unwrap();
-        st.settings.sound ^= true;
-        st.info.sound = st.settings.sound;
+        (st.settings.sound, st.info.sound) = (on, on);
         st.cues.push(sound::Cue::SoundOn); // silent when it is off now
         st.settings.sound_text()
     };
@@ -609,12 +608,15 @@ fn bluetooth_cue(on: bool) {
     wake_main();
 }
 
-fn toggle_bluetooth() {
+fn set_bluetooth(on: bool) {
     let mut st = fw().state.lock().unwrap();
     if let Some(text) = st.no_bluetooth() {
         return st.notice(text);
     }
-    if st.bluetooth != Some(true) {
+    if st.bluetooth == Some(on) {
+        return st.notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
+    }
+    if on {
         return with_chip(&mut st, messages::BLUETOOTH_STARTING, By::User, || {
             if turn_on_bluetooth() {
                 notice(messages::BLUETOOTH_ON);
@@ -1065,10 +1067,6 @@ impl Firmware for Real {
         if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
     }
 
-    fn active(&mut self) -> Target {
-        fw().state.lock().unwrap().hosts.active()
-    }
-
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.hosts.set_connected(Target::Usb, connected);
@@ -1079,8 +1077,24 @@ impl Firmware for Real {
         pair(slot);
     }
 
-    fn toggle_bluetooth(&mut self) {
-        toggle_bluetooth();
+    fn empty_slot(&mut self) {
+        let mut st = fw().state.lock().unwrap();
+        let active = st.hosts.active();
+        let Target::Slot(slot) = active else { return st.notice(messages::NO_SLOT) };
+        if !st.hosts.empty(slot) {
+            return st.notice(&messages::slot(active.name(), messages::ALREADY_EMPTY));
+        }
+        st.save_hosts();
+        st.show(false);
+        st.connection_notice();
+    }
+
+    fn set_bluetooth(&mut self, on: bool) {
+        set_bluetooth(on);
+    }
+
+    fn set_sound(&mut self, on: bool) {
+        set_sound(on);
     }
 
     fn toggle_perkins(&mut self) {
@@ -1091,8 +1105,11 @@ impl Firmware for Real {
         match switch {
             Switch::Connection => drop(std::thread::spawn(show_connection)), // the chip may take a while
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
-            Switch::Bluetooth => toggle_bluetooth(),
-            Switch::Sound => toggle_sound(),
+            Switch::Bluetooth => {
+                let on = fw().state.lock().unwrap().bluetooth == Some(true);
+                set_bluetooth(!on);
+            }
+            Switch::Sound => set_sound(!sound_on()),
             Switch::Keyboard => toggle_perkins(),
         }
     }
