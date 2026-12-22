@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+/* What the 20-cell models and the Mantis Q40 share, from stock's DTs, which only differ in
+ * cells, volume buttons and sound. Pins measured on a BI 20X (key tester, 2026-12-22). */
+#include "bread-sama5d3-common.dtsi"
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&pinctrl {
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins>;
+
+	dumbfw {
+		/* PWMH3 on peripheral B. */
+		piezo_pins: piezo-pins {
+			atmel,pins = <AT91_PIOB 12 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
+		};
+		dumbfw_button_pins: dumbfw-button-pins {
+			atmel,pins = <AT91_PIOA 8 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
+				      AT91_PIOE 24 AT91_PERIPH_GPIO (AT91_PINCTRL_PULL_UP | AT91_PINCTRL_DEGLITCH)>;
+		};
+		/* The BQ24075 charger has no bus, only pins. PA0 (EN1) and PA1 (EN2) choose what
+		 * it may take from USB: 00 100 mA, 10 500 mA, 01 its maximum, 11 nothing. As in
+		 * stock's DT: the maximum, but not charging. */
+		dumbfw_charger_pins: dumbfw-charger-pins {
+			atmel,pins =
+				<AT91_PIOA 0 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT
+				 AT91_PIOA 1 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))
+				 AT91_PIOA 2 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))>;	/* low = charge */
+		};
+		dumbfw_wake_pins: dumbfw-wake-pins {
+			atmel,pins = <AT91_PIOA 4 AT91_PERIPH_GPIO AT91_PINCTRL_NONE
+				      AT91_PIOA 5 AT91_PERIPH_GPIO AT91_PINCTRL_NONE
+				      AT91_PIOA 14 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
+		};
+		dumbfw_quiet_pins: dumbfw-quiet-pins {
+			atmel,pins = <AT91_PIOD 15 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* held low */
+		};
+		bluetooth_pins: bluetooth-pins {
+			atmel,pins = <AT91_PIOE 25 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* power, high = on */
+				      AT91_PIOE 26 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* host wakes Bluetooth */
+				      AT91_PIOE 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* Bluetooth wakes host */
+		};
+	};
+};
+
+/* The piezo; the models with a speaker have this DT too. */
+&pwm0 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&piezo_pins>;
+};
+
+/* dumbfw finds the buttons and lines by the label. */
+/ {
+	dumbfw-buttons {
+		compatible = "gpio-keys";
+		label = "dumbfw-buttons";
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_button_pins>;
+
+		power {
+			label = "power";
+			linux,code = <KEY_POWER>;
+			gpios = <&pioA 8 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		/* Home on the Mantis; the BI 20X has no such button. */
+		ok {
+			label = "ok";
+			linux,code = <KEY_OK>;
+			gpios = <&pioE 24 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	dumbfw-wake {
+		compatible = "gpio-keys";
+		label = "dumbfw-wake";
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_wake_pins>;
+
+		cable {
+			label = "cable";
+			linux,code = <KEY_CONNECT>;
+			gpios = <&pioA 5 GPIO_ACTIVE_LOW>;
+			wakeup-source;
+		};
+
+		charging {
+			label = "charging";
+			linux,code = <KEY_BATTERY>;
+			gpios = <&pioA 4 GPIO_ACTIVE_LOW>;
+		};
+
+		/* The USB3751 on i2c0 (0x68) knows which kind of charger it is. */
+		charger-kind {
+			label = "charger kind";
+			linux,code = <KEY_PROG2>;
+			interrupts-extended = <&pioA 14 IRQ_TYPE_EDGE_FALLING>;
+		};
+	};
+};
+
+/* What a USB-C source offers: the voltage on CC1 and CC2. */
+&adc0 {
+	status = "okay";
+	pinctrl-0 = <&pinctrl_adc0_ad5 &pinctrl_adc0_ad6>;
+	atmel,adc-channels-used = <0x60>;
+	atmel,adc-vref = <3300>;
+};
+
+/* The Bluetooth side of the Realtek RTL8723DS, without RTS/CTS. */
+&usart0 {
+	status = "okay";
+	pinctrl-0 = <&pinctrl_usart0 &bluetooth_pins>;
+	atmel,use-dma-rx;
+	atmel,use-dma-tx;
+
+	bluetooth {
+		compatible = "realtek,rtl8723ds-bt";
+		enable-gpios = <&pioE 25 GPIO_ACTIVE_HIGH>;
+		device-wake-gpios = <&pioE 26 GPIO_ACTIVE_HIGH>;
+		host-wake-gpios = <&pioE 27 GPIO_ACTIVE_HIGH>;
+	};
+};

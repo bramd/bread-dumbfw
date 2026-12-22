@@ -458,7 +458,7 @@ services they ask for.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
   bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
-  PE24, `ok` in the stock DT: Home on the Mantis Q40, and on the 20-cell models not known.
+  PE24, `ok` in the stock DT: Home on the Mantis Q40; the BI 20X has no such button.
   Each model's DT (`device/dts/`) has a `gpio-keys` node with the stock DT's pins and pin
   settings. The exception is volume down on the BI 40X: keypad scan 124, code 254 in the
   key map.
@@ -486,7 +486,7 @@ services they ask for.
   blinking cursor (one cell going back and forth).
   - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
     200 V off, the sequence it already uses at shutdown. The next write turns them on.
-  - On the BI 40X it also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
+  - It also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
 - **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
@@ -764,7 +764,7 @@ Chosen:
     `device/usbc/usbc.c` does that. After a kernel panic the chip keeps its registers until
     it loses power, but at the firmware's next start it turns Rd and Rp back on if a crash
     left them off.
-- **Unused and outside-driven pins on the BI 40X** (`device/dts/bread-sama5d3_bi40.dts`), from
+- **Unused and outside-driven pins on the BI 40X** (`device/dts/`), from
   the key tester's dump of all five banks: no pull where it worked against a level set
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which

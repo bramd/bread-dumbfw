@@ -3,6 +3,10 @@
  * hardware facts come from stock's DTs, the SoC's description from upstream Linux. The
  * PMIC keeps the bootloader's settings. */
 #include "sama5d3.dtsi"
+#include <dt-bindings/input/input.h>
+/* There is no Ethernet, but without this (disabled) node the kernel silently suspends to
+ * "standby" instead of the deeper "ulp0". Stock's DTs have it too. */
+#include "sama5d3_emac.dtsi"
 
 / {
 	compatible = "braille-unlocker,sama5d3-recovery", "atmel,sama5d3", "atmel,sama5";
@@ -17,7 +21,8 @@
 		regulator-max-microvolt = <3300000>;
 		regulator-always-on;
 	};
-	/* PC9 supplies USB as well as the display's high-voltage converter. */
+	/* PC9 supplies USB as well as the display's high-voltage converter. The display driver
+	 * turns it off with the cells. */
 	vcc5v: regulator-5v {
 		compatible = "regulator-fixed";
 		regulator-name = "shared-usb-display-5v";
@@ -26,7 +31,6 @@
 		gpio = <&pioC 9 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		regulator-boot-on;
-		regulator-always-on;
 	};
 };
 
@@ -131,5 +135,30 @@
 	timer@1 {
 		compatible = "atmel,tcb-timer";
 		reg = <1>;
+	};
+};
+
+/* Pins with a level set from outside: a pull would only leak. */
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dumbfw_common_pins>;
+
+	dumbfw {
+		dumbfw_common_pins: dumbfw-common-pins {
+			atmel,pins =
+				<AT91_PIOA 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* unused, held low */
+				 AT91_PIOB 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* vibrator, driven low below */
+				 AT91_PIOC 21 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* codec data in, held low */
+		};
+	};
+};
+
+/* The vibrator's motor off for sure, as stock drives it. */
+&pioB {
+	vibrator-off {
+		gpio-hog;
+		gpios = <27 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "vibrator-off";
 	};
 };

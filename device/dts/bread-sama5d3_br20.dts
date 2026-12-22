@@ -1,23 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /dts-v1/;
 /* The 20-cell models. They share this DT: those with a piezo and those with a speaker. */
-#include "bread-sama5d3-common.dtsi"
-#include <dt-bindings/input/input.h>
-
-/* The piezo: PWMH3 on PB12, peripheral B, with pull-up, as in stock's DT. */
-&pinctrl {
-	recovery {
-		piezo_pins: piezo-pins {
-			atmel,pins = <AT91_PIOB 12 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
-		};
-	};
-};
-
-&pwm0 {
-	status = "okay";
-	pinctrl-names = "default";
-	pinctrl-0 = <&piezo_pins>;
-};
+#include "bread-sama5d3-br_qt.dtsi"
 
 /* SSC0's board wiring matches the upstream default TK/TF/TD pin group.
  * #sound-dai-cells asks upstream atmel-ssc to register its ASoC DMA DAI.
@@ -65,38 +49,25 @@
 / { model = "BR20 recovery"; };
 &braille_display { cell-count = <20>; };
 
-/* 20-cell buttons, as in the stock DT: power (PA8), OK (PE24, pulled up), volume up
- * (PB14) and down (PB15), active low, with glitch filtering. dumbfw finds them by
- * the label. */
 &pinctrl {
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &dumbfw_revision_pins>;
+
 	dumbfw {
-		dumbfw_button_pins: dumbfw-button-pins {
-			atmel,pins = <AT91_PIOA 8 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
-				      AT91_PIOE 24 AT91_PERIPH_GPIO (AT91_PINCTRL_PULL_UP | AT91_PINCTRL_DEGLITCH)
-				      AT91_PIOB 14 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
+		dumbfw_volume_pins: dumbfw-volume-pins {
+			atmel,pins = <AT91_PIOB 14 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH
 				      AT91_PIOB 15 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH>;
+		};
+		/* The board's revision, tied high on a BI 20X: a pull would only leak. */
+		dumbfw_revision_pins: dumbfw-revision-pins {
+			atmel,pins = <AT91_PIOE 1 AT91_PERIPH_GPIO AT91_PINCTRL_NONE
+				      AT91_PIOE 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
 		};
 	};
 };
 
 / {
 	dumbfw-buttons {
-		compatible = "gpio-keys";
-		label = "dumbfw-buttons";
-		pinctrl-names = "default";
-		pinctrl-0 = <&dumbfw_button_pins>;
-
-		power {
-			label = "power";
-			linux,code = <KEY_POWER>;
-			gpios = <&pioA 8 GPIO_ACTIVE_LOW>;
-		};
-
-		ok {
-			label = "ok";
-			linux,code = <KEY_OK>;
-			gpios = <&pioE 24 GPIO_ACTIVE_LOW>;
-		};
+		pinctrl-0 = <&dumbfw_button_pins &dumbfw_volume_pins>;
 
 		volume-up {
 			label = "volume up";

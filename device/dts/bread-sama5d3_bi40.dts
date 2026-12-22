@@ -2,11 +2,7 @@
 /dts-v1/;
 /* The BI 40X. */
 #include "bread-sama5d3-common.dtsi"
-#include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
-/* The BI 40X has no Ethernet, but without this (disabled) node the kernel silently
- * suspends to "standby" instead of the deeper "ulp0". Stock's DT has it too. */
-#include "sama5d3_emac.dtsi"
 
 /* SSC0's board wiring matches the upstream default TK/TF/TD pin group.
  * #sound-dai-cells asks upstream atmel-ssc to register its ASoC DMA DAI.
@@ -47,11 +43,6 @@
 
 / { model = "BI40 recovery"; };
 &braille_display { cell-count = <40>; };
-
-/* The display driver turns the 5 V off with the cells; the other models keep it on for USB. */
-&vcc5v {
-	/delete-property/ regulator-always-on;
-};
 
 /* BI 40X buttons, as in the stock DT: power (PA8) and volume up (PB14), active low,
  * with glitch filtering. dumbfw finds them by the label. */
@@ -139,30 +130,16 @@
  * all banks (2026-12-13). Without the pull they read the same, but don't leak. */
 
 &pinctrl {
-	pinctrl-names = "default";
-	pinctrl-0 = <&dumbfw_quiet_pins>;
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_quiet_pins>;
 
 	dumbfw {
 		dumbfw_quiet_pins: dumbfw-quiet-pins {
 			atmel,pins =
-				<AT91_PIOA 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* unused, held low */
-				 AT91_PIOB 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* USB-C otgCtrl, held low */
-				 AT91_PIOB 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* vibrator, driven low below */
-				 AT91_PIOC 21 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* codec data in, held low */
+				<AT91_PIOB 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* USB-C otgCtrl, held low */
 				 AT91_PIOE 2 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* board revision, tied high */
 				 AT91_PIOE 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* board revision, tied high */
 				 AT91_PIOC 15 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;	/* unused, had no pull */
 		};
-	};
-};
-
-/* The vibrator's motor off for sure, as stock drives it. */
-&pioB {
-	vibrator-off {
-		gpio-hog;
-		gpios = <27 GPIO_ACTIVE_HIGH>;
-		output-low;
-		line-name = "vibrator-off";
 	};
 };
 
