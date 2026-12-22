@@ -81,13 +81,10 @@
 	};
 
 	/* These wake the reader from deep sleep. The charger's line is an interrupt, not a
-	 * GPIO: each of its 256 us pulses is a press and release, which dumbfw reads (by the
-	 * label) to look at the charger. */
+	 * GPIO: each of its 256 us pulses is a press and release, which dumbfw reads to look
+	 * at the charger. */
 	dumbfw-wake {
-		compatible = "gpio-keys";
-		label = "dumbfw-wake";
-		pinctrl-names = "default";
-		pinctrl-0 = <&dumbfw_wake_pins>;
+		pinctrl-0 = <&dumbfw_gauge_pins &dumbfw_wake_pins>;
 
 		clock-alarm {
 			label = "clock alarm";

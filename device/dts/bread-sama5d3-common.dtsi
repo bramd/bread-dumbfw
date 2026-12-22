@@ -21,6 +21,20 @@
 		regulator-max-microvolt = <3300000>;
 		regulator-always-on;
 	};
+	/* Lines of chips that dumbfw reads itself, by the label. */
+	dumbfw-wake {
+		compatible = "gpio-keys";
+		label = "dumbfw-wake";
+		pinctrl-names = "default";
+		pinctrl-0 = <&dumbfw_gauge_pins>;
+
+		/* Low for an alert, until that is cleared. Not used yet: see `battery` in dumbfw.rs. */
+		fuel-gauge {
+			label = "fuel gauge";
+			linux,code = <KEY_PROG1>;
+			gpios = <&pioA 6 GPIO_ACTIVE_LOW>;
+		};
+	};
 	/* PC9 supplies USB as well as the display's high-voltage converter. The display driver
 	 * turns it off with the cells. */
 	vcc5v: regulator-5v {
@@ -69,6 +83,9 @@
 	dumbfw {
 		dumbfw_keypad_irq: dumbfw-keypad-irq {
 			atmel,pins = <AT91_PIOC 3 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
+		};
+		dumbfw_gauge_pins: dumbfw-gauge-pins {
+			atmel,pins = <AT91_PIOA 6 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
 		};
 	};
 };

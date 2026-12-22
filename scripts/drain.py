@@ -6,10 +6,10 @@
     uv run scripts/drain.py D:/dumbfw-log.txt
     uv run scripts/drain.py --test
 
-The firmware logs the RT9428 fuel gauge once a minute: the raw 0x02 (cell voltage) and
-0x04 (charge) words, then the reader's state as key=value. Each run of samples in one
-state gets a straight-line fit; the table adds up the runs per state. Samples with
-external power (power=Some(true)) are listed too, but don't measure drain.
+The firmware logs the RT9428 fuel gauge once a minute and when the state changes: the raw
+0x02 (cell voltage) and 0x04 (charge) words, then the reader's state as key=value. Each run
+of samples in one state gets a straight-line fit; the table adds up the runs per state.
+Samples with external power (power=Some(true)) are listed too, but don't measure drain.
 
 The gauge is voltage-based: it gives relative drain rates, not milliamps. The rates also
 change with the battery level by more than most loads do, so don't compare states within

@@ -318,7 +318,8 @@ The reader also stops by itself:
 
 ### Measuring battery drain
 
-Without a meter, the fuel gauge is the instrument. Once a minute the firmware logs a line like
+Without a meter, the fuel gauge is the instrument. Once a minute, and when
+the state changes, the firmware logs a line like
 `gauge 02=c740 04=54bf asleep=false bt=Some(true) bt_host=true pairing=false attach=0 power=Some(false) test=off`:
 the RT9428's raw cell voltage (0x02, 78.125 µV per step) and charge (0x04, 1/256 % per
 step), then the state. The gauge has no current reading (0x16, a MAX17048's CRATE, reads
@@ -334,7 +335,7 @@ so the rates change with the battery level by more than most loads do: a test th
 ended in the same state gave -86 and -55 mV/h. Use the power test for that. For real
 Bluetooth use, compare normal sessions on battery over the same stretch of charge.
 
-The next line, `wakeups/s`, lists what interrupted the CPU and how often, and the context
+Another line each minute, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
 A minute in which Bluetooth came on includes loading the chip's firmware: about 15,000
@@ -786,6 +787,8 @@ Chosen:
   each 10 s: with quiet links that was all the traffic on its serial line.
 
 Not chosen, for later:
+- **The fuel gauge on its interrupt** (PA6, in the device trees): a signal at each 1% could
+  replace the minute's read, but the charge shown would then skip values.
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
   clock that the peripherals' speeds come from would change with it.
 - **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and

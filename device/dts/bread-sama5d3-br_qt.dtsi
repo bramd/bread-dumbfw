@@ -72,10 +72,7 @@
 	};
 
 	dumbfw-wake {
-		compatible = "gpio-keys";
-		label = "dumbfw-wake";
-		pinctrl-names = "default";
-		pinctrl-0 = <&dumbfw_wake_pins>;
+		pinctrl-0 = <&dumbfw_gauge_pins &dumbfw_wake_pins>;
 
 		cable {
 			label = "cable";

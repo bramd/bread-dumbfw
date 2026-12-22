@@ -1168,6 +1168,8 @@ fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>)
 }
 
 /// The RT9428 fuel gauge works like a MAX17048: its SOC register is in 1/256 %.
+/// It could also signal each change of 1% (KEY_PROG1 of `WAKE_NAME`), as in stock: write 0 to
+/// 0x0a, then set 0x40 and clear 0x20 in 0x0c, at the start and after each signal.
 fn battery(gauge: Option<&File>) -> Option<u16> {
     gauge.and_then(|f| sys::i2c_read_word(f, 4))
 }
@@ -1667,6 +1669,7 @@ fn main() {
     let mut cpu_load: Option<Arc<AtomicBool>> = None;
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
+    let mut last_state = None;
     let (mut confirm_down, mut confirm_since) = (false, 0.0);
     let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
@@ -2072,23 +2075,26 @@ fn main() {
             t.sample(now(), gauge_word(0x02));
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage. Each minute, or one per step while the power test switches a load.
+        // voltage. Each minute and when the state changes, or one per step while the power test
+        // switches a load.
         let switching = power_test.as_ref().is_some_and(|t| t.load().is_some());
-        if is_reader && (step_over || minute && !switching) {
-            let (asleep, bt, bt_host, pairing) = {
-                let st = fw().state.lock().unwrap();
-                let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
-                (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing())
-            };
+        let state = {
+            let st = fw().state.lock().unwrap();
+            let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
+            (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing(), last_attach, last_power)
+        };
+        let state_changed = last_state.replace(state) != Some(state);
+        if gauge.is_some() && (step_over || (minute || state_changed) && !switching) {
+            let (asleep, bt, bt_host, pairing, attach, power) = state;
             let label = power_test.as_ref().map_or("off", |t| t.label());
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
-            if gauge.is_some() {
-                let word = |reg| gauge_word(reg).map_or("----".into(), |v| format!("{v:04x}"));
-                say!(
-                    "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={last_attach} power={last_power:?} test={label}",
-                    word(0x02), word(0x04)
-                );
-            }
+            let word = |reg| gauge_word(reg).map_or("----".into(), |v| format!("{v:04x}"));
+            say!(
+                "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={attach} power={power:?} test={label}",
+                word(0x02), word(0x04)
+            );
+        }
+        if is_reader && (step_over || minute && !switching) {
             say(&wakeups.report(now()));
         }
         if let Some(t) = power_test.as_mut().filter(|_| step_over) {
