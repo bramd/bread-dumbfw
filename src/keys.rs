@@ -114,7 +114,8 @@ pub trait Firmware {
     /// `calls`: the active slot's device may be called again for it.
     fn key_down(&mut self, calls: bool) -> (bool, bool);
     /// The same for power, pressed at `time`: the only key that wakes cells it has switched off.
-    fn power_key_down(&mut self, time: f64) -> (bool, bool);
+    /// And from when it counts as held.
+    fn power_key_down(&mut self, time: f64) -> (bool, bool, f64);
     fn cells_off(&mut self);
     /// Whether a pairing was going on; it isn't any more.
     fn stop_pairing(&mut self) -> bool;
@@ -293,9 +294,9 @@ impl Keys {
         if down {
             self.block(fw);
             let stopped = fw.stop_pairing();
-            let (asleep, view_changed) = fw.power_key_down(time);
+            let (asleep, view_changed, since) = fw.power_key_down(time);
             self.view_changed |= view_changed;
-            self.power = Some((time, stopped || asleep));
+            self.power = Some((since, stopped || asleep));
         } else if let Some((since, woke)) = self.power.take() {
             if time - since >= HOLD {
                 self.asked = Some(Held::PowerOff); // let go before the main loop asked
@@ -421,6 +422,7 @@ mod tests {
     struct Fake {
         calls: u32,
         asleep: bool,
+        back_at: f64,  // the end of the last deep sleep
         pairing: bool,
         keyboard_off: bool,
         takes: bool, // as with a message or the status line on the cells
@@ -434,8 +436,8 @@ mod tests {
             self.calls += calls as u32;
             (std::mem::take(&mut self.asleep), false)
         }
-        fn power_key_down(&mut self, _: f64) -> (bool, bool) {
-            (std::mem::take(&mut self.asleep), false)
+        fn power_key_down(&mut self, time: f64) -> (bool, bool, f64) {
+            (std::mem::take(&mut self.asleep), false, time.max(self.back_at))
         }
         fn cells_off(&mut self) {
             self.did.push("cells off".into());
@@ -782,6 +784,21 @@ mod tests {
         k.release_all(&mut fw);
         assert_eq!(k.held(&mut fw, 3.9 + HOLD), None);
         assert_eq!(k.held(&mut fw, 4.0 + HOLD), Some(Held::PowerOff));
+    }
+
+    #[test]
+    fn a_short_press_that_ends_deep_sleep_does_not_switch_off() {
+        // Slept from 480 to 1000: the press has the time from before, its release the new one.
+        let (mut k, mut fw) = (keys(), Fake { back_at: 1000.0, asleep: true, ..Fake::default() });
+        key(&mut k, &mut fw, POWER, true, 480.0);
+        assert_eq!(k.held(&mut fw, 1000.1), None);
+        key(&mut k, &mut fw, POWER, false, 1000.2);
+        assert_eq!(k.held(&mut fw, 1000.3), None);
+        // Held on, it still does.
+        fw.asleep = true;
+        key(&mut k, &mut fw, POWER, true, 480.0);
+        assert_eq!(k.held(&mut fw, 1000.0 + HOLD), Some(Held::PowerOff));
+        assert!(fw.did.is_empty());
     }
 
     #[test]

@@ -1029,9 +1029,9 @@ impl Firmware for Real {
         (st.sleep.asleep(), st.activity())
     }
 
-    fn power_key_down(&mut self, time: f64) -> (bool, bool) {
+    fn power_key_down(&mut self, time: f64) -> (bool, bool, f64) {
         let mut st = fw().state.lock().unwrap();
-        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake())
+        (st.sleep.asleep() || st.sleep.while_waking(time), st.wake(), st.sleep.held_from(time))
     }
 
     fn stop_pairing(&mut self) -> bool {

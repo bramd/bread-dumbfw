@@ -104,6 +104,12 @@ impl Sleep {
         pressed < self.back_at
     }
 
+    /// From when a press of power counts as held. The kernel adds the time of a deep sleep to
+    /// its clock only while waking, so the press that woke the reader seems older than that sleep.
+    pub fn held_from(&self, pressed: f64) -> f64 {
+        pressed.max(self.back_at)
+    }
+
     /// The user turns the cells off; returns whether they were still awake.
     pub fn turn_off(&mut self, now: f64) -> bool {
         self.by_user = true;
@@ -236,6 +242,7 @@ mod tests {
         assert!(s.turn_off(1.0) && s.deep_due(181.0));
         s.back(1000.0);
         assert!(s.while_waking(999.8) && s.while_waking(999.9) && !s.while_waking(1000.1));
+        assert_eq!((s.held_from(700.0), s.held_from(1000.1)), (1000.0, 1000.1));
         assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
     }
 }
