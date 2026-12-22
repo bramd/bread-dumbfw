@@ -480,8 +480,8 @@ services they ask for.
   - A device's name is only taken once it has connected with its key: anyone can send a name
     with a paired device's address.
 - **Status lines:** `src/status.rs` has the text, `Shared` in `dumbfw.rs` decides what is
-  on the cells. The cells are written when their content changes, and each second while the
-  clock shows or pairing.
+  on the cells. The cells are written when their content changes, and each second only while
+  the clock shows or while pairing.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth).
   - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
@@ -769,9 +769,9 @@ Chosen:
   from outside (PA3, PB2, PC21 pulled up but low; PE2, PE3 pulled down but high), the
   vibrator (PB27) driven low instead of pulled up against its driver, and PC15, which
   floated, pulled up.
-- **The main loop** sleeps until an event or its next timer: each second while the clock
-  shows or pairing, otherwise up to 10 s (the watchdog, 30 s); a quarter of a second only while
-  USB or a charger is settling. A stick for the log is noticed through the
+- **The main loop** sleeps until an event or its next timer: each second only while the
+  clock shows or while pairing, otherwise up to 10 s (the watchdog, 30 s); a quarter of a
+  second only while USB or a charger is settling. A stick for the log is noticed through the
   kernel's device messages (uevents), not by looking.
 - **The Bluetooth thread** sleeps until its own next timer, or until the firmware wants
   something else (a slot, pairing, a key press). It still looks every quarter of a
