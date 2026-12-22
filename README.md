@@ -182,7 +182,7 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
        role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
        BI 40X, whose USB-C port dumbfw makes device only.
      - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
-       connected, ⠑⢄ and ⡠⠊ in turn while pairing. At start it is ⣀⣀ until the chip is ready.
+       connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
      - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
        full, ⣀⣀ not plugged in.
    - `2026-09-29   14:51:43`: local date and time, dashes when unknown.
@@ -218,11 +218,12 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
-   - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all.
+   - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all. Volume up held for
+     2 s switches it on, volume down off, in both views.
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
-   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume down,
-     released within 2 s, does the same in both views.
+   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume up
+     switches it on, Home with volume down off, in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
@@ -238,15 +239,18 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too, when
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
-   - **To pair, hold Home with command 1 to 5 for 2 s**, or Home with volume down for the
-     active slot (on USB that does nothing). The slot's old device is removed, `bt4 pairing`
-     shows for 3 s, and then the status line with, say, `bt4   ⠑⢄`. On the PC, add a Bluetooth
+   - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
+     then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth
      device and choose `Brailliant BI 40X` with the serial number; there is no code to
-     compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
-     minutes without a device, stops it: `pairing stopped`. A long low note says pairing has
-     started, and comes back softly every 10 s while it lasts; three notes in minor say it
-     stopped without a device, also when Bluetooth goes off. With Bluetooth off it only says
-     `bluetooth off`.
+     compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
+     device, if any, go. Any key or button, or 3 minutes without a device, stops it:
+     `pairing stopped`, and the connection from before is back. A long low note says pairing
+     has started, and comes back softly every 10 s while it lasts; three notes in minor say
+     it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
+     says `bluetooth off`.
+   - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
+     can't connect until it is paired again. Otherwise `bt1 already empty`, or on USB
+     `no slot in use`.
    - **Devices paired in stock** work here too. The first time, while there is no slots file
      yet, the firmware takes over the five most recently connected, the last one in `bt1`;
      the reader still starts on USB. After that each firmware keeps its own keys: a device
@@ -659,10 +663,11 @@ under **Home, volume and power** above.
 | Home | status line or braille | 3 s: back to stock |
 | Home + one space bar | Perkins keyboard on or off | |
 | Home + command 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
-| Home + command 6 | USB | |
-| Home + volume down | Bluetooth on or off | 2 s: pair the active slot |
-| Home + volume up | | 2 s: upgrade from the stick |
-| Volume up, volume down | next, previous connection | |
+| Home + command 6 | USB | 2 s: empty the active slot |
+| Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
+| Home + volume down | Bluetooth off | |
+| Volume up | next connection | 2 s: sound on |
+| Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
 
 - What is held acts as soon as its time has passed; the release then does nothing more.

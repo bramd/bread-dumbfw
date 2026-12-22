@@ -46,8 +46,10 @@ enum Action {
     Perkins,
     Select(Target),
     Pair(usize),
-    PairActive,
-    Bluetooth,
+    /// The active slot.
+    Empty,
+    Bluetooth(bool),
+    Sound(bool),
     /// The next or previous connection.
     Step(bool),
     /// For the main loop.
@@ -75,14 +77,14 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
     let (released, held) = match *codes {
         [HOME_CODE] => (Some(Status), Some((Ask(Held::Exit), EXIT_HOLD))),
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
-        [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth), Some((PairActive, HOLD))),
-        [HOME_CODE, VOLUME_UP_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
+        [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), None),
+        [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
         [HOME_CODE, key] if COMMAND_KEYS.contains(&key) => match Target::nth((key - COMMAND_KEYS.start()) as usize)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
-            Target::Usb => (Some(Select(Target::Usb)), None),
+            Target::Usb => (Some(Select(Target::Usb)), Some((Empty, HOLD))),
         },
-        [VOLUME_DOWN_CODE] => (Some(Step(false)), None),
-        [VOLUME_UP_CODE] => (Some(Step(true)), None),
+        [VOLUME_DOWN_CODE] => (Some(Step(false)), Some((Sound(false), HOLD))),
+        [VOLUME_UP_CODE] => (Some(Step(true)), Some((Sound(true), HOLD))),
         _ => return None,
     };
     Some(Chord { released, held, since })
@@ -127,11 +129,12 @@ pub trait Firmware {
     fn select(&mut self, target: Target, settle: bool);
     /// The next or previous connection, for the volume keys.
     fn step(&mut self, up: bool) -> Target;
-    fn active(&mut self) -> Target;
     /// A PC came or left: whether USB is the active connection, and whether it takes over.
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool);
     fn pair(&mut self, slot: usize);
-    fn toggle_bluetooth(&mut self);
+    fn empty_slot(&mut self);
+    fn set_bluetooth(&mut self, on: bool);
+    fn set_sound(&mut self, on: bool);
     fn toggle_perkins(&mut self);
     fn switch(&mut self, switch: Switch);
     /// A key that isn't part of a chord went down.
@@ -215,13 +218,12 @@ impl Keys {
                 fw.pair(slot);
                 self.other_view(fw);
             }
-            // On USB there is nothing to pair.
-            Action::PairActive => {
-                if let Target::Slot(slot) = fw.active() {
-                    self.act(fw, Action::Pair(slot));
-                }
+            Action::Empty => {
+                fw.empty_slot();
+                self.other_view(fw);
             }
-            Action::Bluetooth => fw.toggle_bluetooth(),
+            Action::Bluetooth(on) => fw.set_bluetooth(on),
+            Action::Sound(on) => fw.set_sound(on),
             Action::Step(up) => {
                 let target = fw.step(up);
                 // Looks for the device once the slot's name has gone, so passing a slot wakes nothing.
@@ -463,17 +465,20 @@ mod tests {
         fn step(&mut self, _: bool) -> Target {
             Target::Usb
         }
-        fn active(&mut self) -> Target {
-            Target::Slot(0)
-        }
         fn usb_connected(&mut self, _: bool, _: bool) -> (bool, bool) {
             (true, false)
         }
         fn pair(&mut self, slot: usize) {
             self.did.push(format!("pair {slot}"));
         }
-        fn toggle_bluetooth(&mut self) {
-            self.did.push("bluetooth".into());
+        fn empty_slot(&mut self) {
+            self.did.push("empty".into());
+        }
+        fn set_bluetooth(&mut self, on: bool) {
+            self.did.push(format!("bluetooth {on}"));
+        }
+        fn set_sound(&mut self, on: bool) {
+            self.did.push(format!("sound {on}"));
         }
         fn toggle_perkins(&mut self) {
             self.did.push("perkins".into());
@@ -554,8 +559,10 @@ mod tests {
             (&[HOME, COMMAND1], "select bt1 false"),
             (&[HOME, SPACE], "perkins"),
             (&[HOME, COMMAND6], "select usb false"),
-            (&[HOME, VOLUME_DOWN], "bluetooth"),
-            (&[VOLUME_DOWN, HOME], "bluetooth"),
+            (&[HOME, VOLUME_DOWN], "bluetooth false"),
+            (&[VOLUME_DOWN, HOME], "bluetooth false"),
+            (&[HOME, VOLUME_UP], "bluetooth true"),
+            (&[VOLUME_UP, HOME], "bluetooth true"),
             (&[VOLUME_UP], "select usb true"),
         ] {
             assert_eq!(chord(scans), (vec![does.into()], vec![]), "{scans:?}");
@@ -806,10 +813,11 @@ mod tests {
         for (scans, time, does) in [
             (&[HOME][..], EXIT_HOLD - 0.1, "show true"),
             (&[HOME, COMMAND1], HOLD - 0.1, "select bt1 false"),
-            (&[HOME, VOLUME_DOWN], HOLD - 0.1, "bluetooth"),
-            (&[HOME, COMMAND6], 9.0, "select usb false"),
+            (&[HOME, VOLUME_DOWN], 9.0, "bluetooth false"),
+            (&[HOME, VOLUME_UP], HOLD - 0.1, "bluetooth true"),
+            (&[HOME, COMMAND6], HOLD - 0.1, "select usb false"),
             (&[HOME, SPACE], 9.0, "perkins"),
-            (&[VOLUME_UP], 9.0, "select usb true"),
+            (&[VOLUME_UP], HOLD - 0.1, "select usb true"),
         ] {
             let (mut k, mut fw) = (keys(), Fake::default());
             scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 0.0));
@@ -845,7 +853,7 @@ mod tests {
             assert_eq!(k.due(), f64::INFINITY, "{scans:?}: once");
         }
         // Nothing to wait for, so a stuck key keeps nothing awake.
-        for scans in [&[DOT1][..], &[VOLUME_UP], &[HOME, SPACE], &[HOME, COMMAND1, DOT1]] {
+        for scans in [&[DOT1][..], &[HOME, VOLUME_DOWN], &[HOME, SPACE], &[HOME, COMMAND1, DOT1]] {
             let (mut k, mut fw) = (keys(), Fake::default());
             scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
             assert_eq!(k.due(), f64::INFINITY, "{scans:?}");
@@ -869,24 +877,23 @@ mod tests {
 
     #[test]
     fn chords_held_long_enough_act_before_their_release() {
-        for second in [COMMAND1, VOLUME_DOWN] {
+        for (scans, does, asks) in [
+            (&[HOME, COMMAND1][..], &["pair 0"][..], None),
+            (&[HOME, COMMAND6], &["empty"], None),
+            (&[HOME, VOLUME_UP], &[], Some(Held::Upgrade)),
+            (&[VOLUME_UP, HOME], &[], Some(Held::Upgrade)),
+            (&[VOLUME_DOWN], &["sound false"], None),
+            (&[VOLUME_UP], &["sound true"], None),
+        ] {
             let (mut k, mut fw) = (keys(), Fake::default());
-            key(&mut k, &mut fw, HOME, true, 0.0);
-            key(&mut k, &mut fw, second, true, 0.1);
-            k.held(&mut fw, HOLD);
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 0.1));
+            assert_eq!(k.held(&mut fw, HOLD), None);
             assert!(fw.did.is_empty(), "too early: {:?}", fw.did);
-            k.held(&mut fw, 0.1 + HOLD);
-            k.held(&mut fw, 0.3 + HOLD);
-            key(&mut k, &mut fw, second, false, 4.0);
-            key(&mut k, &mut fw, HOME, false, 4.1);
-            assert_eq!(fw.did, ["pair 0"]);
+            assert_eq!(k.held(&mut fw, 0.1 + HOLD), asks);
+            assert_eq!(k.held(&mut fw, 0.3 + HOLD), None, "once");
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, 4.0));
+            assert_eq!(fw.did, does);
         }
-        let (mut k, mut fw) = (keys(), Fake::default());
-        key(&mut k, &mut fw, HOME, true, 0.0);
-        key(&mut k, &mut fw, VOLUME_DOWN, true, 0.1);
-        k.held(&mut fw, 1.0);
-        key(&mut k, &mut fw, VOLUME_DOWN, false, 1.1);
-        assert_eq!(fw.did, ["bluetooth"]);
     }
 
     #[test]
@@ -905,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn volume_up_steps_when_released_and_with_home_in_either_order_is_the_upgrade_chord() {
+    fn volume_steps_when_released_but_not_with_home() {
         let (mut k, mut fw) = (keys(), Fake::default());
         key(&mut k, &mut fw, VOLUME_UP, true, 0.0);
         assert!(fw.did.is_empty());
@@ -920,14 +927,8 @@ mod tests {
             key(&mut k, &mut fw, VOLUME_UP, false, 1.5);
             assert_eq!(k.held(&mut fw, 1.5 + HOLD), None);
             key(&mut k, &mut fw, HOME, false, 1.6);
-            assert!(fw.did.is_empty(), "no step, no status: {:?}", fw.did);
+            assert_eq!(std::mem::take(&mut fw.did), ["bluetooth true"], "no step, no status");
         }
-        key(&mut k, &mut fw, HOME, true, 2.0);
-        key(&mut k, &mut fw, VOLUME_UP, true, 2.1);
-        assert_eq!(k.held(&mut fw, 2.2 + HOLD), Some(Held::Upgrade));
-        assert_eq!(k.held(&mut fw, 2.5 + HOLD), None, "once");
-        key(&mut k, &mut fw, HOME, false, 6.0);
-        assert!(fw.did.is_empty());
     }
 
     #[test]
