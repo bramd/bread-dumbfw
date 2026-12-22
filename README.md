@@ -239,14 +239,14 @@ The built-in key map is the BI 40X's, recorded on a real reader. For other model
    - **Volume up and down** go round `bt1` to `bt5` and `usb`, empty slots too, when
      released. The reader only looks for the slot's device once its name has gone after 3 s,
      so going past a slot wakes nothing. Home with a command key looks at once.
-   - **To pair, hold Home with command 1 to 5 for 2 s**. The slot's old device is removed,
-     `bt4 pairing` shows for 3 s, and then the status line with, say, `bt4   ⠑⢄`. On the PC,
-     add a Bluetooth device and choose `Brailliant BI 40X` with the serial number; there is no code to
-     compare. `paired: ` and the device's name show for 3 s. Any key or button, or 3
-     minutes without a device, stops it: `pairing stopped`. A long low note says pairing has
-     started, and comes back softly every 10 s while it lasts; three notes in minor say it
-     stopped without a device, also when Bluetooth goes off. With Bluetooth off it only says
-     `bluetooth off`.
+   - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
+     then the status line with, say, `bt4   ⠑⢄`. On the PC, add a Bluetooth device and choose
+     `Brailliant BI 40X` with the serial number; there is no code to compare. `paired: ` and
+     the device's name show for 3 s. Only then does the slot's old device, if any, go. Any
+     key or button, or 3 minutes without a device, stops it: `pairing stopped`. A long low
+     note says pairing has started, and comes back softly every 10 s while it lasts; three
+     notes in minor say it stopped without a device, also when Bluetooth goes off. With
+     Bluetooth off it only says `bluetooth off`.
    - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
      can't connect until it is paired again. Otherwise `bt1 already empty`, or on USB
      `no slot in use`.

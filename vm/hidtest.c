@@ -865,6 +865,23 @@ static void phone_test(int buttons)
     phone("phone");
     check(shows(PC, 10000), "and pairs again", NULL);
 
+    /* The old device stays until another has paired. */
+    home_command(1, 2300);
+    check_says("bt1 pairing", 1000);
+    check(shows(SLOT(BT1, "⠑⢄", "⣮⣵"), 6000), "pairing with a device connected", NULL);
+    tap(KEYBOARD_KEY, 50);
+    check_says("pairing stopped", 2000);
+    check(shows(PC, 5000), "stopped: still the old device", NULL);
+    home_command(1, 2300);
+    check_says("bt1 pairing", 1000);
+    phone("phone2");
+    check(shows(P2, 10000), "another device takes its place", NULL);
+    check(logs(log, "an unknown device link ended", 3000), "the old one is disconnected", NULL);
+    home_command(1, 2300);
+    check_says("bt1 pairing", 1000);
+    phone("phone");
+    check(shows(PC, 10000), "and the first again", NULL);
+
     /* A second device, one connection at a time. */
     home_command(3, 2300);
     check_says("bt3 pairing", 1000);
@@ -1339,7 +1356,7 @@ static void slots_test(int buttons)
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     sleep_ms(3500);
-    check_shows(SLOT(BT4, "⡇⣀", "⣮⣵"), "slot 4 is empty, and the key did nothing else");
+    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 still has its device, and the key did nothing else");
     home_command(5, 2300);
     check_says("bt5 pairing", 1000);
     check(shows(SLOT(BT5, "⠑⢄", "⣮⣵"), 5000), "pairing slot 5", NULL);

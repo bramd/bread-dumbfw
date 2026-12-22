@@ -168,9 +168,9 @@ impl Hosts {
         self.look_from = look_from;
     }
 
-    /// The device to look for now, if any.
+    /// The device to look for now, if any: not while pairing.
     pub fn wanted_address(&self, now: f64) -> Option<&str> {
-        self.active_address().filter(|_| now >= self.look_from)
+        self.active_address().filter(|_| now >= self.look_from && self.pairing.is_none())
     }
 
     /// Name of the device in the active slot; None for USB.
@@ -281,10 +281,9 @@ impl Hosts {
         host.output.is_new(&host.cells)
     }
 
-    /// The slot becomes the active one, and loses the device it had.
+    /// The slot becomes the active one, and keeps its device until another has paired.
     pub fn start_pairing(&mut self, slot: usize, now: f64) {
         self.select(Target::Slot(slot));
-        self.empty(slot);
         self.pairing = Some((slot, now + PAIRING_TIME));
     }
 
@@ -335,6 +334,7 @@ impl Hosts {
         self.devices[slot] = Some(Device::new(address, name));
         self.keys.retain(|k| k.0 != address);
         self.keys.push((address.into(), key));
+        self.forget_keys();
         true
     }
 
@@ -636,16 +636,14 @@ mod tests {
         let mut h = with_devices(&[3, 4]);
         h.set_connected(Slot(3), true);
         h.start_pairing(3, 10.0);
-        assert_eq!((h.active(), h.connected(Slot(3)), h.bluetooth(true)), (Slot(3), false, Bluetooth::Pairing));
+        assert_eq!((h.active(), h.connected(Slot(3)), h.bluetooth(true)), (Slot(3), true, Bluetooth::Pairing));
         assert!(!h.pairing_due(189.0) && h.pairing_due(190.0));
         assert!(h.stop_pairing() && !h.stop_pairing() && !h.pairing_due(190.0));
-        assert_eq!(h.bluetooth(true), Bluetooth::On); // the old device is gone
-        assert!(h.devices[4].is_some()); // but not from another slot
-        assert!(!h.paired(A, "PC", KEY)); // too late
-        assert!(h.devices[3].is_none());
-        assert_eq!(h.device_name(), Some("empty"));
+        assert_eq!(h.bluetooth(true), Bluetooth::Connected); // still the old device
+        assert!(!h.paired(B, "PC", KEY)); // too late
+        assert_eq!(h.slot_of(B), None);
         h.start_pairing(3, 200.0);
-        assert!(h.paired(A, " Zoë's\nphone ", KEY));
+        assert!(h.paired(B, " Zoë's\nphone ", KEY));
         assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
     }
@@ -692,8 +690,14 @@ mod tests {
         assert_eq!(h.device_name(), Some("laptop"));
         h.remove_device(A);
         assert_eq!((known(&h), h.connected(Slot(0)), h.slot_of(A)), (vec![B.to_string()], false, None));
+        // The old device goes once another has paired, and isn't looked for meanwhile.
+        h.set_device_connected(B, true, 60.0);
         h.start_pairing(1, 0.0);
-        assert!(h.keys().is_empty());
+        assert_eq!((known(&h), h.wanted_address(60.0)), (vec![B.to_string()], None));
+        assert!(h.stop_pairing() && h.wanted_address(60.0) == Some(B));
+        h.start_pairing(1, 0.0);
+        assert!(h.paired(A, "PC", KEY));
+        assert_eq!((known(&h), h.slot_of(B), h.connected(Slot(1))), (vec![A.to_string()], None, false));
         // Without a key, or with a damaged one, there is nothing to connect with.
         let odd = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} ABC 7 0\nkey {B} {} 7 0\n", "00".repeat(16)));
         assert_eq!((odd.active_address(), odd.keys().len()), (None, 0));

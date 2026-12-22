@@ -203,7 +203,7 @@ impl Shared {
 
     /// Whether the cells and keys are the host's, not the status line's.
     fn host_view(&self) -> bool {
-        self.hosts.connected(self.hosts.active()) && !self.on_status
+        self.hosts.connected(self.hosts.active()) && !self.on_status && !self.hosts.pairing()
     }
 
     /// Another view: the active host's, or the status, which always starts at its first line.
@@ -999,7 +999,7 @@ impl Firmware for Real {
         (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
     }
 
-    /// Empties the slot and waits for a device to pair with it. Bluetooth must be on.
+    /// Waits for a device to pair with the slot. Bluetooth must be on.
     fn pair(&mut self, slot: usize) {
         let mut st = fw().state.lock().unwrap();
         if let Some(text) = st.no_bluetooth() {
