@@ -252,7 +252,7 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
             ("Speaker Channel Switch", On),
             ("Speaker L Playback Switch", On),
             ("Speaker R Playback Switch", On),
-            ("Speaker Playback Volume", Int(22)),
+            ("Speaker Playback Volume", Int(30)), // -1.5 dB, as in stock's sound profile
             ("Class D SPK Ratio Control", Item("2.33x")),
         ],
         _ => &[
