@@ -21,49 +21,32 @@
 #define USBC_DISABLE_RD_RP	0x04
 
 struct usbc {
-	struct i2c_adapter *bus;
+	struct i2c_client chip;	/* never registered: only the bus and the address */
 	struct notifier_block notify;
 };
 
-static int usbc_read(struct usbc *u, u8 reg)
-{
-	union i2c_smbus_data d;
-	int r = i2c_smbus_xfer(u->bus, USBC_TUSB320, 0, I2C_SMBUS_READ, reg, I2C_SMBUS_BYTE_DATA, &d);
-
-	return r < 0 ? r : d.byte;
-}
-
-static int usbc_write(struct usbc *u, u8 reg, u8 value)
-{
-	union i2c_smbus_data d = { .byte = value };
-
-	return i2c_smbus_xfer(u->bus, USBC_TUSB320, 0, I2C_SMBUS_WRITE, reg, I2C_SMBUS_BYTE_DATA, &d);
-}
-
 /* A failed read counts as unattached: nothing to wait for. */
-static bool usbc_attached(struct usbc *u)
+static bool usbc_attached(struct i2c_client *chip)
 {
-	int s = usbc_read(u, USBC_REG_STATUS);
-
-	return s > 0 && s >> 6;
+	return i2c_smbus_read_byte_data(chip, USBC_REG_STATUS) >= 0x40;
 }
 
 static int usbc_notify(struct notifier_block *nb, unsigned long event, void *cmd)
 {
-	struct usbc *u = container_of(nb, struct usbc, notify);
-	int control = usbc_read(u, USBC_REG_CONTROL), t = usbc_read(u, USBC_REG_TERMINATION), i;
+	struct i2c_client *chip = &container_of(nb, struct usbc, notify)->chip;
+	int control = i2c_smbus_read_byte_data(chip, USBC_REG_CONTROL);
+	int t = i2c_smbus_read_byte_data(chip, USBC_REG_TERMINATION), i;
 
 	if (control >= 0 && (control & USBC_MODE_MASK) == USBC_MODE_UFP) {
 		/* The mode only changes while unattached: let go of a cable first. */
-		if (t >= 0 && usbc_attached(u) &&
-		    !usbc_write(u, USBC_REG_TERMINATION, t | USBC_DISABLE_RD_RP))
-			for (i = 0; i < 20 && usbc_attached(u); i++)
+		if (t >= 0 && usbc_attached(chip) &&
+		    !i2c_smbus_write_byte_data(chip, USBC_REG_TERMINATION, t | USBC_DISABLE_RD_RP))
+			for (i = 0; i < 20 && usbc_attached(chip); i++)
 				msleep(50);
-		usbc_write(u, USBC_REG_CONTROL, control & 0xc0);
+		i2c_smbus_write_byte_data(chip, USBC_REG_CONTROL, control & 0xc0);
 	}
-	t = usbc_read(u, USBC_REG_TERMINATION);
 	if (t >= 0)
-		usbc_write(u, USBC_REG_TERMINATION, t & ~USBC_DISABLE_RD_RP);
+		i2c_smbus_write_byte_data(chip, USBC_REG_TERMINATION, t & ~USBC_DISABLE_RD_RP);
 	return NOTIFY_DONE;
 }
 
@@ -79,14 +62,15 @@ static int usbc_probe(struct platform_device *pdev)
 		of_node_put(np);
 		return -ENOMEM;
 	}
-	u->bus = of_get_i2c_adapter_by_node(np);
+	u->chip.addr = USBC_TUSB320;
+	u->chip.adapter = of_get_i2c_adapter_by_node(np);
 	of_node_put(np);
-	if (!u->bus)
+	if (!u->chip.adapter)
 		return -EPROBE_DEFER;
 	u->notify.notifier_call = usbc_notify;
 	ret = devm_register_reboot_notifier(&pdev->dev, &u->notify);
 	if (ret)
-		i2c_put_adapter(u->bus);
+		i2c_put_adapter(u->chip.adapter);
 	return ret;
 }
 

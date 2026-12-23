@@ -98,7 +98,7 @@
 	/delete-property/ dma-names;
 	/* The controller pulls PC3 low while any key is down (measured on the BI 40X), as in
 	 * stock's DT for all three models: it wakes the driver, which polls only while keys are
-	 * in use instead of every 20 ms. */
+	 * in use. */
 	keypad@8 {
 		compatible = "braille-unlocker,keypad";
 		reg = <8>;

@@ -27,7 +27,7 @@ static inline int bread_frame(const unsigned char *src, unsigned int length,
     return cells * stride;
 }
 
-/* Only physical confirmation keys are needed in this recovery environment. */
+/* The key that confirms an upgrade; the firmware reads the rest as scans. */
 static inline unsigned int bread_confirm_code(unsigned int model,
                                                unsigned int scan)
 {
@@ -38,36 +38,4 @@ static inline unsigned int bread_confirm_code(unsigned int model,
     return 0;
 }
 
-static inline unsigned int bread_event_code(unsigned int model, unsigned int scan)
-{
-    unsigned int code;
-    if (model > 2 || !scan || scan > 127)
-        return 0;
-    code = bread_confirm_code(model, scan);
-    return code ? code : 240; /* KEY_UNKNOWN: another physical key cancels. */
-}
-
-/* Bus callbacks return zero on a complete transfer, negative on any error.
- * No events read here may reach input_report_key: they predate opening the gate.
- * The bound also rejects a controller whose FIFO never empties. */
-static inline int bread_discard_pending(unsigned int version, void *context,
-                                       int (*count)(void *),
-                                       int (*read_fifo)(void *, unsigned char *, unsigned int),
-                                       int (*reset_fifo)(void *))
-{
-    unsigned int round;
-    unsigned char discarded[16];
-    if (version > 4)
-        return reset_fifo(context) < 0 ? -1 : 0;
-    for (round = 0; round < 16; round++) {
-        int pending = count(context);
-        if (pending < 0 || pending > 255)
-            return -1;
-        if (!pending)
-            return 0;
-        if (read_fifo(context, discarded, pending < 16 ? pending : 16) < 0)
-            return -1;
-    }
-    return -1;
-}
 #endif
