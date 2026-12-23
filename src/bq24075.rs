@@ -4,6 +4,7 @@
 //! change comes as an event.
 
 use crate::charging::{charge_facts, Charge};
+use crate::usb3751::{self, Source};
 use crate::{cc, sys};
 use std::fs::File;
 
@@ -19,6 +20,9 @@ pub struct Bq24075 {
     limit_ma: u16,
     /// As last logged; None without a source, Some(None) for an offer that says nothing.
     last_offer: Option<Option<u16>>,
+    source_chip: Option<File>,
+    /// What the cable leads to, once known.
+    source: Option<Source>,
 }
 
 impl Bq24075 {
@@ -28,7 +32,14 @@ impl Bq24075 {
         if limit_pins.is_none() {
             crate::say("cannot drive PA0 and PA1: the input limit stays 500 mA");
         }
-        Some(Self { lines: crate::open_input(crate::WAKE_NAME)?, limit_pins, limit_ma: DEFAULT_MA, last_offer: None })
+        Some(Self {
+            lines: crate::open_input(crate::WAKE_NAME)?,
+            limit_pins,
+            limit_ma: DEFAULT_MA,
+            last_offer: None,
+            source_chip: usb3751::open(),
+            source: None,
+        })
     }
 
     /// As the USB-C chip of the BI 40X says it: nothing attached, or we are the device.
@@ -48,12 +59,13 @@ impl Bq24075 {
         let charge = self.charge();
         let mut facts = charge_facts(charge, full);
         if charge.is_some_and(|c| c.power) {
+            facts.extend(self.source.map(|s| s.name.into()));
             facts.push(format!("limit {} mA", self.limit_ma));
         }
         facts
     }
 
-    /// Sets the input limit to what the USB-C source offers.
+    /// Sets the input limit to what the source offers over USB-C or can give by its kind.
     pub fn step(&mut self, attached: i32) -> Vec<String> {
         let mut log = Vec::new();
         let mut offer = None;
@@ -65,10 +77,16 @@ impl Bq24075 {
                 log.push(format!("charger: USB-C offers {offer}, CC lines at {lines:?} mV"));
             }
             self.last_offer = Some(offer);
+            if let Some(source) = self.source_chip.as_ref().and_then(usb3751::read) {
+                if self.source != Some(source) {
+                    log.push(format!("charger: on {}, {} mA", source.name, source.ma));
+                }
+                self.source = Some(source);
+            }
         } else {
-            self.last_offer = None;
+            (self.last_offer, self.source) = (None, None);
         }
-        let want = limit_for(offer);
+        let want = limit_for(offer.max(self.source.map(|s| s.ma)));
         if want != self.limit_ma && self.set_limit(want == MAX_MA) {
             log.push(format!("charger: input limit {} -> {want} mA", self.limit_ma));
             self.limit_ma = want;

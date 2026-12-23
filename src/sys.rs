@@ -176,6 +176,7 @@ pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
+pub const KEY_PROG2: u16 = 149;
 pub const KEY_CONNECT: u16 = 218;
 pub const KEY_BATTERY: u16 = 236;
 pub const KEY_OK: u16 = 0x160;

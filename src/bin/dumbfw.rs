@@ -1680,7 +1680,7 @@ fn main() {
         let mut charger_changed = false;
         if p[5].revents != 0 {
             match charger_irq.as_mut().map(dumbfw::read_events) {
-                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && matches!(e.code, sys::KEY_CONNECT | sys::KEY_BATTERY)),
+                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && matches!(e.code, sys::KEY_CONNECT | sys::KEY_BATTERY | sys::KEY_PROG2)),
                 // Then each minute, as without it.
                 Some(Err(e)) if e.kind() != std::io::ErrorKind::WouldBlock => {
                     say!("charger: interrupt lost: {e}");

@@ -22,7 +22,7 @@ What is here:
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
-| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, and the fuel gauge | `cargo test`; BI 40X; the BQ24075 and `cc.rs` not yet on a reader |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075 and `cc.rs` on a BI 20X; `usb3751.rs` not yet on a reader |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
@@ -218,7 +218,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
    - The power symbol: `no external power`, or whether it charges and with how much current,
      the kind of power source, its voltage and the input limit. Other models than the BI 40X
-     only show whether it charges and the input limit.
+     show no current or voltage.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
@@ -652,11 +652,15 @@ services they ask for.
     change and each minute with power.
 - **Charger of the other models:** a BQ24075, with pins only.
   - It takes at most 500 mA, for the reader and its battery together, or 1500 mA, its
-    maximum, when the USB-C source offers 1.5 or 3 A.
+    maximum, when the USB-C source offers 1.5 or 3 A, or the USB3751 finds a charger, a
+    charging port or Apple's 2.1 or 2.4 A charger.
   - Without a USB-C chip, the SoC's ADC measures that offer as the voltage on CC1 and CC2, with
     stock's limits: from 0.25 V 500 mA, from 0.66 V 1.5 A, from 1.23 V 3 A.
-  - PA5 low is a cable, PA4 low is charging. Both are lines of the wake-up device, so
-    dumbfw reads them, and the offer, when they change, and each minute.
+  - The USB3751 looks at the data lines by itself when power appears. At 1500 mA the BQ24075
+    doesn't back off for a weak charger.
+  - PA5 low is a cable, PA4 low is charging, and PA14 pulses when the USB3751 is done. All
+    are lines of the wake-up device, so dumbfw reads all this when they change, and each
+    minute.
 - **Fuel gauge:** the RT9428 is read over `/dev/i2c-0` like a MAX17048 (charge in register
   0x04, in 1/256 %), read only, and scaled by 1.17 like stock's `CapacityScaling`: stock shows
   100% at a raw 86%. Stock's driver has no other calibration. The whole register is used, so
@@ -774,7 +778,8 @@ Chosen:
     its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
   DT). Both, and the battery, are also read each minute; battery and charger also when the
-  status line appears. The other models' cable and charger work the same way (PA5, PA4).
+  status line appears. The other models' cable and charger work the same way (PA5, PA4,
+  PA14).
   - The USB-C chip interrupts when it changes. Its interrupt is cleared and checked, as its
     datasheet asks, and its line is read through the GPIO character device.
   - The charger interrupts when it finds a source and sets its own input limit, power comes
