@@ -731,13 +731,18 @@ Once started, the CPU is busy only a few percent of the time, so what counts is 
 it idles and how often it is woken. Suspend is a separate matter (#12).
 
 Chosen:
-- **Only the CPU stops when idle (WFI), the memory never sleeps while running.** Don't turn
-  on `CONFIG_CPU_IDLE`: memory sleep is buggy on the SAMA5D3.
+- **The CPU stops when idle (WFI), and the memory sleeps in the pauses.** The DDR controller
+  puts it in power-down after 64 clocks (0.5 µs) without use, and wakes it for the next.
+  `let_ram_sleep` in `src/sys.rs` sets this once, at the start. A restart clears it; the
+  kernel restores it after deep sleep.
+  - Waking takes about 70 to 85 ns, measured on the BI 40X.
+  - Not measured yet: the power it saves, and deep sleep with this setting.
+  - Leave `CONFIG_CPU_IDLE` off. On its own it puts the memory in power-down around every idle
+    period, without a timeout, and then writes by DMA get lost: in 5 minutes of reading the
+    image from the eMMC, 22 of 918 reads had up to 16 bytes of zeros. With this setting
+    instead, none of 944.
   - Automatic self-refresh is broken (erratum 59.4.3 in the datasheet).
-  - The kernel's lighter variant, DDR power-down, loses writes by DMA: on the BI 40X up to 1
-    in 60 reads of the image from the eMMC had 16 or 32 bytes of zeros, none without it.
-  - Deep sleep is something else: nothing uses the memory then.
-  - The log has a line an hour with the share of time idle, deep sleep left out.
+  - The log has a line an hour with the share of time the CPU is idle, deep sleep left out.
 - **The system timer on a TC block**, as in stock's DT. It fires only when a timer is due, so
   the kernel goes tickless when idle (`NO_HZ_IDLE`). The PIT alone ticks every 10 ms, also
   when idle, and is too coarse to measure an idle period.

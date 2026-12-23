@@ -1489,6 +1489,9 @@ fn main() {
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     if is_reader {
         dumbfw::reader_init();
+        if let Err(e) = sys::let_ram_sleep() {
+            say!("the RAM stays awake: {e}");
+        }
         // The BI 40X's codec driver needs 0.4 s to start, so it is a module: loading it
         // here, in the background, means the kernel didn't wait for it before init.
         std::thread::spawn(sound::load_drivers);
