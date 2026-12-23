@@ -19,6 +19,13 @@
 		audio-cpu = <&ssc0>;
 		audio-codec = <&recovery_da7213>;
 	};
+
+	/* Always on; its voltages aren't known. */
+	codec_supply: regulator-codec {
+		compatible = "regulator-fixed";
+		regulator-name = "codec";
+		regulator-always-on;
+	};
 };
 
 &pinctrl {
@@ -37,6 +44,9 @@
 		pinctrl-0 = <&audio_mclk_pins>;
 		clocks = <&pmc PMC_TYPE_SYSTEM 8>;
 		clock-names = "mclk";
+		VDDA-supply = <&codec_supply>;
+		VDDIO-supply = <&codec_supply>;
+		VDDMIC-supply = <&codec_supply>;
 		/* Use the existing 12 MHz oscillator, without changing MCK/PLLA.
 		 * The codec's PLL makes 48 kHz of it, and gives the clocks to the SSC.
 		 */

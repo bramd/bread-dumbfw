@@ -68,6 +68,7 @@
 	eeprom@50 {
 		compatible = "atmel,24c01";
 		reg = <0x50>;
+		vcc-supply = <&vcc3v3>;
 		read-only;
 	};
 };
