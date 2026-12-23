@@ -109,15 +109,11 @@ pub fn open_watchdog() -> Option<File> {
 /// Leaves SHDW_MR, which the power button wakes through, as it is. Returns only on failure.
 pub fn power_off() -> io::Error {
     sync();
-    let mem = match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem") {
-        Ok(m) => m,
+    let p = match map_page(0xfffff000) {
+        Ok(p) => p,
         Err(e) => return e,
     };
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_WRITE, libc::MAP_SHARED, mem.as_raw_fd(), 0xfffff000u32 as libc::off_t) };
-    if p == libc::MAP_FAILED {
-        return io::Error::last_os_error();
-    }
-    unsafe { (p as *mut u32).add(0xe10 / 4).write_volatile(0xa500_0001) }; // SHDW_CR: key, SHDW
+    unsafe { p.add(0xe10 / 4).write_volatile(0xa500_0001) }; // SHDW_CR: key, SHDW
     crate::msleep(1000);
     io::Error::new(io::ErrorKind::TimedOut, "still running 1 s after SHDW_CR")
 }
@@ -143,15 +139,30 @@ pub fn read_ddrc() -> io::Result<(u32, u32, u32)> {
     Ok((r[0], r[1], r[2]))
 }
 
+/// Has the DDR controller put the RAM in power-down after 64 clocks (0.5 us) without use.
+/// Lasts until a restart.
+pub fn let_ram_sleep() -> io::Result<()> {
+    let p = map_page(0xffffe000)?;
+    unsafe {
+        let lpr = p.add(0xa1c / 4);
+        lpr.write_volatile(lpr.read_volatile() & !0x3003 | 0x1002); // TIMEOUT 1, LPCB 2
+        libc::munmap(p.cast(), 4096);
+    }
+    Ok(())
+}
+
+/// Maps one page of physical memory.
+fn map_page(page: u32) -> io::Result<*mut u32> {
+    let mem = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
+    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
+    if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
+}
+
 /// Reads 32-bit registers at the given offsets in one page of physical memory.
 fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let mem = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
-    if p == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-    let values = offsets.iter().map(|off| unsafe { (p as *const u32).add(off / 4).read_volatile() }).collect();
-    unsafe { libc::munmap(p, 4096) };
+    let p = map_page(page)?;
+    let values = offsets.iter().map(|off| unsafe { p.add(off / 4).read_volatile() }).collect();
+    unsafe { libc::munmap(p.cast(), 4096) };
     Ok(values)
 }
 
