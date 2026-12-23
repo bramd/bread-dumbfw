@@ -18,7 +18,7 @@
 		};
 		/* The BQ24075 charger has no bus, only pins. PA0 (EN1) and PA1 (EN2) choose what
 		 * it may take from USB: 00 100 mA, 10 500 mA, 01 its maximum, 11 nothing.
-		 * 500 mA, as a PC may give no more; dumbfw turns charging on. */
+		 * 500 mA, as a PC may give no more, until dumbfw knows the USB-C offer. */
 		dumbfw_charger_pins: dumbfw-charger-pins {
 			atmel,pins =
 				<AT91_PIOA 0 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))
@@ -96,12 +96,13 @@
 	};
 };
 
-/* What a USB-C source offers: the voltage on CC1 and CC2. */
+/* What a USB-C source offers: the voltage on CC1 and CC2 (src/cc.rs). */
 &adc0 {
 	status = "okay";
 	pinctrl-0 = <&pinctrl_adc0_ad5 &pinctrl_adc0_ad6>;
 	atmel,adc-channels-used = <0x60>;
 	atmel,adc-vref = <3300>;
+	atmel,adc-sleep-mode;	/* off between readings; stock leaves it on */
 };
 
 /* The Bluetooth side of the Realtek RTL8723DS, without RTS/CTS. */

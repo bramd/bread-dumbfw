@@ -2,7 +2,8 @@
 //! The charger, whichever the model has.
 
 use crate::bq25895::{self, Control};
-use crate::{bq24075, sys};
+use crate::bq24075::Bq24075;
+use crate::sys;
 use std::fs::File;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,55 +30,53 @@ pub enum ChargerChip {
     /// On I2C: the BI 40X.
     Bq25895(File, Control),
     /// Only lines, the cable's too: the other models.
-    Bq24075(File),
+    Bq24075(Bq24075),
 }
-
-use ChargerChip::*;
 
 impl ChargerChip {
     pub fn open(bi40x: bool) -> Option<Self> {
         if bi40x {
-            sys::i2c_open("i2c@f0014000", 0x6a).map(|chip| Bq25895(chip, Control::default()))
+            sys::i2c_open("i2c@f0014000", 0x6a).map(|chip| Self::Bq25895(chip, Control::default()))
         } else {
-            crate::open_input(crate::WAKE_NAME).map(Bq24075)
+            Bq24075::open().map(Self::Bq24075)
         }
     }
 
     pub fn charge(&self) -> Option<Charge> {
         match self {
-            Bq25895(chip, _) => sys::i2c_read_byte(chip, bq25895::REG_STATUS).map(bq25895::charge),
-            Bq24075(lines) => bq24075::charge(lines),
+            Self::Bq25895(chip, _) => sys::i2c_read_byte(chip, bq25895::REG_STATUS).map(bq25895::charge),
+            Self::Bq24075(chip) => chip.charge(),
         }
     }
 
     /// The cable as the TUSB320 has it, for the models without one.
     pub fn attached(&self) -> i32 {
         match self {
-            Bq25895(..) => -1,
-            Bq24075(lines) => bq24075::attached(lines),
+            Self::Bq25895(..) => -1,
+            Self::Bq24075(chip) => chip.attached(),
         }
     }
 
     /// `full`: charging is held off until the battery needs it again.
     pub fn facts(&self, full: bool) -> Vec<String> {
         match self {
-            Bq25895(chip, _) => bq25895::facts(|reg| sys::i2c_read_byte(chip, reg), full),
-            Bq24075(_) => charge_facts(self.charge(), full),
+            Self::Bq25895(chip, _) => bq25895::facts(|reg| sys::i2c_read_byte(chip, reg), full),
+            Self::Bq24075(chip) => chip.facts(full),
         }
     }
 
-    /// See `Control::step`. The BQ24075's input limit is set in the device tree.
+    /// Has the input limit follow the USB-C offer; returns lines for the log.
     pub fn step(&mut self, now: f64, tusb: (i32, Option<u8>), minute: bool, interrupt: bool) -> Vec<String> {
         match self {
-            Bq25895(chip, control) => control.step(&mut I2cChip(chip), now, tusb, minute, interrupt),
-            Bq24075(_) => Vec::new(),
+            Self::Bq25895(chip, control) => control.step(&mut I2cChip(chip), now, tusb, minute, interrupt),
+            Self::Bq24075(chip) => chip.step(tusb.0),
         }
     }
 
     pub fn due(&self) -> f64 {
         match self {
-            Bq25895(_, control) => control.due(),
-            Bq24075(_) => f64::INFINITY,
+            Self::Bq25895(_, control) => control.due(),
+            Self::Bq24075(_) => f64::INFINITY,
         }
     }
 }

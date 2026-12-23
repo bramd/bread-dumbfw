@@ -6,6 +6,7 @@ pub mod bluez;
 mod bq24075;
 pub mod bq25895;
 pub mod bthid;
+mod cc;
 pub mod charging;
 pub mod clock;
 pub mod emmc;
