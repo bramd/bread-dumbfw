@@ -1,0 +1,54 @@
+# Built-in key map for the Mantis Q40, from the table in stock 2.6. Home is a button, not here.
+# scan  code  name (251: Fn; keyboard keys: HID usage + 120)
+1 80 routing1
+2 81 routing2
+3 82 routing3
+4 83 routing4
+5 84 routing5
+6 85 routing6
+7 86 routing7
+8 87 routing8
+9 88 routing9
+10 89 routing10
+11 90 routing11
+12 91 routing12
+13 92 routing13
+14 93 routing14
+15 94 routing15
+16 95 routing16
+17 96 routing17
+18 97 routing18
+19 98 routing19
+20 99 routing20
+21 100 routing21
+22 101 routing22
+23 102 routing23
+24 103 routing24
+25 104 routing25
+26 105 routing26
+27 106 routing27
+28 107 routing28
+29 108 routing29
+30 109 routing30
+31 110 routing31
+32 111 routing32
+33 112 routing33
+34 113 routing34
+35 114 routing35
+36 115 routing36
+37 116 routing37
+38 117 routing38
+39 118 routing39
+40 119 routing40
+56 150 1
+57 151 2
+58 152 3
+59 153 4
+60 154 5
+61 155 6
+68 162 backspace
+109 251 fn
+119 20 thumb next
+120 19 thumb right
+121 18 thumb left
+122 17 thumb previous

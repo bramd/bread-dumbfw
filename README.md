@@ -672,6 +672,8 @@ under **Home, volume and power** above.
 | Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
+| Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
+| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |

@@ -15,6 +15,12 @@ pub const VOLUME_DOWN_CODE: u8 = 254;
 pub const VOLUME_UP_CODE: u8 = 253;
 /// Nor is power, a GPIO button.
 pub const POWER_CODE: u8 = 252;
+/// Nor is Fn, on the Mantis.
+pub const FN_CODE: u8 = 251;
+/// A keyboard key in the key map is its HID usage plus this: after the routing keys.
+pub const KEYBOARD: u8 = 120;
+const DIGIT1_CODE: u8 = KEYBOARD + 0x1e;
+const BACKSPACE_CODE: u8 = KEYBOARD + 0x2a;
 /// The keypad's scan codes are below this; the GPIO buttons get the ones above.
 pub const KEYPAD_SCANS: usize = 128;
 const SCANS: usize = KEYPAD_SCANS + 4;
@@ -32,10 +38,15 @@ pub fn thumb_forward(code: u8) -> Option<bool> {
 pub const ROUTING_KEYS: std::ops::RangeInclusive<u8> = 80..=119;
 /// HumanWare codes of command keys 1 to 6.
 pub const COMMAND_KEYS: std::ops::RangeInclusive<u8> = 11..=16;
-/// What a key chooses with Home: command 1 to 6, or dots 1 to 6 as not every model has those.
-fn target(code: u8) -> Option<Target> {
-    let keys = if COMMAND_KEYS.contains(&code) { COMMAND_KEYS } else { DOTS };
-    Target::nth(code.checked_sub(*keys.start())? as usize)
+/// What a key chooses with Fn: 1 to 6. With Home: command 1 to 6, or dots 1 to 6 as not every
+/// model has those.
+fn target(with: u8, code: u8) -> Option<Target> {
+    let first = match with {
+        FN_CODE => DIGIT1_CODE,
+        _ if COMMAND_KEYS.contains(&code) => *COMMAND_KEYS.start(),
+        _ => *DOTS.start(),
+    };
+    Target::nth(code.checked_sub(first)? as usize)
 }
 /// A combination held this long does its other action at once, and power switches off.
 const HOLD: f64 = 2.0;
@@ -84,7 +95,9 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
         [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), None),
         [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
-        [HOME_CODE, key] => match target(key)? {
+        [FN_CODE] => (None, None),
+        [FN_CODE, BACKSPACE_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
+        [with @ (HOME_CODE | FN_CODE), key] => match target(with, key)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
             Target::Usb => (Some(Select(Target::Usb)), Some((Empty, HOLD))),
         },
@@ -180,7 +193,7 @@ impl Default for Keys {
 
 /// Whether the host never gets this key.
 fn ours(code: u8) -> bool {
-    matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE)
+    matches!(code, HOME_CODE | VOLUME_UP_CODE | VOLUME_DOWN_CODE | FN_CODE)
 }
 
 impl Keys {
@@ -321,8 +334,8 @@ impl Keys {
         if !codes.iter().any(|&c| ours(c)) {
             return true;
         }
-        // The host already has what came before Home, except for a volume key.
-        if last == HOME_CODE && !codes.iter().all(|&c| ours(c)) {
+        // The host already has what came before Home or Fn, except for a volume key.
+        if matches!(last, HOME_CODE | FN_CODE) && !codes.iter().all(|&c| ours(c)) {
             return false;
         }
         codes.sort_by(|a, b| b.cmp(a));
@@ -375,7 +388,7 @@ impl Keys {
         }
         if !down {
             self.chord_done(fw, time);
-            if code == HOME_CODE {
+            if matches!(code, HOME_CODE | FN_CODE) {
                 self.block(fw); // the rest of its chord
             }
         }
@@ -421,6 +434,10 @@ mod tests {
     const SPACE2: usize = 7;
     const COMMAND2: usize = 8;
     const COMMAND6: usize = 9;
+    const FN: usize = 10;
+    const DIGIT1: usize = 11;
+    const DIGIT6: usize = 12;
+    const BACKSPACE: usize = 13;
     const VOLUME_UP: usize = KEYPAD_SCANS;
     const POWER: usize = KEYPAD_SCANS + 1;
 
@@ -512,6 +529,7 @@ mod tests {
         (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
         (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[POWER]) = (VOLUME_DOWN_CODE, SPACE_CODE, POWER_CODE);
         (k.map[COMMAND2], k.map[COMMAND6]) = (COMMAND_KEYS.start() + 1, *COMMAND_KEYS.end());
+        (k.map[FN], k.map[DIGIT1], k.map[DIGIT6], k.map[BACKSPACE]) = (FN_CODE, DIGIT1_CODE, DIGIT1_CODE + 5, BACKSPACE_CODE);
         k
     }
 
@@ -569,6 +587,8 @@ mod tests {
             (&[HOME, VOLUME_UP], "bluetooth true"),
             (&[VOLUME_UP, HOME], "bluetooth true"),
             (&[VOLUME_UP], "select usb true"),
+            (&[FN, DIGIT1], "select bt1 false"),
+            (&[FN, DIGIT6], "select usb false"),
         ] {
             assert_eq!(chord(scans), (vec![does.into()], vec![]), "{scans:?}");
             // Any other key makes it nothing. Only one that comes first reaches the host.
@@ -579,7 +599,7 @@ mod tests {
                 assert_eq!(chord(&more), expected, "{more:?}");
             }
         }
-        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN]] {
+        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[FN, BACKSPACE], &[FN, DOT2], &[HOME, DIGIT1], &[HOME, FN]] {
             assert_eq!(chord(scans), (vec![], vec![]), "{scans:?}");
         }
         assert_eq!(chord(&[COMMAND1, HOME]), (vec!["release all".into()], vec![*COMMAND_KEYS.start()]));
@@ -595,6 +615,20 @@ mod tests {
                 key(&mut k, &mut fw, scan, down, 0.0);
             }
             assert_eq!((fw.did.concat().as_str(), fw.saw.len()), (does, 0), "dot {dot}");
+        }
+    }
+
+    #[test]
+    fn fn_with_a_key_held() {
+        for (scan, asked, does) in [(BACKSPACE, Some(Held::Upgrade), ""), (DIGIT1, None, "pair 0"), (DIGIT6, None, "empty")] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            key(&mut k, &mut fw, FN, true, 0.0);
+            key(&mut k, &mut fw, scan, true, 1.0);
+            assert_eq!(k.held(&mut fw, 2.9), None);
+            assert_eq!(k.held(&mut fw, 3.0), asked);
+            key(&mut k, &mut fw, scan, false, 3.1);
+            key(&mut k, &mut fw, FN, false, 3.2);
+            assert_eq!((fw.did.concat().as_str(), k.held(&mut fw, 9.0), fw.saw.len()), (does, None, 0));
         }
     }
 

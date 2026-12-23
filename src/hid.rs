@@ -3,7 +3,7 @@
 //! use it (report layouts from BRLTTY's brldefs-hw.h), the standard braille display
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
-use crate::keys::{COMMAND_KEYS, DOTS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
 
 pub const REP_CAPS: u8 = 1;
 pub const REP_SETTINGS: u8 = 2;
@@ -222,11 +222,12 @@ pub fn caps_report(cells: usize) -> [u8; CAPS_SIZE] {
     r
 }
 
-/// The codes of all held keys, `pressed` being a hold count per HumanWare code.
+/// The codes of all held keys, `pressed` being a hold count per HumanWare code. Not a
+/// keyboard's.
 pub fn keys_report(pressed: &[u8; 256]) -> [u8; 1 + KEYS_PAYLOAD] {
     let mut r = [0u8; 1 + KEYS_PAYLOAD];
     r[0] = REP_KEYS;
-    let held = (1..256).filter(|&c| pressed[c] > 0);
+    let held = (1..usize::from(KEYBOARD)).filter(|&c| pressed[c] > 0);
     for (slot, code) in r[1..].iter_mut().zip(held) {
         *slot = code as u8;
     }
@@ -275,7 +276,7 @@ pub fn ffs_strings() -> Vec<u8> {
 }
 
 /// Key map lines: `<scan> <code> [name]`. Codes 1-255; 255 is Home, the exit key,
-/// and 254 volume down.
+/// 254 volume down and 251 Fn; a keyboard key is its HID usage plus 120.
 pub fn parse_keymap(text: &str) -> ([u8; 128], usize) {
     let mut map = [0u8; 128];
     let mut n = 0;
@@ -324,6 +325,7 @@ mod tests {
         pressed[2] = 1;
         pressed[10] = 2;
         pressed[81] = 1;
+        pressed[150] = 1; // 1 on a keyboard: not in it
         assert_eq!(keys_report(&pressed).to_vec(), golden(0, "keys"));
     }
 

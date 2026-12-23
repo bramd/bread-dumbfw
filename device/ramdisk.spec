@@ -21,5 +21,6 @@ file /usr/sbin/fw_printenv @WORK@/fw_printenv 0755 0 0
 slink /usr/sbin/fw_setenv fw_printenv 0777 0 0
 file /etc/dumbfw/keymap-bi40.txt @TOP@/device/keymap-bi40.txt 0644 0 0
 file /etc/dumbfw/keymap-bi20.txt @TOP@/device/keymap-bi20.txt 0644 0 0
+file /etc/dumbfw/keymap-qt40.txt @TOP@/device/keymap-qt40.txt 0644 0 0
 # Where U-Boot keeps the two copies of its environment.
 file /etc/fw_env.config @TOP@/device/fw_env.config 0644 0 0

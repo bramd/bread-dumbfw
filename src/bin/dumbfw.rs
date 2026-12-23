@@ -35,6 +35,7 @@ mod usb;
 
 const KEYMAP_BI40: &str = "/etc/dumbfw/keymap-bi40.txt";
 const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
+const KEYMAP_QT40: &str = "/etc/dumbfw/keymap-qt40.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
 /// This long after starting, a PC that was there all along doesn't take over from the
@@ -1496,7 +1497,11 @@ fn main() {
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
     let model = pick_model(arg("--model").as_deref());
-    let built_in = if model.eeprom == "_HWBI20" { KEYMAP_BI20 } else { KEYMAP_BI40 };
+    let built_in = match model.eeprom {
+        "_HWBI20" => KEYMAP_BI20,
+        "_APHQT40" | "_HWQT40" => KEYMAP_QT40,
+        _ => KEYMAP_BI40,
+    };
     let mut keymap_path = arg("--keymap").unwrap_or_else(|| built_in.into());
 
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
