@@ -8,7 +8,7 @@
 //! As PID 1 on the reader it also does the init duties; as a normal program (the QEMU test)
 //! it only bridges the gadget.
 
-use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_KEYBOARD, REP_STANDARD};
+use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_KEYBOARD, REP_MEDIA, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::bluez;
@@ -76,7 +76,7 @@ struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by the key map's code (two space bars share 10)
     usb_asleep: bool,   // the host suspended the bus
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
-    last_key_reports: Vec<(String, Vec<u8>)>, // the last of those: braille, then keyboard
+    last_key_reports: Vec<(String, Vec<u8>)>, // the last of those: braille, keyboard, volume keys
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cues: Vec<sound::Cue>, // for the main loop to play
@@ -240,6 +240,7 @@ impl Shared {
             let _ = fw().braille.send(self.usb_keys_report());
             if let Some(keyboard) = &fw().keyboard {
                 let _ = keyboard.send(hid::keyboard_report(&self.usb_keys()));
+                let _ = fw().media.send(hid::media_report(&self.usb_keys()));
             }
         }
     }
@@ -262,7 +263,8 @@ impl Shared {
         if let Some(address) = to {
             let mut reports = vec![(address.clone(), hid::keys_in(self.protocol_of(&address), &self.pressed, cells()))];
             if fw().keyboard.is_some() {
-                reports.push((address, hid::keyboard_report(&self.pressed)));
+                reports.push((address.clone(), hid::keyboard_report(&self.pressed)));
+                reports.push((address, hid::media_report(&self.pressed)));
             }
             // A key that isn't in a report changes nothing for the host: the same report
             // again isn't sent, as a host might take it for a new press.
@@ -426,6 +428,7 @@ struct Fw {
     // The reports for USB. No keyboard if the key map has none.
     braille: mpsc::Sender<Vec<u8>>,
     keyboard: Option<mpsc::Sender<Vec<u8>>>,
+    media: mpsc::Sender<Vec<u8>>,
     product: &'static str,
 }
 
@@ -627,6 +630,7 @@ impl bthid::Reader for Bluetooth {
                 Some(hid::keys_in(protocol, &fw().state.lock().unwrap().bluetooth_keys(address), cells()))
             }
             (1, REP_KEYBOARD) if fw().keyboard.is_some() => Some(hid::keyboard_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
+            (1, REP_MEDIA) if fw().keyboard.is_some() => Some(hid::media_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
             (3, REP_STANDARD) => Some(standard_feature()),
             _ => {
                 say_seldom!("bluetooth: report {id} of kind {kind} not supported");
@@ -1467,8 +1471,9 @@ fn main() {
     let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let (braille, braille_reports) = mpsc::channel();
     let (keyboard, keyboard_reports) = mpsc::channel();
+    let (media, media_reports) = mpsc::channel();
     let keyboard = keys.map.iter().any(|&c| (KEYBOARD..=*MODIFIERS.end()).contains(&c)).then_some(keyboard);
-    let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, product: model.product });
+    let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, media, product: model.product });
     // "NLS eReader Humanware" is one cell too long for its 20.
     let name = model.product.trim_end_matches(" Humanware");
     {
@@ -1520,6 +1525,7 @@ fn main() {
     std::thread::spawn(|| usb::in_thread(1, braille_reports));
     if fw().keyboard.is_some() {
         std::thread::spawn(|| usb::in_thread(3, keyboard_reports));
+        std::thread::spawn(|| usb::in_thread(3, media_reports));
     }
     let tusb = if is_reader && model.is_bi40x() { Tusb320::open() } else { None };
     if tusb.as_ref().is_some_and(Tusb320::take_back) {
@@ -2097,9 +2103,9 @@ mod tests {
     fn keyboard_and_braille_reports() {
         const DOT1: u8 = 2;
         const A: u8 = KEYBOARD + 4;
-        let ((braille, _), (keyboard, usb)) = (mpsc::channel(), mpsc::channel());
+        let ((braille, _), (keyboard, usb), (media, usb_media)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
         let fake = || Shared::new(Settings::default(), Sleep::new(None, None, 0.0));
-        let _ = FW.set(Fw { state: Mutex::new(fake()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), product: "" });
+        let _ = FW.set(Fw { state: Mutex::new(fake()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
         let mut st = fake();
         for (slot, address) in ["one", "two"].into_iter().enumerate() {
             st.hosts.start_pairing(slot, 0.0);
@@ -2108,22 +2114,25 @@ mod tests {
         st.hosts.select(Target::Slot(0));
         let sent = |st: &mut Shared| std::mem::take(&mut st.key_reports).into_iter().map(|(to, r)| (to, r[0], r[1..].iter().any(|&b| b != 0))).collect::<Vec<_>>();
         let expect = |to: &str, id, down| (to.to_string(), id, down);
-        // The first time both, so that the device knows of each what is down.
+        // The first time all, so that the device knows of each what is down.
         st.count_key(A, true);
-        assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, true)]);
+        assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, true), expect("one", REP_MEDIA, false)]);
         st.count_key(DOT1, true);
         assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, true)]);
         st.count_key(A, false);
         assert_eq!(sent(&mut st), [expect("one", REP_KEYBOARD, false)]);
         st.count_key(A, true);
         sent(&mut st);
+        st.count_key(248, true);
+        st.count_key(248, false);
+        assert_eq!(sent(&mut st), [expect("one", REP_MEDIA, true), expect("one", REP_MEDIA, false)]);
         // Another slot: the device that has keys down gets both released.
         st.hosts.select(Target::Slot(1));
         st.pressed = [0; 256];
         st.send_bluetooth_keys();
         assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, false)]);
         st.count_key(A, true);
-        assert_eq!(sent(&mut st), [expect("two", hid::REP_KEYS, false), expect("two", REP_KEYBOARD, true)]);
+        assert_eq!(sent(&mut st), [expect("two", hid::REP_KEYS, false), expect("two", REP_KEYBOARD, true), expect("two", REP_MEDIA, false)]);
         st.count_key(A, false);
         assert_eq!(sent(&mut st), [expect("two", REP_KEYBOARD, false)]);
         // USB: only while it is connected, awake and in use, and every change in order.
@@ -2137,6 +2146,8 @@ mod tests {
             st.count_key(code, down);
         }
         assert_eq!(usb.try_iter().map(|r| [r[2], r[3]]).collect::<Vec<_>>(), [[5, 0], [4, 5], [4, 0], [0, 0]]);
+        st.count_key(250, true);
+        assert_eq!(usb_media.try_iter().last().unwrap(), [REP_MEDIA, 4]);
         assert!(st.key_reports.is_empty());
     }
 

@@ -449,7 +449,8 @@ services they ask for.
   choose its standard driver.
 - **The Mantis's keyboard** is an ordinary HID keyboard with stock's descriptor, report ID
   0x10: Ctrl, Shift, Alt and Windows, and up to 8 other keys. Which character a key gives is
-  up to the host's layout. Over USB it is interface 1, IN 3.
+  up to the host's layout. Our volume keys follow as report ID 0x11. Over USB it is
+  interface 1, IN 3.
 - **USB endpoints** IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry. The
   VM patches `dummy_hcd` so it can hand out those numbers. The reader's `atmel_usba` gives
   them too: NVDA works on a BI 40X.
@@ -694,8 +695,9 @@ under **Home, volume and power** above.
 - All other keys go to the host as they go down and up.
 - On the Mantis, Fn makes some keys another one for the host, as in stock: left, right, up and
   down are Home, End, Page Up and Page Down; F9 to F12 are Insert, Print Screen, Scroll Lock
-  and Pause; right Ctrl is the Application key. Press Fn first. Any other key goes there
-  unchanged, also with Fn down.
+  and Pause; right Ctrl is the Application key. Not in stock: F1 to F3 are the host's mute,
+  volume down and volume up. Press Fn first. Any other key goes there unchanged, also with
+  Fn down.
 
 ### Boot time
 

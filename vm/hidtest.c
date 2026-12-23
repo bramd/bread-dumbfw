@@ -1460,7 +1460,8 @@ static void mantis_test(void)
         KEY_LEFTCTRL, 0 /* Fn */, KEY_LEFTMETA, KEY_LEFTALT, KEY_SPACE, KEY_RIGHTALT, KEY_RIGHTCTRL,
         KEY_LEFT, KEY_UP, KEY_DOWN, KEY_RIGHT};
     static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END},
-        {50, KEY_INSERT}, {51, KEY_SYSRQ}, {52, KEY_SCROLLLOCK}, {53, KEY_PAUSE}, {114, KEY_COMPOSE}};
+        {50, KEY_INSERT}, {51, KEY_SYSRQ}, {52, KEY_SCROLLLOCK}, {53, KEY_PAUSE}, {114, KEY_COMPOSE},
+        {42, KEY_MUTE}, {43, KEY_VOLUMEDOWN}, {44, KEY_VOLUMEUP}};
     enum { A = 84, FN = 109, THUMB_LEFT = 121 };
     char detail[32];
     int kbd = host_keyboard(), g, n, p;
