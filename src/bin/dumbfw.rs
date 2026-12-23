@@ -1225,7 +1225,7 @@ fn gauge_words(gauge: Option<&Rt9428>) -> String {
 }
 
 /// Until power, a cable or the clock wakes the reader. The keypad must be closed.
-fn deep_sleep(rtc: &File, gauge: Option<&Rt9428>) {
+fn deep_sleep(gauge: Option<&Rt9428>) {
     feed_watchdog();
     let no_sleep = || {
         // Not over and over: each try takes Bluetooth down.
@@ -1240,11 +1240,10 @@ fn deep_sleep(rtc: &File, gauge: Option<&Rt9428>) {
     if let Err(e) = cells_power_off() {
         say!("cells_off failed: {e}");
     }
-    // At least every hour, for the battery.
-    let minutes = fw().state.lock().unwrap().sleep.off_in(now()).map_or(60, |s| (s / 60.0) as u32 + 1).min(60);
-    say!("deep sleep: gauge {}, up to {minutes} min", gauge_words(gauge));
+    let seconds = suspend::sleep_for(fw().state.lock().unwrap().sleep.off_in(now()));
+    say!("deep sleep: gauge {}, up to {seconds} s", gauge_words(gauge));
     feed_watchdog();
-    let slept = suspend::suspend(rtc, minutes);
+    let slept = suspend::suspend(seconds);
     feed_watchdog();
     say!("deep sleep: gauge {}, slept {slept:?}", gauge_words(gauge));
     if slept.is_err() {
@@ -1253,9 +1252,9 @@ fn deep_sleep(rtc: &File, gauge: Option<&Rt9428>) {
     fw().state.lock().unwrap().sleep.back(now());
 }
 
-/// Asked by a file on the stick: each part of going to sleep by itself, and then 1 to 2
-/// minutes for real. The log is saved before each, to show where the reader hung.
-fn test_deep_sleep(rtc: &File, gauge: Option<&Rt9428>) {
+/// Asked by a file on the stick: each part of going to sleep by itself, and then a
+/// minute for real. The log is saved before each, to show where the reader hung.
+fn test_deep_sleep(gauge: Option<&Rt9428>) {
     let save = |title: &str| {
         for _ in 0..100 {
             feed_watchdog();
@@ -1287,7 +1286,7 @@ fn test_deep_sleep(rtc: &File, gauge: Option<&Rt9428>) {
     fw().state.lock().unwrap().cells_off();
     say!("deep sleep test: gauge {}", gauge_words(gauge));
     feed_watchdog();
-    let slept = suspend::suspend(rtc, 2);
+    let slept = suspend::suspend(60);
     feed_watchdog();
     say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
     fw().state.lock().unwrap().shown = None;
@@ -1533,10 +1532,8 @@ fn main() {
     }
     let gauge = if is_reader { Rt9428::open() } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
-    // Deep sleep only where it was tried: other models have other wake-up lines.
-    let rtc = if is_reader && model.is_bi40x() { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
-    if rtc.as_ref().is_some_and(|rtc| suspend::clear_alarm(rtc).is_none()) {
-        say("clock: cannot quiet its wake-up line");
+    if is_reader && model.is_bi40x() {
+        suspend::quiet_ds1337();
     }
     let mut charger = if is_reader { ChargerChip::open(model.is_bi40x()) } else { None };
     // Low enables charging. Unset, the pin's reset pull-up keeps the charger off.
@@ -2062,7 +2059,7 @@ fn main() {
         }
         // Looked at on every pass, as a cable, a stick and Bluetooth each wake the loop. Not
         // with a cable: the PC would lose the reader, and the battery doesn't drain.
-        if let Some(rtc) = rtc.as_ref().filter(|_| power_now == Some(false)) {
+        if is_reader && power_now == Some(false) {
             let (due, busy) = {
                 let st = fw().state.lock().unwrap();
                 (st.sleep.deep_due(now()), st.bluetooth_busy.is_some())
@@ -2074,9 +2071,9 @@ fn main() {
                 keys.release_all(&mut Real);
                 if test {
                     sleep_test = false;
-                    test_deep_sleep(rtc, gauge.as_ref());
+                    test_deep_sleep(gauge.as_ref());
                 } else {
-                    deep_sleep(rtc, gauge.as_ref());
+                    deep_sleep(gauge.as_ref());
                 }
                 next_house = 0.0;
                 continue;

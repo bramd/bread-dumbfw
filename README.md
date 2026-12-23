@@ -22,8 +22,8 @@ What is here:
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
-| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075 and `cc.rs` on a BI 20X; `usb3751.rs` not yet on a reader |
-| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
+| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
@@ -298,8 +298,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - Either way only the cells and their voltage are off; USB stays connected. A stick
      plugged in meanwhile is only noticed once they are on again.
    - **Three minutes after the cells, the reader goes into deep sleep**, as stock does, if
-     nothing is plugged in (BI 40X only). Bluetooth goes off too, so then only power or a
-     cable wakes it.
+     nothing is plugged in. Bluetooth goes off too, so then only power or a cable wakes it.
    - **After a longer sleep the reader switches off**, also with a PC or phone connected, as
      the battery would drain almost as fast as in use. The time is stock's "auto power off"
      (180 minutes by default, or never), counted from when the cells went off. Keys and new
@@ -501,20 +500,20 @@ services they ask for.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
 - **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
-  - The wake-up lines are in `device/dts/bread-sama5d3_bi40.dts`: power, the charger and alarm 2 of
-    the DS1337, which at least every hour lets the firmware check the battery and the time to
-    switch off.
+  - Power, a charger or a cable wakes it (`device/dts/`), and so does the SoC's clock, at
+    least every hour, to check the battery and the time to switch off. That clock needn't
+    have the right time. Tried on the BI 40X and a BI 20X.
   - The log has the fuel gauge's values before and after. If the kernel doesn't sleep, the
     firmware tries again an hour later.
   - **Testing it:** put an empty file `dumbfw-sleep-test` on the stick, start dumbfw with
     nothing else plugged in and leave the stick in. After 20 s the kernel tries each part of
-    going to sleep, and then sleeps for 1 to 2 minutes. The cells show `sleep test ok` or
+    going to sleep, and then sleeps for a minute. The cells show `sleep test ok` or
     `sleep test failed`. The log is saved before each part, so after a hang it ends with the
     one that hung. The watchdog doesn't run in deep sleep, so it can't reset the reader then.
-- **Clock:** the BI 40X has a DS1337 on I2C, the other models use the SoC's clock
-  (untested), both as in their stock DTs. The kernel sets its own time from it at boot,
-  like stock's, and the firmware shows the kernel's. The hardware clock is never set and
-  keeps UTC.
+- **Clock:** the BI 40X keeps the time in a DS1337 on I2C, the other models in the SoC's clock
+  (right after a restart on a BI 20X), both as in their stock DTs. The kernel sets its own
+  time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock
+  is never set and keeps UTC.
   - Local time comes from stock's `userTime.xml`: an offset, plus an hour if the user switched
     summer time on. The offset is the time the user once chose, with the seconds as 00, minus
     the clock's, so it differs per reader (3574 s instead of an hour, say).
@@ -824,7 +823,7 @@ Not chosen, for later:
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
   clock that the peripherals' speeds come from would change with it.
 - **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and
-  lists PC2, the clock alarm, among them. Most pins already have their pull-up from reset.
+  lists PC2, the DS1337's alarm, among them. Most pins already have their pull-up from reset.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)

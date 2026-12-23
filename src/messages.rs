@@ -64,7 +64,7 @@ messages! { CELLS;
     UPGRADED = "upgraded: power off";
     UPGRADE_FAILED = "upgrade failed";
 
-    SLEEPING = "sleeping 2 minutes";
+    SLEEPING = "sleeping a minute";
     SLEEP_TEST_OK = "sleep test ok";
     SLEEP_TEST_FAILED = "sleep test failed";
     POWER_TEST_STARTED = "power test started";
