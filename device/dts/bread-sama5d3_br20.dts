@@ -38,7 +38,7 @@
 		clocks = <&pmc PMC_TYPE_SYSTEM 8>;
 		clock-names = "mclk";
 		/* Use the existing 12 MHz oscillator, without changing MCK/PLLA.
-		 * Upstream DA7213 automatically uses its SRM PLL in slave mode.
+		 * The codec's PLL makes 48 kHz of it, and gives the clocks to the SSC.
 		 */
 		assigned-clocks = <&pmc PMC_TYPE_PROGRAMMABLE 0>;
 		assigned-clock-parents = <&pmc PMC_TYPE_CORE PMC_MAIN>;

@@ -63,8 +63,9 @@ static int bread_audio_hw_params(struct snd_pcm_substream *substream,
 	    params_format(params) != SNDRV_PCM_FORMAT_S16_LE)
 		return -EINVAL;
 
-	/* SSC rounds its MCK divider: nominal 48 kHz can differ slightly on
-	 * the wire. DA7213 SRM tracks it; RT5640 multiplies that same BCLK by 8.
+	/* The DA7213 gives the clocks: as consumer it waits 400 ms for the SSC's, which only
+	 * start after that. The RT5640 multiplies the SSC's BCLK by 8, as the SSC rounds
+	 * its divider: 48 kHz can differ slightly on the wire.
 	 */
 	if (!audio->rt5640)
 		return snd_soc_dai_set_sysclk(codec, DA7213_CLKSRC_MCLK,
@@ -127,7 +128,7 @@ static int bread_audio_probe(struct platform_device *pdev)
 	audio->link.platforms = &audio->platform;
 	audio->link.num_platforms = 1;
 	audio->link.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
-			      SND_SOC_DAIFMT_CBS_CFS;
+			      (audio->rt5640 ? SND_SOC_DAIFMT_CBC_CFC : SND_SOC_DAIFMT_CBP_CFP);
 	audio->link.playback_only = 1;
 	audio->link.ops = &bread_audio_ops;
 	audio->card.dev = dev;
