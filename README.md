@@ -682,6 +682,8 @@ under **Home, volume and power** above.
 - A key that wakes the cells or stops a pairing does nothing else, and neither do the keys
   pressed along with it. Only the holds of Home alone and power still work then.
 - All other keys go to the host as they go down and up.
+- On the Mantis, Fn with left, right, up or down is Home, End, Page Up or Page Down for the
+  host. Any other key goes there unchanged, also with Fn down.
 
 ### Boot time
 

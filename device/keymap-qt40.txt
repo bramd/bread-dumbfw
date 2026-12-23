@@ -48,6 +48,10 @@
 61 155 6
 68 162 backspace
 109 251 fn
+115 200 left
+116 202 up
+117 201 down
+118 199 right
 119 20 thumb next
 120 19 thumb right
 121 18 thumb left

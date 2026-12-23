@@ -48,6 +48,17 @@ fn target(with: u8, code: u8) -> Option<Target> {
     };
     Target::nth(code.checked_sub(first)? as usize)
 }
+/// What an arrow key is with Fn.
+fn with_fn(code: u8) -> Option<u8> {
+    let usage = match code.checked_sub(KEYBOARD)? {
+        0x50 => 0x4a, // left: Home
+        0x4f => 0x4d, // right: End
+        0x52 => 0x4b, // up: Page Up
+        0x51 => 0x4e, // down: Page Down
+        _ => return None,
+    };
+    Some(KEYBOARD + usage)
+}
 /// A combination held this long does its other action at once, and power switches off.
 const HOLD: f64 = 2.0;
 /// Home alone, held this long, is the exit. Longer than the others: coming back from stock
@@ -95,7 +106,6 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
         [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), None),
         [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
-        [FN_CODE] => (None, None),
         [FN_CODE, BACKSPACE_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
         [with @ (HOME_CODE | FN_CODE), key] => match target(with, key)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
@@ -164,7 +174,7 @@ pub trait Firmware {
 pub struct Keys {
     pub map: [u8; SCANS],
     scan_down: [bool; SCANS],
-    sent: [bool; SCANS],  // the host knows it is down
+    sent: [u8; SCANS],    // as what the host knows it is down, or 0
     muted: [bool; SCANS], // pressed while the cells were off, in a wrong chord, or along with such a key
     reported: [bool; SCANS],
     power: Option<(f64, bool)>, // down since when, and whether it only woke the cells or stopped a pairing
@@ -180,7 +190,7 @@ impl Default for Keys {
         Keys {
             map: [0; SCANS],
             scan_down: [false; SCANS],
-            sent: [false; SCANS],
+            sent: [0; SCANS],
             muted: [false; SCANS],
             reported: [false; SCANS],
             power: None,
@@ -200,7 +210,7 @@ impl Keys {
     /// The main loop updates the cells, and no host knows of a key that is down: also when the
     /// view didn't change after all, as when a chord was refused.
     fn other_view(&mut self, fw: &mut dyn Firmware) {
-        (self.sent, self.view_changed) = ([false; SCANS], true);
+        (self.sent, self.view_changed) = ([0; SCANS], true);
         fw.release_host_keys(false);
     }
 
@@ -284,7 +294,7 @@ impl Keys {
 
     /// Events were lost, perhaps releases: from here on all keys count as up, except power.
     pub fn release_all(&mut self, fw: &mut dyn Firmware) {
-        (self.scan_down, self.sent, self.muted, self.chord) = ([false; SCANS], [false; SCANS], [false; SCANS], None);
+        (self.scan_down, self.sent, self.muted, self.chord) = ([false; SCANS], [0; SCANS], [false; SCANS], None);
         fw.release_host_keys(true);
     }
 
@@ -305,7 +315,7 @@ impl Keys {
         for s in 0..SCANS {
             self.muted[s] |= self.scan_down[s];
         }
-        (self.sent, self.chord) = ([false; SCANS], None);
+        (self.sent, self.chord) = ([0; SCANS], None);
         fw.release_host_keys(false);
     }
 
@@ -326,21 +336,24 @@ impl Keys {
         }
     }
 
+    fn is_down(&self, code: u8) -> bool {
+        (0..SCANS).any(|s| self.scan_down[s] && self.map[s] == code)
+    }
+
     /// Now that `last` came: whether the keys that are down may be so together. Our chords are
     /// recognised here and only here; they act when released or held.
     fn allowed(&mut self, last: u8, time: f64) -> bool {
         self.chord = None;
         let mut codes: Vec<u8> = (0..SCANS).filter(|&s| self.scan_down[s]).map(|s| self.map[s]).collect();
-        if !codes.iter().any(|&c| ours(c)) {
-            return true;
-        }
+        // Fn forbids nothing: outside its combinations the host gets the keys.
+        let strict = codes.iter().any(|&c| ours(c) && c != FN_CODE);
         // The host already has what came before Home or Fn, except for a volume key.
         if matches!(last, HOME_CODE | FN_CODE) && !codes.iter().all(|&c| ours(c)) {
-            return false;
+            return !strict;
         }
         codes.sort_by(|a, b| b.cmp(a));
         self.chord = combination(&codes, time);
-        self.chord.is_some()
+        self.chord.is_some() || !strict
     }
 
     /// `time` is when it happened: a busy main loop may see it later.
@@ -349,9 +362,8 @@ impl Keys {
         if code == POWER_CODE {
             return self.power(fw, down, time);
         }
-        let home_down = (0..SCANS).any(|s| self.scan_down[s] && self.map[s] == HOME_CODE);
         // As if never pressed. With Home it isn't typing but a chord, or a wrong one.
-        if down && !home_down && fw.keyboard_off(code) {
+        if down && !self.is_down(HOME_CODE) && fw.keyboard_off(code) {
             return;
         }
         let asleep = down && {
@@ -388,7 +400,7 @@ impl Keys {
         }
         if !down {
             self.chord_done(fw, time);
-            if matches!(code, HOME_CODE | FN_CODE) {
+            if code == HOME_CODE {
                 self.block(fw); // the rest of its chord
             }
         }
@@ -400,17 +412,19 @@ impl Keys {
         }
         if !down {
             // Otherwise the host never saw the press, or already saw it released.
-            if std::mem::take(&mut self.sent[scan]) {
-                fw.release(code);
+            let sent = std::mem::take(&mut self.sent[scan]);
+            if sent != 0 {
+                fw.release(sent);
             }
             return;
         }
         if muted || self.chord.is_some() {
             return;
         }
+        let code = with_fn(code).filter(|_| self.is_down(FN_CODE)).unwrap_or(code);
         match fw.press(code) {
             Press::ToHost => {
-                self.sent[scan] = true;
+                self.sent[scan] = code;
                 return;
             }
             Press::Taken(view_changed) => self.view_changed |= view_changed,
@@ -438,6 +452,14 @@ mod tests {
     const DIGIT1: usize = 11;
     const DIGIT6: usize = 12;
     const BACKSPACE: usize = 13;
+    const CTRL: usize = 14;
+    const LEFT: usize = 15;
+    const UP: usize = 16;
+    const CTRL_CODE: u8 = 0xe0;
+    const LEFT_CODE: u8 = KEYBOARD + 0x50;
+    const UP_CODE: u8 = KEYBOARD + 0x52;
+    const HOME_KEY_CODE: u8 = KEYBOARD + 0x4a;
+    const PAGE_UP_CODE: u8 = KEYBOARD + 0x4b;
     const VOLUME_UP: usize = KEYPAD_SCANS;
     const POWER: usize = KEYPAD_SCANS + 1;
 
@@ -530,6 +552,7 @@ mod tests {
         (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[POWER]) = (VOLUME_DOWN_CODE, SPACE_CODE, POWER_CODE);
         (k.map[COMMAND2], k.map[COMMAND6]) = (COMMAND_KEYS.start() + 1, *COMMAND_KEYS.end());
         (k.map[FN], k.map[DIGIT1], k.map[DIGIT6], k.map[BACKSPACE]) = (FN_CODE, DIGIT1_CODE, DIGIT1_CODE + 5, BACKSPACE_CODE);
+        (k.map[CTRL], k.map[LEFT], k.map[UP]) = (CTRL_CODE, LEFT_CODE, UP_CODE);
         k
     }
 
@@ -587,8 +610,6 @@ mod tests {
             (&[HOME, VOLUME_UP], "bluetooth true"),
             (&[VOLUME_UP, HOME], "bluetooth true"),
             (&[VOLUME_UP], "select usb true"),
-            (&[FN, DIGIT1], "select bt1 false"),
-            (&[FN, DIGIT6], "select usb false"),
         ] {
             assert_eq!(chord(scans), (vec![does.into()], vec![]), "{scans:?}");
             // Any other key makes it nothing. Only one that comes first reaches the host.
@@ -599,7 +620,7 @@ mod tests {
                 assert_eq!(chord(&more), expected, "{more:?}");
             }
         }
-        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[FN, BACKSPACE], &[FN, DOT2], &[HOME, DIGIT1], &[HOME, FN]] {
+        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[FN, BACKSPACE], &[HOME, DIGIT1], &[HOME, FN]] {
             assert_eq!(chord(scans), (vec![], vec![]), "{scans:?}");
         }
         assert_eq!(chord(&[COMMAND1, HOME]), (vec!["release all".into()], vec![*COMMAND_KEYS.start()]));
@@ -619,7 +640,9 @@ mod tests {
     }
 
     #[test]
-    fn fn_with_a_key_held() {
+    fn fn_with_a_key_pressed_or_held() {
+        assert_eq!(chord(&[FN, DIGIT1]), (vec!["select bt1 false".into()], vec![]));
+        assert_eq!(chord(&[FN, DIGIT6]), (vec!["select usb false".into()], vec![]));
         for (scan, asked, does) in [(BACKSPACE, Some(Held::Upgrade), ""), (DIGIT1, None, "pair 0"), (DIGIT6, None, "empty")] {
             let (mut k, mut fw) = (keys(), Fake::default());
             key(&mut k, &mut fw, FN, true, 0.0);
@@ -629,6 +652,96 @@ mod tests {
             key(&mut k, &mut fw, scan, false, 3.1);
             key(&mut k, &mut fw, FN, false, 3.2);
             assert_eq!((fw.did.concat().as_str(), k.held(&mut fw, 9.0), fw.saw.len()), (does, None, 0));
+        }
+    }
+
+    #[test]
+    fn arrows_with_fn() {
+        // Left, right, up, down: Home, End, Page Up, Page Down.
+        let pairs = [(0x50, 0x4a), (0x4f, 0x4d), (0x52, 0x4b), (0x51, 0x4e)];
+        for code in 0..=255 {
+            let expected = pairs.iter().find(|(arrow, _)| code == KEYBOARD + arrow).map(|(_, key)| KEYBOARD + key);
+            assert_eq!(with_fn(code), expected, "{code}");
+        }
+        for (scans, saw) in [
+            (&[LEFT][..], &[LEFT_CODE][..]),
+            (&[FN, LEFT], &[HOME_KEY_CODE]),
+            (&[LEFT, FN], &[LEFT_CODE]),
+            (&[FN, CTRL, LEFT], &[CTRL_CODE, HOME_KEY_CODE]),
+            (&[CTRL, FN, LEFT], &[CTRL_CODE, HOME_KEY_CODE]),
+            (&[FN, LEFT, UP], &[HOME_KEY_CODE, PAGE_UP_CODE]),
+            (&[FN, DOT2, LEFT], &[2, HOME_KEY_CODE]),
+            (&[FN, LEFT, DIGIT1], &[HOME_KEY_CODE, DIGIT1_CODE]),
+            (&[CTRL, FN, DIGIT1], &[CTRL_CODE, DIGIT1_CODE]),
+            (&[DIGIT1, FN], &[DIGIT1_CODE]),
+            (&[FN, DIGIT1, LEFT], &[HOME_KEY_CODE]), // no longer a slot, but the 1 had not been sent
+            (&[HOME, FN, LEFT], &[]),
+        ] {
+            assert_eq!(chord(scans), (vec![], saw.to_vec()), "{scans:?}");
+        }
+    }
+
+    /// The scan codes are those of the table in hardware.md.
+    #[test]
+    fn the_mantis_key_map_has_what_goes_with_fn() {
+        let (map, n) = crate::hid::parse_keymap(include_str!("../device/keymap-qt40.txt"));
+        assert_eq!((n, map.iter().filter(|&&c| c != 0).count()), (56, 56));
+        assert_eq!((map[109], map[68]), (FN_CODE, BACKSPACE_CODE));
+        assert_eq!([56, 57, 58, 59, 60, 61].map(|s| target(FN_CODE, map[s])), [0, 1, 2, 3, 4, 5].map(Target::nth));
+        // Left, up, down, right.
+        assert_eq!([115, 116, 117, 118].map(|s| with_fn(map[s])), [0x4a, 0x4b, 0x4e, 0x4d].map(|usage| Some(KEYBOARD + usage)));
+    }
+
+    #[test]
+    fn an_arrow_stays_what_it_was_when_fn_comes_or_goes() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        for (scan, down, host) in [
+            (CTRL, true, &[CTRL_CODE][..]),
+            (FN, true, &[CTRL_CODE]),
+            (LEFT, true, &[CTRL_CODE, HOME_KEY_CODE]),
+            (FN, false, &[CTRL_CODE, HOME_KEY_CODE]),
+            (LEFT, false, &[CTRL_CODE]),
+            (LEFT, true, &[CTRL_CODE, LEFT_CODE]),
+            (FN, true, &[CTRL_CODE, LEFT_CODE]),
+            (LEFT, false, &[CTRL_CODE]),
+            (LEFT, true, &[CTRL_CODE, HOME_KEY_CODE]),
+            (CTRL, false, &[HOME_KEY_CODE]),
+            (LEFT, false, &[]),
+            (FN, false, &[]),
+        ] {
+            key(&mut k, &mut fw, scan, down, 0.0);
+            assert_eq!(fw.host, host, "{scan} {down}");
+        }
+        assert!(fw.did.is_empty() && !any_down(&k));
+    }
+
+    /// Every order of six presses and releases: the host has exactly the keys that are down, an
+    /// arrow that came with Fn as its other key. All but the 1 of Fn+1.
+    #[test]
+    fn fn_changes_nothing_else() {
+        const ALL: [usize; 6] = [FN, CTRL, LEFT, UP, DIGIT1, DOT2];
+        for n in 0..ALL.len().pow(6) {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            let (mut held, mut host) = (Vec::<usize>::new(), Vec::<(usize, u8)>::new());
+            let steps = (0..6).map(|i| ALL[n / ALL.len().pow(i) % ALL.len()]);
+            for scan in steps {
+                let down = !held.contains(&scan);
+                if down {
+                    match scan {
+                        FN => {}
+                        DIGIT1 if held == [FN] => {}
+                        LEFT if held.contains(&FN) => host.push((scan, HOME_KEY_CODE)),
+                        UP if held.contains(&FN) => host.push((scan, PAGE_UP_CODE)),
+                        _ => host.push((scan, k.map[scan])),
+                    }
+                    held.push(scan);
+                } else {
+                    held.retain(|&h| h != scan);
+                    host.retain(|&(h, _)| h != scan);
+                }
+                key(&mut k, &mut fw, scan, down, 0.0);
+                assert_eq!(fw.host, host.iter().map(|&(_, code)| code).collect::<Vec<_>>(), "{n}");
+            }
         }
     }
 
