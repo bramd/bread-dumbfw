@@ -17,12 +17,12 @@
 				      AT91_PIOE 24 AT91_PERIPH_GPIO (AT91_PINCTRL_PULL_UP | AT91_PINCTRL_DEGLITCH)>;
 		};
 		/* The BQ24075 charger has no bus, only pins. PA0 (EN1) and PA1 (EN2) choose what
-		 * it may take from USB: 00 100 mA, 10 500 mA, 01 its maximum, 11 nothing. As in
-		 * stock's DT: the maximum, but not charging. */
+		 * it may take from USB: 00 100 mA, 10 500 mA, 01 its maximum, 11 nothing.
+		 * 500 mA, as a PC may give no more; dumbfw turns charging on. */
 		dumbfw_charger_pins: dumbfw-charger-pins {
 			atmel,pins =
-				<AT91_PIOA 0 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT
-				 AT91_PIOA 1 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))
+				<AT91_PIOA 0 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))
+				 AT91_PIOA 1 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT
 				 AT91_PIOA 2 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))>;	/* low = charge */
 		};
 		dumbfw_wake_pins: dumbfw-wake-pins {

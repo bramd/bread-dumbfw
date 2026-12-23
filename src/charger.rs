@@ -25,7 +25,7 @@ const REG_ADC: u8 = 0x02;
 const REG_TIMER: u8 = 0x07;
 const REG_ICO: u8 = 0x09;
 const FORCE_ICO: u8 = 0x80;
-const REG_STATUS: u8 = 0x0b;
+pub const REG_STATUS: u8 = 0x0b;
 const REG_FAULT: u8 = 0x0c;
 const REG_PART: u8 = 0x14;
 const ADC_START: u8 = 0x80;
@@ -123,21 +123,38 @@ fn source_name(status: u8) -> &'static str {
     ["no input", "PC port (SDP)", "charging port (CDP)", "charger (DCP)", "MaxCharge charger", "unknown adapter", "non-standard adapter", "we power the port"][(status >> 5) as usize]
 }
 
-/// For the status line, each short enough for 20 cells. `full`: charging is held off until
-/// the battery needs it again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Charge {
+    /// As the BQ25895's CHRG_STAT: 0 not charging, 1 pre-charge, 2 fast charging, 3 done.
+    pub state: u8,
+    /// There is external power.
+    pub power: bool,
+}
+
+pub fn charge(status: u8) -> Charge {
+    Charge { state: (status >> 3) & 3, power: status & POWER_GOOD != 0 }
+}
+
+/// What any charger has for the status line. `full`: charging is held off until the battery
+/// needs it again.
+pub fn charge_facts(charge: Option<Charge>, full: bool) -> Vec<String> {
+    let fact = match charge {
+        None => "charger unknown",
+        Some(Charge { power: false, .. }) => "no external power",
+        Some(Charge { state: 0, .. }) if full => "full",
+        Some(Charge { state, .. }) => ["not charging", "pre-charge", "charging", "charge done"][state as usize],
+    };
+    vec![fact.into()]
+}
+
+/// The BQ25895's, each short enough for 20 cells.
 pub fn facts(read: impl Fn(u8) -> Option<u8>, full: bool) -> Vec<String> {
-    let Some(status) = read(REG_STATUS) else { return vec!["charger unknown".into()] };
-    if status & POWER_GOOD == 0 {
-        return vec!["no external power".into()];
-    }
-    let charge = (status >> 3) & 3;
-    let mut facts = vec![["not charging", "pre-charge", "charging", "charge done"][charge as usize].to_string()];
-    if charge == 0 && full {
-        facts[0] = "full".into();
-    }
+    let status = read(REG_STATUS);
+    let mut facts = charge_facts(status.map(charge), full);
+    let Some(status) = status.filter(|s| s & POWER_GOOD != 0) else { return facts };
     // Only the chip we know has the rest; its measurements are up to a minute old.
     if read(REG_PART).map(|p| (p >> 3) & 7) == Some(7) {
-        if let Some(ma) = read(0x12).map(|v| 50 * (v & 0x7f) as u16).filter(|_| matches!(charge, 1 | 2)) {
+        if let Some(ma) = read(0x12).map(|v| 50 * (v & 0x7f) as u16).filter(|_| matches!(charge(status).state, 1 | 2)) {
             facts.push(format!("{ma} mA to battery"));
         }
         facts.push(["no input", "PC port", "charging port", "charger", "MaxCharge charger", "unknown adapter", "odd adapter", "we power the port"][(status >> 5) as usize].into());
@@ -766,6 +783,9 @@ mod tests {
         regs[0x0b] = 0;
         assert_eq!(text(&regs, false), "no external power");
         assert_eq!(facts(|_| None, false), ["charger unknown"]);
+        // Without registers, as the BQ24075.
+        let text = |state, full| charge_facts(Some(Charge { state, power: true }), full);
+        assert_eq!([text(2, false), text(0, false), text(0, true)], [["charging"], ["not charging"], ["full"]]);
         // With the comma that says there is more, every fact must fit on 20 cells.
         for source in 0..8 {
             (regs[0x0b], regs[0x14], regs[0x12], regs[0x00]) = ((source << 5) | (2 << 3) | POWER_GOOD, 0x39, 0x7f, 0x3f);

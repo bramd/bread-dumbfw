@@ -216,7 +216,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      strength, how clean it comes in, and how many of the 79 channels are free of
      interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
    - The power symbol: `no external power`, or whether it charges and with how much current,
-     the kind of power source, its voltage and the input limit.
+     the kind of power source, its voltage and the input limit. Other models than the BI 40X
+     only show whether it charges.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
@@ -451,9 +452,9 @@ services they ask for.
 - **USB endpoints** IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry. The
   VM patches `dummy_hcd` so it can hand out those numbers. The reader's `atmel_usba` gives
   them too: NVDA works on a BI 40X.
-- **The USB pull-up follows the USB-C chip**, as the USB controller has no VBUS line. Without
-  a cable it is off, so a PC connects anew with each cable, and a charger is never taken for
-  a PC.
+- **The USB pull-up follows the cable** (the USB-C chip, or PA5 without one), as the USB
+  controller has no VBUS line. Without a cable it is off, so a PC connects anew with each
+  cable, and a charger is never taken for a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
   - The model comes from the EEPROM (`src/model.rs`). 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID, as in stock, NVDA
@@ -644,9 +645,12 @@ services they ask for.
     put back. If the chip keeps resetting the limit, it is set again each minute.
   - The log gets the source, the limits, VBUS and the current into the battery on every
     change and each minute with power.
-  - On the BI 40X, stock's `/etc/PowerManager.xml` enables charging by driving PA2 low and
-    stops at 100%; unset, the pin's pull-up keeps the charger off. We do the same, charging
-    again below 95% (stock's restart point is unknown).
+  - On every model PA2 low enables charging; unset, its pull-up keeps the charger off. Like
+    stock we stop at 100%, and charge again below 95% (stock's restart point is unknown).
+- **Charger of the other models:** a BQ24075, with pins only.
+  - It takes at most 500 mA, for the reader and its battery together, set in the device tree.
+  - PA5 low is a cable, PA4 low is charging. Both are lines of the wake-up device, so
+    dumbfw reads them when they change, and each minute.
 - **Fuel gauge:** the RT9428 is read over `/dev/i2c-0` like a MAX17048 (charge in register
   0x04, in 1/256 %), read only, and scaled by 1.17 like stock's `CapacityScaling`: stock shows
   100% at a raw 86%. Stock's driver has no other calibration. The whole register is used, so
@@ -657,8 +661,7 @@ services they ask for.
 
 Known limits:
 - What is typed while a USB host reads no reports is lost: it then gets only the latest state.
-- Only tested on the BI 40X. The other models have no charger sounds or messages, as they
-  read the charger only each minute.
+- Only tested on the BI 40X.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -764,8 +767,7 @@ Chosen:
     its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
   DT). Both, and the battery, are also read each minute; battery and charger also when the
-  status line appears. Other models read their USB-C chip four times a second, to notice a
-  quick change of cables.
+  status line appears. The other models' cable and charger work the same way (PA5, PA4).
   - The USB-C chip interrupts when it changes. Its interrupt is cleared and checked, as its
     datasheet asks, and its line is read through the GPIO character device.
   - The charger interrupts when it finds a source and sets its own input limit, power comes
@@ -883,10 +885,8 @@ Still needed from a real reader:
 
    Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
    reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
-   takes host the second time. dumbfw does the same on models other than the BI 40X: host
-   without a USB device for 1 s makes the chip choose again, up to five times per cable
-   (`USB-C: host without a device` in the log), until a device shows on the USB-C host port,
-   `1-3` in stock's PowerManager.xml (`1-2` is the USB-A port).
+   takes host the second time. dumbfw makes the port device only instead. The other models
+   have no TUSB320.
 
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:

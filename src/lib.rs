@@ -5,6 +5,7 @@ pub mod bluetooth;
 pub mod bthid;
 pub mod charger;
 pub mod bluez;
+pub mod bq24075;
 pub mod clock;
 pub mod emmc;
 pub mod hci;
