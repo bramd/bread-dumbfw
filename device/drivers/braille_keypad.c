@@ -19,20 +19,18 @@ struct bread_keypad {
     bool running;
     /* The controller pulls PC3 low for as long as any key is down, not just while it
      * has events: a level interrupt would fire without end during a hold. So the
-     * interrupt only wakes the driver, which then polls until the keys have been quiet
-     * for QUIET_POLLS rounds and turns the interrupt back on and reads once more. A key
-     * still down then fires it again at once. */
+     * interrupt only wakes the driver, which then polls until the line has been high for
+     * two rounds. The last release is queued about 20 ms before that (BI 40X). */
+    struct gpio_desc *line;
     int irq;
     bool irq_off;      /* turned off by the handler, not yet back on */
-    int quiet;         /* polls in a row without events */
+    bool was_down;     /* a key was down in the previous round */
     struct mutex lock; /* running against turning the interrupt back on */
 };
 
 #define POLL_MS 20 /* becomes 30: the kernel adds a tick */
-#define QUIET_POLLS 10
 
-/* Returns the number of events the controller said it had. */
-static int bread_keypad_read(struct bread_keypad *k)
+static void bread_keypad_read(struct bread_keypad *k)
 {
     unsigned char reg = 4, events[16];
     struct i2c_msg messages[] = {
@@ -56,25 +54,24 @@ static int bread_keypad_read(struct bread_keypad *k)
             input_sync(k->input);
         }
     }
-    return count;
 }
 
 static void bread_keypad_poll(struct work_struct *work)
 {
     struct bread_keypad *k = container_of(to_delayed_work(work),
                                          struct bread_keypad, poll);
-    int count = bread_keypad_read(k);
+    bool down = gpiod_get_value(k->line);
+    bread_keypad_read(k);
     mutex_lock(&k->lock);
     if (k->running) {
-        k->quiet = count > 0 ? 0 : k->quiet + 1;
-        if (k->quiet < QUIET_POLLS) {
+        if (down || k->was_down) {
+            k->was_down = down;
             schedule_delayed_work(&k->poll, msecs_to_jiffies(POLL_MS));
         } else {
-            k->quiet = 0;
             k->irq_off = false;
             enable_irq(k->irq);
-            /* A key let go since the last read left the line high, so nothing fires for
-             * it: its release would wait for the next key. */
+            /* A key still down fires at once. One pressed and let go since the last read
+             * left the line high, so nothing fires for it. */
             bread_keypad_read(k);
         }
     }
@@ -86,6 +83,7 @@ static irqreturn_t bread_keypad_irq(int irq, void *data)
 {
     struct bread_keypad *k = data;
     k->irq_off = true;
+    k->was_down = true;
     disable_irq_nosync(irq);
     schedule_delayed_work(&k->poll, 0);
     return IRQ_HANDLED;
@@ -99,7 +97,6 @@ static int bread_keypad_open(struct input_dev *input)
         return -EIO;
     mutex_lock(&k->lock);
     k->running = true;
-    k->quiet = 0;
     mutex_unlock(&k->lock);
     enable_irq(k->irq);
     return 0;
@@ -145,6 +142,9 @@ static int bread_keypad_probe(struct i2c_client *client)
     reset = devm_gpiod_get(&client->dev, "reset", GPIOD_OUT_HIGH);
     if (IS_ERR(reset))
         return PTR_ERR(reset);
+    k->line = devm_gpiod_get(&client->dev, "line", GPIOD_IN);
+    if (IS_ERR(k->line))
+        return PTR_ERR(k->line);
     if (gpiod_is_active_low(boot0) || gpiod_is_active_low(reset))
         return -EINVAL;
     msleep(10);

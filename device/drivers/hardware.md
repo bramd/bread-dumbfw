@@ -67,8 +67,8 @@ Only the following scan-to-key facts are retained from the reference keymaps:
 20-cell braille scan 38 and 40-cell braille scan 48 are `KEY_BRL_DOT8` (504);
 QWERTY scan 95 is `KEY_ENTER` (28). Every event is also sent as its scan (`MSC_SCAN`).
 
-The new driver is woken by its interrupt and polls every 30 ms while keys are
-in use. It accepts events only after both I2C messages complete. On open it
+The controller holds its interrupt line (PC3) low while any key is down. That wakes the
+new driver, which polls every 30 ms until the line has been high for two rounds. It accepts events only after both I2C messages complete. On open it
 resets the FIFO, which controller firmware 4 and older doesn't know; all readers seen
 have 16. Failed or incomplete transfers give no keys.
 

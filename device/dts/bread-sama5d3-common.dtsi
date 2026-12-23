@@ -97,8 +97,8 @@
 	/delete-property/ dmas;
 	/delete-property/ dma-names;
 	/* The controller pulls PC3 low while any key is down (measured on the BI 40X), as in
-	 * stock's DT for all three models: it wakes the driver, which polls only while keys are
-	 * in use. */
+	 * stock's DT for all three models: it wakes the driver, which polls until it is high
+	 * again. */
 	keypad@8 {
 		compatible = "braille-unlocker,keypad";
 		reg = <8>;
@@ -106,6 +106,7 @@
 		pinctrl-0 = <&dumbfw_keypad_irq>;
 		interrupt-parent = <&pioC>;
 		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		line-gpios = <&pioC 3 GPIO_ACTIVE_LOW>;
 		reset-gpios = <&pioC 1 GPIO_ACTIVE_HIGH>;
 		boot0-gpios = <&pioE 23 GPIO_ACTIVE_HIGH>;
 	};
