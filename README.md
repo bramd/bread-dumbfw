@@ -22,6 +22,7 @@ What is here:
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip and the fuel gauge | `cargo test`; BI 40X, the BQ24075 not yet on a reader |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
@@ -181,9 +182,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
      Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
      On 20 cells there is no model, and the gaps are one cell.
-     - The connection: `usb` with a PC, ⣀⣀⣀ without, ⣿⣿⣿ if the USB-C port took the wrong
-       role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
-       BI 40X, whose USB-C port dumbfw makes device only.
+     - The connection: `usb` with a PC, ⣀⣀⣀ without, or `bt1` to `bt5` for a Bluetooth slot.
+       ⣿⣿⣿ means that the BI 40X's USB-C port took the wrong role, which shouldn't happen, as
+       dumbfw makes it device only.
      - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
        connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
      - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
@@ -635,7 +636,10 @@ services they ask for.
   USB power is present. We write that register directly.
 - **Watchdog:** the kernel's softdog, as the bootloader locks the SoC's own off (WDT_MR is
   write-once).
-- **Charger:** the BQ25895 is kept as stock's kernel driver keeps it (`src/charger.rs`): its
+- **Charging:** on every model PA2 low enables it; unset, its pull-up keeps the charger off.
+  dumbfw stops at 100%, as stock does on the BI 40X, and charges again below 95% (stock's
+  restart point is unknown).
+- **Charger of the BI 40X:** the BQ25895 is kept as stock's kernel driver keeps it: its
   I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them.
   - The input limit is what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it.
     Once the source is good, the chip's Input Current Optimizer finds the most it gives
@@ -645,8 +649,6 @@ services they ask for.
     put back. If the chip keeps resetting the limit, it is set again each minute.
   - The log gets the source, the limits, VBUS and the current into the battery on every
     change and each minute with power.
-  - On every model PA2 low enables charging; unset, its pull-up keeps the charger off. Like
-    stock we stop at 100%, and charge again below 95% (stock's restart point is unknown).
 - **Charger of the other models:** a BQ24075, with pins only.
   - It takes at most 500 mA, for the reader and its battery together, set in the device tree.
   - PA5 low is a cable, PA4 low is charging. Both are lines of the wake-up device, so

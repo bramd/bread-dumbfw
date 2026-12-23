@@ -88,7 +88,7 @@ pub struct ChargerCue {
 impl ChargerCue {
     /// A computer's USB connects within this time; a slower one gets both cues.
     const IN: f64 = 3.0;
-    /// Longer than the port lets go of a cable to change its mode (`usbc::DeviceOnly`).
+    /// Longer than the port lets go of a cable to change its mode (`tusb320::DeviceOnly`).
     const OUT: f64 = 1.5;
 
     /// `power`: external power, None while unknown. `usb`: a computer has connected.

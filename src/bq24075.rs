@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The cable and the charger of every model but the BI 40X. Its BQ24075 has no bus, only
-//! pins. The kernel has the cable's and the charger's as keys of the wake-up device, so a
+//! pins. The kernel makes the cable's and the charging pin keys of the wake-up device, so a
 //! change comes as an event.
 
-use crate::charger::Charge;
+use crate::charging::Charge;
 use crate::sys;
 use std::fs::File;
 

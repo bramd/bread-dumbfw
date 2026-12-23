@@ -212,7 +212,8 @@ pub fn use_boot_time(input: &File) -> io::Result<()> {
     ioctl(input, EVIOCSCLOCKID, &mut clock).map(|_| ())
 }
 
-/// Whether a key of an input device is down now.
+/// Whether a key of an input device is down now. Drops the key events waiting in `input`, so
+/// not for a file whose events are read.
 pub fn key_down(input: &File, code: u16) -> Option<bool> {
     let mut keys = [0u8; 96]; // KEY_CNT bits
     ioctl(input, EVIOCGKEY, &mut keys).ok()?;

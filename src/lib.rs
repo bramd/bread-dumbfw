@@ -2,10 +2,11 @@
 //! Helpers shared by the dumb firmware and the key tester.
 
 pub mod bluetooth;
-pub mod bthid;
-pub mod charger;
 pub mod bluez;
-pub mod bq24075;
+mod bq24075;
+pub mod bq25895;
+pub mod bthid;
+pub mod charging;
 pub mod clock;
 pub mod emmc;
 pub mod hci;
@@ -19,6 +20,7 @@ pub mod model;
 pub mod partition;
 pub mod power_test;
 pub mod radio;
+pub mod rt9428;
 pub mod sdp;
 pub mod settings;
 pub mod sleep;
@@ -26,7 +28,7 @@ pub mod sound;
 pub mod status;
 pub mod suspend;
 pub mod sys;
-pub mod usbc;
+pub mod tusb320;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
