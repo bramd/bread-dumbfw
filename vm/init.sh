@@ -10,13 +10,15 @@ mount -t configfs configfs /sys/kernel/config
 mkdir -p /var/lib/BrlAPI /run/brltty /var/lib/brltty
 export LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf
 echo "== dumbfw VM test, kernel $(uname -r)"
-/usr/sbin/dumbfw --keymap /etc/dumbfw/vm-keymap.txt --model _HWBI40 --sleep 20 >/run/dumbfw.log 2>&1 &
+map=vm-keymap.txt model=_HWBI40 test=--sleep-test
+grep -q mantis /proc/cmdline && map=keymap-qt40.txt model=_APHQT40 test=--mantis
+/usr/sbin/dumbfw --keymap /etc/dumbfw/$map --model $model --sleep 20 >/run/dumbfw.log 2>&1 &
 # The display refuses writes at first: run.sh checks that this is logged once.
 sleep 5
 echo KGS_HV513 >/sys/class/misc/brailledisplay/device/cells_model
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /run/brltty >/run/brltty.log 2>&1 &
-/usr/bin/hidtest --sleep-test
+/usr/bin/hidtest $test
 rc=$?
 echo "== usb devices"
 for d in /sys/bus/usb/devices/*; do

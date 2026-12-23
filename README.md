@@ -69,6 +69,8 @@ everything in CI, without privileges or KVM.
   - A power button press reaches the firmware but not BRLTTY.
   - The connect beep plays on the VM's virtio sound card.
   - A stopped firmware trips the VM's watchdog (an i6300esb).
+  - As a Mantis: every key, and Fn with the arrows, arrives through Linux's own keyboard driver
+    while BRLTTY has the braille display.
 - **`vm/run-keytest.sh`**:
   - The key tester runs as PID 1 against a virtual USB stick.
   - A simulated user reads each prompt off the fake cells and presses the key.

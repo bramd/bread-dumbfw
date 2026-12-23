@@ -621,6 +621,9 @@ static int usb_open(void)
         snprintf(path, sizeof path, "/dev/bus/usb/%03d/%03d", bus, dev);
         int fd = open(path, O_RDWR);
         unsigned int interface = 0;
+        struct usbdevfs_ioctl detach = {.ifno = 0, .ioctl_code = USBDEVFS_DISCONNECT}; /* usbhid */
+        if (fd >= 0)
+            ioctl(fd, USBDEVFS_IOCTL, &detach);
         if (fd >= 0 && ioctl(fd, USBDEVFS_CLAIMINTERFACE, &interface) == 0)
             return fd;
         if (fd >= 0)
@@ -1410,6 +1413,99 @@ static int has_arg(int argc, char **argv, const char *name)
     return 0;
 }
 
+/* The Mantis's keyboard, as the host's own driver sees it. */
+static int host_keyboard(void)
+{
+    for (int i = 0; i < 100; i++) {
+        char path[32], name[128] = "";
+        unsigned char keys[KEY_MAX / 8 + 1] = {0};
+        snprintf(path, sizeof path, "/dev/input/event%d", i % 10);
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd >= 0) {
+            ioctl(fd, EVIOCGNAME(sizeof name), name);
+            ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+            if (strstr(name, "Mantis") && keys[KEY_A / 8] >> KEY_A % 8 & 1)
+                return fd;
+            close(fd);
+        }
+        sleep_ms(100);
+    }
+    return -1;
+}
+
+/* Whether the keyboard's next event, within 2 s, is this key going down or up. */
+static int host_key(int kbd, int key, int down)
+{
+    struct input_event ev;
+    for (int i = 0; i < 200;) {
+        if (read(kbd, &ev, sizeof ev) != sizeof ev) {
+            sleep_ms(10);
+            i++;
+        } else if (ev.type == EV_KEY && ev.value != 2) { /* 2: repeated by the host */
+            return ev.code == key && ev.value == down;
+        }
+    }
+    return 0;
+}
+
+/* The whole keyboard through the host's driver, with BRLTTY on the braille display. */
+static void mantis_test(void)
+{
+    static const int keys[] = { /* from scan 41, as device/keymap-qt40.txt */
+        KEY_ESC, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_DELETE,
+        KEY_GRAVE, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9, KEY_0, KEY_MINUS, KEY_EQUAL, KEY_BACKSPACE,
+        KEY_TAB, KEY_Q, KEY_W, KEY_E, KEY_R, KEY_T, KEY_Y, KEY_U, KEY_I, KEY_O, KEY_P, KEY_LEFTBRACE, KEY_RIGHTBRACE, KEY_BACKSLASH,
+        KEY_CAPSLOCK, KEY_A, KEY_S, KEY_D, KEY_F, KEY_G, KEY_H, KEY_J, KEY_K, KEY_L, KEY_SEMICOLON, KEY_APOSTROPHE, KEY_ENTER,
+        KEY_LEFTSHIFT, KEY_Z, KEY_X, KEY_C, KEY_V, KEY_B, KEY_N, KEY_M, KEY_COMMA, KEY_DOT, KEY_SLASH, KEY_RIGHTSHIFT,
+        KEY_LEFTCTRL, 0 /* Fn */, KEY_LEFTMETA, KEY_LEFTALT, KEY_SPACE, KEY_RIGHTALT, KEY_RIGHTCTRL,
+        KEY_LEFT, KEY_UP, KEY_DOWN, KEY_RIGHT};
+    static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END}};
+    enum { A = 84, FN = 109, THUMB_LEFT = 121 };
+    char detail[32];
+    int kbd = host_keyboard(), g, n, p;
+    check(kbd >= 0, "mantis: a keyboard on the host", NULL);
+    if (kbd < 0)
+        return;
+    for (int i = 0; i < (int)(sizeof keys / sizeof *keys); i++) {
+        if (!keys[i])
+            continue;
+        scan(41 + i, 1);
+        int ok = host_key(kbd, keys[i], 1);
+        scan(41 + i, 0);
+        ok = host_key(kbd, keys[i], 0) && ok;
+        snprintf(detail, sizeof detail, "(scan %d)", 41 + i);
+        if (!ok)
+            check(0, "mantis: key", detail);
+    }
+    check(!next_key(&g, &n, &p), "mantis: they don't go to BRLTTY", NULL);
+
+    scan(A, 1);
+    check(host_key(kbd, KEY_A, 1), "mantis: a held", NULL);
+    key_test("mantis: thumb left meanwhile", THUMB_LEFT, 0, 18);
+    key_test("mantis: routing 40 meanwhile", 40, 1, 39);
+    scan(A, 0);
+    check(host_key(kbd, KEY_A, 0), "mantis: a released", NULL);
+
+    scan(FN, 1);
+    for (int i = 0; i < 4; i++) {
+        scan(with_fn[i][0], 1);
+        int ok = host_key(kbd, with_fn[i][1], 1);
+        scan(with_fn[i][0], 0);
+        check(host_key(kbd, with_fn[i][1], 0) && ok, "mantis: fn and an arrow", NULL);
+    }
+    scan(FN, 0);
+
+    int ok = 1;
+    for (int i = 0; i < 9; i++) { /* a to l, faster than anyone types */
+        scan(A + i, 1);
+        scan(A + i, 0);
+    }
+    for (int i = 0; i < 9; i++)
+        ok = host_key(kbd, keys[A + i - 41], 1) && host_key(kbd, keys[A + i - 41], 0) && ok;
+    check(ok, "mantis: fast typing arrives in order", NULL);
+    close(kbd);
+}
+
 int main(int argc, char **argv)
 {
     int perkins_off = has_arg(argc, argv, "--perkins-off");
@@ -1489,6 +1585,10 @@ int main(int argc, char **argv)
     dots[CELLS - 1] = 0x80;
     brlapi_writeDots(dots);
     check(display_matches(dots, 5000), "cells: full and edge cells", NULL);
+    if (has_arg(argc, argv, "--mantis")) {
+        mantis_test();
+        goto done;
+    }
 
     /* VM keymap (vm/keymap.txt): scans to HumanWare codes. */
     int g1, n1, p1, g2, n2, p2;

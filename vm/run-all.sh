@@ -15,6 +15,7 @@ if [ "${1:-}" = --one ]; then
     t=$2
     case $t in
     dumbfw) set -- "$HERE/run.sh" "$WORK" ;;
+    mantis) set -- "$HERE/run.sh" "$WORK" mantis ;;
     keytest) set -- "$HERE/run-keytest.sh" "$WORK" ;;
     pid1-*) set -- "$HERE/run-pid1.sh" "$WORK" "${t#pid1-}" ;;
     bttest-*) set -- "$HERE/run-bttest.sh" "$WORK" "${t#bttest-}" ;;
@@ -31,7 +32,7 @@ mkdir -p "$results"
 
 # Longest first, so the last ones to start are short.
 all="pid1-slots dumbfw pid1-powercuts bttest-hang bttest-working pid1-switches bttest-dead
-keytest pid1-plain pid1-dirty pid1-failures pid1-autooff
+keytest mantis pid1-plain pid1-dirty pid1-failures pid1-autooff
 pid1-power"
 tests=${*:-$all}
 
