@@ -1,5 +1,5 @@
 # Built-in key map for the Mantis Q40, from the table in stock 2.6. Home is a button, not here.
-# scan  code  name (251: Fn; keyboard keys: HID usage + 120)
+# scan  code  name (251: Fn; keyboard keys: HID usage + 120, Ctrl, Shift, Alt and Windows: HID usage)
 1 80 routing1
 2 81 routing2
 3 82 routing3
@@ -40,14 +40,80 @@
 38 117 routing38
 39 118 routing39
 40 119 routing40
+41 161 esc
+42 178 f1
+43 179 f2
+44 180 f3
+45 181 f4
+46 182 f5
+47 183 f6
+48 184 f7
+49 185 f8
+50 186 f9
+51 187 f10
+52 188 f11
+53 189 f12
+54 196 delete
+55 173 grave
 56 150 1
 57 151 2
 58 152 3
 59 153 4
 60 154 5
 61 155 6
+62 156 7
+63 157 8
+64 158 9
+65 159 0
+66 165 minus
+67 166 equals
 68 162 backspace
+69 163 tab
+70 140 q
+71 146 w
+72 128 e
+73 141 r
+74 143 t
+75 148 y
+76 144 u
+77 132 i
+78 138 o
+79 139 p
+80 167 left bracket
+81 168 right bracket
+82 169 backslash
+83 177 caps lock
+84 124 a
+85 142 s
+86 127 d
+87 129 f
+88 130 g
+89 131 h
+90 133 j
+91 134 k
+92 135 l
+93 171 semicolon
+94 172 apostrophe
+95 160 enter
+96 225 left shift
+97 149 z
+98 147 x
+99 126 c
+100 145 v
+101 125 b
+102 137 n
+103 136 m
+104 174 comma
+105 175 period
+106 176 slash
+107 229 right shift
+108 224 left ctrl
 109 251 fn
+110 227 windows
+111 226 left alt
+112 164 space
+113 230 right alt
+114 228 right ctrl
 115 200 left
 116 202 up
 117 201 down

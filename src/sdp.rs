@@ -69,7 +69,11 @@ const DEVICE_ID: u16 = 0x1200;
 pub struct Services(Vec<Record>);
 
 impl Services {
-    pub fn new(product: &str, cells: usize) -> Services {
+    pub fn new(product: &str, cells: usize, keyboard: bool) -> Services {
+        let mut descriptor = hid::report_descriptor(cells);
+        if keyboard {
+            descriptor.extend(hid::KEYBOARD_DESCRIPTOR);
+        }
         let text = |t: &str| Text(t.as_bytes().to_vec());
         let channel = |psm: u16| List(vec![List(vec![Uuid(L2CAP), U16(psm)]), List(vec![Uuid(HIDP)])]);
         let hid = vec![
@@ -90,7 +94,7 @@ impl Services {
             (0x0203, U8(0)),
             (0x0204, Bool(true)), // either side can end the pairing
             (0x0205, Bool(true)), // the reader connects again by itself
-            (0x0206, List(vec![List(vec![U8(0x22), Text(hid::report_descriptor(cells))])])),
+            (0x0206, List(vec![List(vec![U8(0x22), Text(descriptor)])])),
             (0x0207, List(vec![List(vec![U16(0x0409), U16(0x0100)])])),
             (0x0209, Bool(true)), // runs on a battery: hosts may save its power (not in stock)
             (0x020b, U16(0x0100)),
@@ -271,7 +275,7 @@ mod tests {
     use super::*;
 
     fn services() -> Services {
-        Services::new("Brailliant BI 40X", 40)
+        Services::new("Brailliant BI 40X", 40, false)
     }
 
     #[test]
@@ -318,6 +322,20 @@ mod tests {
         let (same, parts) = get(0xffff, 48);
         assert!(same == all && parts > 10);
         assert_eq!(get(100, 672).0, all);
+    }
+
+    #[test]
+    fn the_keyboard_comes_after_the_braille() {
+        let descriptor = |keyboard| {
+            let services = Services::new("", 40, keyboard);
+            let (_, item) = services.0[1].iter().find(|(id, _)| *id == 0x0206).unwrap();
+            let List(all) = item else { panic!() };
+            let List(one) = &all[0] else { panic!() };
+            let Text(bytes) = &one[1] else { panic!() };
+            bytes.clone()
+        };
+        assert_eq!(descriptor(false), hid::report_descriptor(40));
+        assert_eq!(descriptor(true), [&hid::report_descriptor(40)[..], &hid::KEYBOARD_DESCRIPTOR].concat());
     }
 
     #[test]

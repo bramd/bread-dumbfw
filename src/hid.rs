@@ -3,7 +3,7 @@
 //! use it (report layouts from BRLTTY's brldefs-hw.h), the standard braille display
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
-use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
 
 pub const REP_CAPS: u8 = 1;
 pub const REP_SETTINGS: u8 = 2;
@@ -20,6 +20,8 @@ pub const SERIAL: &str = "DUMBFW0000000001";
 /// The standard braille display's one report ID: input (keys), output (cells) and feature
 /// (the screen reader's identifier), as in stock.
 pub const REP_STANDARD: u8 = 0x20;
+/// An ordinary keyboard's keys, on the Mantis.
+pub const REP_KEYBOARD: u8 = 0x10;
 /// The feature report's identifier, without the ID byte.
 pub const IDENTIFIER_SIZE: usize = 16;
 
@@ -54,12 +56,21 @@ impl Protocol {
 pub const PSM_CONTROL: u16 = 17;
 pub const PSM_INTERRUPT: u16 = 19;
 
-/// Both protocols, each a top-level collection of its own, over USB as over Bluetooth.
-/// Stock also declares a keyboard.
-// shortcut: the keyboard is left out until we send its reports.
+/// Both protocols, each a top-level collection of its own. Over Bluetooth the keyboard comes
+/// after them; over USB it has an interface of its own, as in stock.
 pub fn report_descriptor(cells: usize) -> Vec<u8> {
     [humanware_descriptor(cells), standard_descriptor(cells)].concat()
 }
+
+/// Stock's own. Input: a bit per modifier, and the usages of up to 8 other keys.
+#[rustfmt::skip]
+pub const KEYBOARD_DESCRIPTOR: [u8; 44] = [
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, // Usage Page (Desktop), Keyboard, Collection (Application)
+    0x85, REP_KEYBOARD, 0xa1, 0x00,
+    0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+    0x95, 0x08, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
+    0xc0, 0xc0,
+];
 
 /// Stock's own, byte for byte. NVDA matches the X models on the usage page.
 pub fn humanware_descriptor(cells: usize) -> Vec<u8> {
@@ -191,6 +202,20 @@ pub fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     r
 }
 
+/// The keyboard's input report. Of more than 8 keys the rest is left out.
+pub fn keyboard_report(pressed: &[u8; 256]) -> Vec<u8> {
+    let mut r = vec![0; 10];
+    r[0] = REP_KEYBOARD;
+    for (bit, code) in MODIFIERS.enumerate() {
+        r[1] |= u8::from(pressed[code as usize] > 0) << bit;
+    }
+    let held = (KEYBOARD..*MODIFIERS.start()).filter(|&code| pressed[code as usize] > 0);
+    for (slot, code) in r[2..].iter_mut().zip(held) {
+        *slot = code - KEYBOARD;
+    }
+    r
+}
+
 /// The keys that are down, in a protocol.
 pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     match protocol {
@@ -235,8 +260,9 @@ pub fn keys_report(pressed: &[u8; 256]) -> [u8; 1 + KEYS_PAYLOAD] {
 }
 
 /// FunctionFS v2 descriptors: one HID interface with interrupt IN 1 and OUT 2, at
-/// full and high speed. BRLTTY checks for those endpoint numbers on interface 0.
-pub fn ffs_descriptors(report_len: usize) -> Vec<u8> {
+/// full and high speed. BRLTTY checks for those endpoint numbers on interface 0. With a
+/// `keyboard` another one, with IN 3.
+pub fn ffs_descriptors(report_len: usize, keyboard: bool) -> Vec<u8> {
     const MAGIC_V2: u32 = 3;
     const HAS_FS_DESC: u32 = 1;
     const HAS_HS_DESC: u32 = 2;
@@ -246,14 +272,20 @@ pub fn ffs_descriptors(report_len: usize) -> Vec<u8> {
         d.extend((report_len as u16).to_le_bytes());
         d.extend([7, 5, 0x81, 3, 64, 0, interval]); // interrupt IN 1, 64 bytes
         d.extend([7, 5, 0x02, 3, 64, 0, interval]); // interrupt OUT 2
+        if keyboard {
+            d.extend([9, 4, 1, 0, 1, 3, 0, 0, 0]);
+            d.extend([9, 0x21, 0x11, 0x01, 0, 1, 0x22, KEYBOARD_DESCRIPTOR.len() as u8, 0]);
+            d.extend([7, 5, 0x83, 3, 64, 0, interval]); // interrupt IN 3
+        }
         d
     };
     let mut d = Vec::new();
     d.extend(MAGIC_V2.to_le_bytes());
     d.extend([0; 4]); // total length, filled in below
     d.extend((HAS_FS_DESC | HAS_HS_DESC).to_le_bytes());
-    d.extend(4u32.to_le_bytes()); // full-speed descriptor count
-    d.extend(4u32.to_le_bytes()); // high-speed descriptor count
+    let count: u32 = if keyboard { 7 } else { 4 };
+    d.extend(count.to_le_bytes()); // of the full-speed descriptors
+    d.extend(count.to_le_bytes()); // of the high-speed ones
     d.extend(speed(1)); // 1 ms
     d.extend(speed(4)); // 2^(4-1) * 125 us = 1 ms
     let len = d.len() as u32;
@@ -276,7 +308,8 @@ pub fn ffs_strings() -> Vec<u8> {
 }
 
 /// Key map lines: `<scan> <code> [name]`. Codes 1-255; 255 is Home, the exit key,
-/// 254 volume down and 251 Fn; a keyboard key is its HID usage plus 120.
+/// 254 volume down and 251 Fn; a keyboard key is its HID usage plus 120,
+/// or for Ctrl, Shift, Alt and Windows just that.
 pub fn parse_keymap(text: &str) -> ([u8; 128], usize) {
     let mut map = [0u8; 128];
     let mut n = 0;
@@ -317,7 +350,7 @@ mod tests {
             let desc = humanware_descriptor(cells);
             assert_eq!(desc, golden(cells, "report_desc"), "report descriptor, {cells} cells");
             assert_eq!(caps_report(cells).to_vec(), golden(cells, "caps"), "caps, {cells} cells");
-            let mut ffs = ffs_descriptors(desc.len());
+            let mut ffs = ffs_descriptors(desc.len(), false);
             ffs.extend(ffs_strings());
             assert_eq!(ffs, golden(cells, "ffs"), "FunctionFS blobs, {cells} cells");
         }
@@ -327,6 +360,50 @@ mod tests {
         pressed[81] = 1;
         pressed[150] = 1; // 1 on a keyboard: not in it
         assert_eq!(keys_report(&pressed).to_vec(), golden(0, "keys"));
+    }
+
+    /// As in stock's S99hid.
+    #[test]
+    fn keyboard_descriptor_is_stocks() {
+        let stock = "05010906a1018510a100050719e029e715002501750195088102950875081500256505071900296581 00c0c0";
+        let ours: String = KEYBOARD_DESCRIPTOR.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(ours, stock.replace(' ', ""));
+    }
+
+    #[test]
+    fn keyboard_reports() {
+        let report = |codes: &[u8]| {
+            let mut pressed = [0u8; 256];
+            for &code in codes {
+                pressed[code as usize] += 1;
+            }
+            (keyboard_report(&pressed), keys_report(&pressed), standard_keys_report(&pressed, 40))
+        };
+        let nothing = report(&[]);
+        assert_eq!(nothing.0, [0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let key = |usage: u8| KEYBOARD + usage;
+        let keys = report(&[0xe0, 0xe7, key(0x04), key(0x65)]);
+        assert_eq!(keys.0, [0x10, 0x81, 0x04, 0x65, 0, 0, 0, 0, 0, 0]);
+        // Not in the braille reports, and nothing of those here.
+        assert_eq!((keys.1, keys.2), (nothing.1, nothing.2));
+        let braille: Vec<u8> = (1..KEYBOARD).collect();
+        assert_eq!(report(&braille).0, nothing.0);
+        // Nine keys: one is left out, the modifiers never.
+        let nine: Vec<u8> = (4..13).map(key).chain([0xe1]).collect();
+        assert_eq!(report(&nine).0, [0x10, 0x02, 4, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    /// The keyboard's interface comes after the other's descriptors, which stay the same.
+    #[test]
+    fn usb_interface_of_the_keyboard() {
+        let (without, with) = (ffs_descriptors(300, false), ffs_descriptors(300, true));
+        assert_eq!((with.len(), with[4] as usize, &with[12..20]), (without.len() + 50, with.len(), &[7, 0, 0, 0, 7, 0, 0, 0][..]));
+        let (without, with) = (&without[20..], &with[20..]);
+        for (half, interval) in [(0, 1), (1, 4)] {
+            let (old, new) = (&without[half * 32..][..32], &with[half * 57..][..57]);
+            assert_eq!(&new[..32], old);
+            assert_eq!(new[32..], [9, 4, 1, 0, 1, 3, 0, 0, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 44, 0, 7, 5, 0x83, 3, 64, 0, interval]);
+        }
     }
 
     /// Stock's 40-cell one, byte for byte. Its 20-cell one leaves out the usage page before the

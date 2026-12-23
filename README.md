@@ -151,9 +151,9 @@ On the stick:
 
 ### 2. Firmware (`out/flash-dumbfw`)
 
-The BI 40X's and BI 20X's key maps are built in, recorded on real readers. For other
-models, put `dumbfw-keymap.txt` from the key tester on the stick too. The map on a stick
-goes before the built-in one, so don't start another model from that stick.
+The BI 40X's and BI 20X's key maps are built in, recorded on real readers, and the Mantis's,
+from stock 2.6. For other models, put `dumbfw-keymap.txt` from the key tester on the stick
+too. The map on a stick goes before the built-in one, so don't start another model from it.
 
 **Marker files** on the stick, all empty:
 
@@ -305,8 +305,8 @@ goes before the built-in one, so don't start another model from that stick.
 6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again.
 7. **Hold Home for 3 s** to leave: the reader reboots to stock. Without a key map that has
-   Home for this model, hold dot 8 for 5 s instead (Enter on QWERTY models), through
-   leaven's own mapping of that key.
+   Home for this model, hold dot 8 for 5 s instead, through leaven's own
+   mapping of that key.
 8. **Hold power for 2 s** to switch the reader off: two quick low notes say it can be let
    go. Pressing power again starts stock.
 
@@ -443,6 +443,9 @@ services they ask for.
 - **Which protocol:** both are offered at once, as stock 2.6 does, and the keys go out in the
   one the host last sent a report in, which the log names. NVDA prefers HumanWare's, unless you
   choose its standard driver.
+- **The Mantis's keyboard** is an ordinary HID keyboard with stock's descriptor, report ID
+  0x10: Ctrl, Shift, Alt and Windows, and up to 8 other keys. Which character a key gives is
+  up to the host's layout. Over USB it is interface 1, IN 3.
 - **USB endpoints** IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry. The
   VM patches `dummy_hcd` so it can hand out those numbers. The reader's `atmel_usba` gives
   them too: NVDA works on a BI 40X.
@@ -451,8 +454,8 @@ services they ask for.
   a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
   - The model comes from the EEPROM (`src/model.rs`). 40 → C131 BI 40X, 20 → C141 BI 20X.
-  - The Mantis, Chameleon, BrailleOne and eReader each get their own PID.
-  - `_HWQT40` has no known PID and borrows the Mantis one.
+  - The Mantis, Chameleon, BrailleOne and eReader each get their own PID, as in stock, NVDA
+    and BRLTTY. `_HWQT40` gets the Mantis's, which those two know.
 - **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw
   controller event as `MSC_SCAN`.
   - The firmware maps scans to HumanWare codes from a text file, so the key tester's
@@ -552,8 +555,7 @@ services they ask for.
     the firmware, and by `device/radio/radio.c` also after a kernel panic or the watchdog.
 - **HID over Bluetooth:** classic Bluetooth only, as stock.
   - `src/sdp.rs` answers service discovery with what stock's record has. The report
-    descriptor is the USB one, both protocols. Stock adds a keyboard; that is left out until
-    we send its reports.
+    descriptor is the USB one, both protocols, and on the Mantis the keyboard's after it.
   - `src/bthid.rs` runs while the radio is on. The reader is visible and accepts pairing
     only in pairing mode, without a code, as it has no keys for digits. Anyone nearby could
     pair in that time. Otherwise only devices in a slot get a connection, and encrypted.
@@ -652,11 +654,9 @@ services they ask for.
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
 
 Known limits:
-- The host sees the latest key state, not every event. A press and release that the
-  keypad driver delivers in the same 20 ms poll cancel out.
-- Only tested on the BI 40X: keys, braille and beeps work there. On the other models the
-  beeps are a guess too: the DA7213 control names are inferred from leaven's `amixer sset`
-  names. They have no charger sounds or messages, as they read the charger only each minute.
+- What is typed while a USB host reads no reports is lost: it then gets only the latest state.
+- Only tested on the BI 40X. The other models have no charger sounds or messages, as they
+  read the charger only each minute.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -853,10 +853,9 @@ removes it.
 
 Settled for now:
 - Presenting HumanWare's vendor ID and product names is fine.
-- Target reader: Brailliant BI 40X. The BI 20X's keys are known, its PID is still a guess.
-  Mantis Q40 testers come later, so its PID and key map are both guesses.
+- Target readers: Brailliant BI 40X, BI 20X and Mantis Q40.
 - Hold Home to reboot to stock; hold power to switch off. On the Mantis Q40, Home is the
-  button on PE24, as in stock (untested); holding Enter for 5 s also still works there.
+  button on PE24, as in stock.
 
 Still needed from a real reader:
 1. **USB-C switching** (BI 40X, stock `/sys/kernel/debug/gpio`):

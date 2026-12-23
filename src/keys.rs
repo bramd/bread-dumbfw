@@ -19,6 +19,8 @@ pub const POWER_CODE: u8 = 252;
 pub const FN_CODE: u8 = 251;
 /// A keyboard key in the key map is its HID usage plus this: after the routing keys.
 pub const KEYBOARD: u8 = 120;
+/// Except these, which are their usage: left Ctrl, Shift, Alt and Windows, then the right ones.
+pub const MODIFIERS: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 const DIGIT1_CODE: u8 = KEYBOARD + 0x1e;
 const BACKSPACE_CODE: u8 = KEYBOARD + 0x2a;
 /// The keypad's scan codes are below this; the GPIO buttons get the ones above.
@@ -685,7 +687,14 @@ mod tests {
     #[test]
     fn the_mantis_key_map_has_what_goes_with_fn() {
         let (map, n) = crate::hid::parse_keymap(include_str!("../device/keymap-qt40.txt"));
-        assert_eq!((n, map.iter().filter(|&&c| c != 0).count()), (56, 56));
+        // Each scan code once, and no two keys the same.
+        assert_eq!((n, map[1..=122].contains(&0)), (122, false));
+        assert_eq!(map[1..=122].iter().collect::<std::collections::BTreeSet<_>>().len(), 122);
+        let keyboard = KEYBOARD + 0x04..=KEYBOARD + 0x65; // what the descriptor allows
+        assert!(map[41..=118].iter().all(|c| keyboard.contains(c) || MODIFIERS.contains(c) || *c == FN_CODE));
+        // Q, A, Z, Enter, Space, left and right Shift, left Ctrl.
+        assert_eq!([70, 84, 97, 95, 112].map(|s| map[s] - KEYBOARD), [0x14, 0x04, 0x1d, 0x28, 0x2c]);
+        assert_eq!([96, 107, 108].map(|s| map[s]), [0xe1, 0xe5, 0xe0]);
         assert_eq!((map[109], map[68]), (FN_CODE, BACKSPACE_CODE));
         assert_eq!([56, 57, 58, 59, 60, 61].map(|s| target(FN_CODE, map[s])), [0, 1, 2, 3, 4, 5].map(Target::nth));
         // Left, up, down, right.

@@ -109,8 +109,8 @@ pub struct Service {
 impl Service {
     /// For hci device `number`, whose radio is on. Sets up here and not in the thread, so that
     /// the caller's busy message covers it and a failure is the caller's to show.
-    pub fn start(number: u16, product: &'static str, reader: &'static dyn Reader) -> Result<Service, String> {
-        let mut session = Session::new(number, product, reader)?;
+    pub fn start(number: u16, product: &'static str, keyboard: bool, reader: &'static dyn Reader) -> Result<Service, String> {
+        let mut session = Session::new(number, product, keyboard, reader)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -457,7 +457,7 @@ fn visible_name(product: &str) -> String {
 }
 
 impl Session {
-    fn new(number: u16, product: &str, reader: &'static dyn Reader) -> Result<Session, String> {
+    fn new(number: u16, product: &str, keyboard: bool, reader: &'static dyn Reader) -> Result<Session, String> {
         let mut mgmt = Mgmt::open_ready(number, Duration::from_secs(5))?;
         let listen = |psm, secure| Listener::with(psm, secure).map_err(|e| format!("channel {psm}: {e}"));
         let (sdp, control, interrupt) = (listen(PSM_SDP, false)?, listen(PSM_CONTROL, true)?, listen(PSM_INTERRUPT, true)?);
@@ -488,7 +488,7 @@ impl Session {
         Ok(Session {
             reader,
             mgmt,
-            services: Services::new(product, crate::cells()),
+            services: Services::new(product, crate::cells(), keyboard),
             sdp,
             control,
             interrupt,
