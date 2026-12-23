@@ -1459,7 +1459,8 @@ static void mantis_test(void)
         KEY_LEFTSHIFT, KEY_Z, KEY_X, KEY_C, KEY_V, KEY_B, KEY_N, KEY_M, KEY_COMMA, KEY_DOT, KEY_SLASH, KEY_RIGHTSHIFT,
         KEY_LEFTCTRL, 0 /* Fn */, KEY_LEFTMETA, KEY_LEFTALT, KEY_SPACE, KEY_RIGHTALT, KEY_RIGHTCTRL,
         KEY_LEFT, KEY_UP, KEY_DOWN, KEY_RIGHT};
-    static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END}};
+    static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END},
+        {50, KEY_INSERT}, {51, KEY_SYSRQ}, {52, KEY_SCROLLLOCK}, {53, KEY_PAUSE}, {114, KEY_COMPOSE}};
     enum { A = 84, FN = 109, THUMB_LEFT = 121 };
     char detail[32];
     int kbd = host_keyboard(), g, n, p;
@@ -1487,11 +1488,12 @@ static void mantis_test(void)
     check(host_key(kbd, KEY_A, 0), "mantis: a released", NULL);
 
     scan(FN, 1);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)(sizeof with_fn / sizeof *with_fn); i++) {
         scan(with_fn[i][0], 1);
         int ok = host_key(kbd, with_fn[i][1], 1);
         scan(with_fn[i][0], 0);
-        check(host_key(kbd, with_fn[i][1], 0) && ok, "mantis: fn and an arrow", NULL);
+        snprintf(detail, sizeof detail, "(scan %d)", with_fn[i][0]);
+        check(host_key(kbd, with_fn[i][1], 0) && ok, "mantis: a key with fn", detail);
     }
     scan(FN, 0);
 

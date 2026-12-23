@@ -23,6 +23,7 @@ pub const KEYBOARD: u8 = 120;
 pub const MODIFIERS: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 const DIGIT1_CODE: u8 = KEYBOARD + 0x1e;
 const BACKSPACE_CODE: u8 = KEYBOARD + 0x2a;
+const RIGHT_CTRL_CODE: u8 = 0xe4;
 /// The keypad's scan codes are below this; the GPIO buttons get the ones above.
 pub const KEYPAD_SCANS: usize = 128;
 const SCANS: usize = KEYPAD_SCANS + 4;
@@ -50,13 +51,20 @@ fn target(with: u8, code: u8) -> Option<Target> {
     };
     Target::nth(code.checked_sub(first)? as usize)
 }
-/// What an arrow key is with Fn.
+/// What a key is for the host with Fn, as in stock.
 fn with_fn(code: u8) -> Option<u8> {
+    if code == RIGHT_CTRL_CODE {
+        return Some(KEYBOARD + 0x65); // Application
+    }
     let usage = match code.checked_sub(KEYBOARD)? {
         0x50 => 0x4a, // left: Home
         0x4f => 0x4d, // right: End
         0x52 => 0x4b, // up: Page Up
         0x51 => 0x4e, // down: Page Down
+        0x42 => 0x49, // F9: Insert
+        0x43 => 0x46, // F10: Print Screen
+        0x44 => 0x47, // F11: Scroll Lock
+        0x45 => 0x48, // F12: Pause
         _ => return None,
     };
     Some(KEYBOARD + usage)
@@ -457,11 +465,13 @@ mod tests {
     const CTRL: usize = 14;
     const LEFT: usize = 15;
     const UP: usize = 16;
+    const RIGHT_CTRL: usize = 17;
     const CTRL_CODE: u8 = 0xe0;
     const LEFT_CODE: u8 = KEYBOARD + 0x50;
     const UP_CODE: u8 = KEYBOARD + 0x52;
     const HOME_KEY_CODE: u8 = KEYBOARD + 0x4a;
     const PAGE_UP_CODE: u8 = KEYBOARD + 0x4b;
+    const APPLICATION_CODE: u8 = KEYBOARD + 0x65;
     const VOLUME_UP: usize = KEYPAD_SCANS;
     const POWER: usize = KEYPAD_SCANS + 1;
 
@@ -554,7 +564,7 @@ mod tests {
         (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[POWER]) = (VOLUME_DOWN_CODE, SPACE_CODE, POWER_CODE);
         (k.map[COMMAND2], k.map[COMMAND6]) = (COMMAND_KEYS.start() + 1, *COMMAND_KEYS.end());
         (k.map[FN], k.map[DIGIT1], k.map[DIGIT6], k.map[BACKSPACE]) = (FN_CODE, DIGIT1_CODE, DIGIT1_CODE + 5, BACKSPACE_CODE);
-        (k.map[CTRL], k.map[LEFT], k.map[UP]) = (CTRL_CODE, LEFT_CODE, UP_CODE);
+        (k.map[CTRL], k.map[LEFT], k.map[UP], k.map[RIGHT_CTRL]) = (CTRL_CODE, LEFT_CODE, UP_CODE, RIGHT_CTRL_CODE);
         k
     }
 
@@ -658,11 +668,13 @@ mod tests {
     }
 
     #[test]
-    fn arrows_with_fn() {
-        // Left, right, up, down: Home, End, Page Up, Page Down.
-        let pairs = [(0x50, 0x4a), (0x4f, 0x4d), (0x52, 0x4b), (0x51, 0x4e)];
+    fn keys_that_change_with_fn() {
+        // Left, right, up, down: Home, End, Page Up, Page Down. F9 to F12: Insert, Print Screen,
+        // Scroll Lock, Pause. Right Ctrl: Application.
+        let pairs = [(0x50, 0x4a), (0x4f, 0x4d), (0x52, 0x4b), (0x51, 0x4e), (0x42, 0x49), (0x43, 0x46), (0x44, 0x47), (0x45, 0x48)]
+            .map(|(key, other)| (KEYBOARD + key, KEYBOARD + other));
         for code in 0..=255 {
-            let expected = pairs.iter().find(|(arrow, _)| code == KEYBOARD + arrow).map(|(_, key)| KEYBOARD + key);
+            let expected = pairs.iter().chain(&[(0xe4, KEYBOARD + 0x65)]).find(|(key, _)| code == *key).map(|(_, other)| *other);
             assert_eq!(with_fn(code), expected, "{code}");
         }
         for (scans, saw) in [
@@ -671,6 +683,9 @@ mod tests {
             (&[LEFT, FN], &[LEFT_CODE]),
             (&[FN, CTRL, LEFT], &[CTRL_CODE, HOME_KEY_CODE]),
             (&[CTRL, FN, LEFT], &[CTRL_CODE, HOME_KEY_CODE]),
+            (&[RIGHT_CTRL], &[RIGHT_CTRL_CODE]),
+            (&[FN, RIGHT_CTRL], &[APPLICATION_CODE]),
+            (&[RIGHT_CTRL, FN, LEFT], &[RIGHT_CTRL_CODE, HOME_KEY_CODE]),
             (&[FN, LEFT, UP], &[HOME_KEY_CODE, PAGE_UP_CODE]),
             (&[FN, DOT2, LEFT], &[2, HOME_KEY_CODE]),
             (&[FN, LEFT, DIGIT1], &[HOME_KEY_CODE, DIGIT1_CODE]),
@@ -699,6 +714,8 @@ mod tests {
         assert_eq!([56, 57, 58, 59, 60, 61].map(|s| target(FN_CODE, map[s])), [0, 1, 2, 3, 4, 5].map(Target::nth));
         // Left, up, down, right.
         assert_eq!([115, 116, 117, 118].map(|s| with_fn(map[s])), [0x4a, 0x4b, 0x4e, 0x4d].map(|usage| Some(KEYBOARD + usage)));
+        // F9 to F12, right Ctrl.
+        assert_eq!([50, 51, 52, 53, 114].map(|s| with_fn(map[s])), [0x49, 0x46, 0x47, 0x48, 0x65].map(|usage| Some(KEYBOARD + usage)));
     }
 
     #[test]

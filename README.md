@@ -69,7 +69,7 @@ everything in CI, without privileges or KVM.
   - A power button press reaches the firmware but not BRLTTY.
   - The connect beep plays on the VM's virtio sound card.
   - A stopped firmware trips the VM's watchdog (an i6300esb).
-  - As a Mantis: every key, and Fn with the arrows, arrives through Linux's own keyboard driver
+  - As a Mantis: every key, and those that change with Fn, arrive through Linux's own keyboard driver
     while BRLTTY has the braille display.
 - **`vm/run-keytest.sh`**:
   - The key tester runs as PID 1 against a virtual USB stick.
@@ -684,8 +684,10 @@ under **Home, volume and power** above.
 - A key that wakes the cells or stops a pairing does nothing else, and neither do the keys
   pressed along with it. Only the holds of Home alone and power still work then.
 - All other keys go to the host as they go down and up.
-- On the Mantis, Fn with left, right, up or down is Home, End, Page Up or Page Down for the
-  host. Any other key goes there unchanged, also with Fn down.
+- On the Mantis, Fn makes some keys another one for the host, as in stock: left, right, up and
+  down are Home, End, Page Up and Page Down; F9 to F12 are Insert, Print Screen, Scroll Lock
+  and Pause; right Ctrl is the Application key. Press Fn first. Any other key goes there
+  unchanged, also with Fn down.
 
 ### Boot time
 
