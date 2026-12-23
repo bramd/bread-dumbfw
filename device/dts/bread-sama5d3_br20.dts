@@ -8,7 +8,7 @@
  */
 &ssc0 {
 	#sound-dai-cells = <0>;
-	pinctrl-0 = <&pinctrl_ssc0_tx>;
+	pinctrl-0 = <&pinctrl_ssc0_tx &codec_data_pins>;
 	status = "okay";
 };
 

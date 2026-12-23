@@ -164,18 +164,11 @@
 		dumbfw_common_pins: dumbfw-common-pins {
 			atmel,pins =
 				<AT91_PIOA 3 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* unused, held low */
-				 AT91_PIOB 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* vibrator, driven low below */
-				 AT91_PIOC 21 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* codec data in, held low */
+				 AT91_PIOB 27 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT>;	/* vibrator, driven off */
 		};
-	};
-};
-
-/* The vibrator's motor off for sure, as stock drives it. */
-&pioB {
-	vibrator-off {
-		gpio-hog;
-		gpios = <27 GPIO_ACTIVE_HIGH>;
-		output-low;
-		line-name = "vibrator-off";
+		/* The codec's data out, which it holds low. Not on the Mantis: it has no codec. */
+		codec_data_pins: codec-data-pins {
+			atmel,pins = <AT91_PIOC 21 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
+		};
 	};
 };
