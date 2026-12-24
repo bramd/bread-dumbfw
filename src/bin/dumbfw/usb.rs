@@ -13,7 +13,24 @@ fn put(dir: &str, name: &str, value: &str) -> Option<()> {
     dumbfw::write_file(&path, value).map_err(|e| say!("cannot write {path}: {e}")).ok()
 }
 
-pub(super) fn setup_gadget(m: &Model) -> Option<File> {
+/// Brings the gadget up, with the threads of its endpoints; returns endpoint 0, for
+/// `handle_events`. The receivers have the reports to send.
+pub(super) fn start(m: &Model, braille: mpsc::Receiver<Vec<u8>>, keyboard: mpsc::Receiver<Vec<u8>>, media: mpsc::Receiver<Vec<u8>>) -> Option<File> {
+    let ep0 = setup_gadget(m)?;
+    std::thread::spawn(out_thread);
+    std::thread::spawn(|| in_thread(1, braille));
+    if fw().keyboard.is_some() {
+        std::thread::spawn(|| in_thread(3, keyboard));
+        std::thread::spawn(|| in_thread(3, media));
+    }
+    Some(ep0)
+}
+
+fn controller() -> Option<fs::DirEntry> {
+    fs::read_dir("/sys/class/udc").ok()?.find_map(|e| e.ok())
+}
+
+fn setup_gadget(m: &Model) -> Option<File> {
     for dir in ["", "/strings/0x409", "/configs/c.1", "/configs/c.1/strings/0x409", "/functions/ffs.hid"] {
         let _ = fs::create_dir(format!("{GADGET}{dir}"));
     }
@@ -48,20 +65,50 @@ pub(super) fn setup_gadget(m: &Model) -> Option<File> {
         say!("FunctionFS descriptors rejected: {}", std::io::Error::last_os_error());
         return None;
     }
-    let udc = fs::read_dir("/sys/class/udc")
-        .ok()
-        .and_then(|mut d| d.find_map(|e| e.ok()))
-        .map(|e| e.file_name().to_string_lossy().into_owned());
-    let Some(udc) = udc else {
+    let Some(udc) = controller() else {
         say("no USB device controller to bind");
         return None;
     };
+    let udc = udc.file_name().to_string_lossy().into_owned();
     put(GADGET, "UDC", &udc)?;
     say!("gadget 1c71:{:04x} \"{}\" bound to {udc}", m.pid, m.product);
     Some(ep0)
 }
 
-pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
+/// What the main loop needs to know of the bus.
+#[derive(Debug, PartialEq)]
+pub(super) enum Event {
+    Connected,
+    Disconnected,
+    Asleep(bool),
+}
+
+/// From FunctionFS's number for it.
+fn event(kind: u8) -> Option<Event> {
+    match kind {
+        2 => Some(Event::Connected),    // ENABLE
+        3 => Some(Event::Disconnected), // DISABLE
+        5 => Some(Event::Asleep(true)), // SUSPEND
+        6 => Some(Event::Asleep(false)), // RESUME
+        _ => None,
+    }
+}
+
+/// Answers the control requests that are waiting and passes on the rest, all in order.
+pub(super) fn handle_events(ep0: &File, mut on: impl FnMut(Event)) {
+    const SETUP: u8 = 4;
+    let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
+    let n = raw_read(ep0, &mut buf).unwrap_or(0);
+    for ev in buf[..n].chunks_exact(12) {
+        if ev[8] == SETUP {
+            handle_setup(ep0, &ev[..8]);
+        } else if let Some(event) = event(ev[8]) {
+            on(event);
+        }
+    }
+}
+
+fn handle_setup(ep0: &File, req: &[u8]) {
     let (kind, request) = (req[0], req[1]);
     let value = u16::from_le_bytes([req[2], req[3]]);
     let len = u16::from_le_bytes([req[6], req[7]]) as usize;
@@ -73,19 +120,14 @@ pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
     match (kind, request) {
         // GET_DESCRIPTOR(report), of the keyboard's interface or the first.
         (0x81, 0x06) if value >> 8 == 0x22 => return reply(if req[4] == 1 { &hid::KEYBOARD_DESCRIPTOR } else { &fw().report_desc }),
-        (0xa1, 0x01) => match value {
-            // GET_REPORT
-            0x0301 => return reply(&hid::caps_report(cells())),
-            0x0104 | 0x0120 => {
-                let protocol = Protocol::of(value as u8).unwrap();
-                let r = hid::keys_in(protocol, &fw().state.lock().unwrap().usb_keys(), cells());
-                return reply(&r);
+        // GET_REPORT
+        (0xa1, 0x01) => {
+            let keys = fw().state.lock().unwrap().usb_keys();
+            match hid::requested((value >> 8) as u8, value as u8, &keys, cells(), fw().keyboard.is_some()) {
+                Some(report) => return reply(&report),
+                None => say_seldom!("GET_REPORT 0x{value:04x} not supported"),
             }
-            0x0110 if fw().keyboard.is_some() => return reply(&hid::keyboard_report(&fw().state.lock().unwrap().usb_keys())),
-            0x0111 if fw().keyboard.is_some() => return reply(&hid::media_report(&fw().state.lock().unwrap().usb_keys())),
-            0x0320 => return reply(&standard_feature()),
-            v => say_seldom!("GET_REPORT 0x{v:04x} not supported"),
-        },
+        }
         // SET_REPORT of an output or feature report of ours; others stall.
         (0x21, 0x09) if len <= 256 && matches!(value >> 8, 2 | 3) && Protocol::of(value as u8).is_some() => {
             let mut buf = [0u8; 256];
@@ -112,7 +154,7 @@ pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
 /// The controller's pull-up on or off, as if the cable came or went: the controller has no
 /// VBUS line, so it never sees that itself.
 pub(super) fn soft_connect(on: bool) -> std::io::Result<()> {
-    let udc = fs::read_dir("/sys/class/udc")?.find_map(|e| e.ok()).ok_or(std::io::ErrorKind::NotFound)?;
+    let udc = controller().ok_or(std::io::ErrorKind::NotFound)?;
     fs::write(udc.path().join("soft_connect"), if on { "connect" } else { "disconnect" })
 }
 
@@ -120,7 +162,7 @@ fn open_ep(n: u32) -> Option<File> {
     OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep{n}")).ok()
 }
 
-pub(super) fn out_thread() {
+fn out_thread() {
     let Some(ep) = open_ep(2) else {
         return say("usb: no endpoint for braille");
     };
@@ -134,7 +176,7 @@ pub(super) fn out_thread() {
 }
 
 /// Writes block until the host polls, so they live here and not in the main loop.
-pub(super) fn in_thread(n: u32, reports: mpsc::Receiver<Vec<u8>>) {
+fn in_thread(n: u32, reports: mpsc::Receiver<Vec<u8>>) {
     // If USB didn't come up, no keys go out that way.
     match open_ep(n) {
         Some(ep) => send_keys(reports, |r| raw_write(&ep, r).ok() == Some(r.len())),
@@ -178,6 +220,12 @@ mod tests {
             first_ok || done.len() > 1
         });
         done
+    }
+
+    #[test]
+    fn events_of_functionfs() {
+        assert_eq!([2, 3, 5, 6].map(event), [Event::Connected, Event::Disconnected, Event::Asleep(true), Event::Asleep(false)].map(Some));
+        assert_eq!([0, 1, 4, 7].map(event), [None, None, None, None]); // BIND, UNBIND, SETUP, unknown
     }
 
     #[test]

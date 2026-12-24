@@ -236,6 +236,21 @@ pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8>
     }
 }
 
+/// The report a host asks for, over USB or Bluetooth, with the keys it may know of. Kinds: 1
+/// input, 3 feature. `keyboard`: whether we are one too.
+pub fn requested(kind: u8, id: u8, pressed: &[u8; 256], cells: usize, keyboard: bool) -> Option<Vec<u8>> {
+    match (kind, id) {
+        (3, REP_CAPS) => Some(caps_report(cells).to_vec()),
+        (1, REP_KEYS) => Some(keys_in(Protocol::HumanWare, pressed, cells)),
+        (1, REP_STANDARD) => Some(keys_in(Protocol::Standard, pressed, cells)),
+        (1, REP_KEYBOARD) if keyboard => Some(keyboard_report(pressed)),
+        (1, REP_MEDIA) if keyboard => Some(media_report(pressed)),
+        // Nothing known of the identifier.
+        (3, REP_STANDARD) => Some([&[REP_STANDARD][..], &[0; IDENTIFIER_SIZE]].concat()),
+        _ => None,
+    }
+}
+
 /// What the identifier of the standard protocol's feature report says, for the log only:
 /// Apple's two are published; anything else is just another screen reader.
 pub fn screen_reader(identifier: &[u8]) -> &'static str {
@@ -409,6 +424,30 @@ mod tests {
         // Nine keys: one is left out, the modifiers never.
         let nine: Vec<u8> = (4..13).map(key).chain([0xe1]).collect();
         assert_eq!(report(&nine).0, [0x10, 0x02, 4, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn reports_a_host_asks_for() {
+        let mut pressed = [0u8; 256];
+        for code in [2, KEYBOARD + 4, *MEDIA.start()] {
+            pressed[usize::from(code)] = 1;
+        }
+        let ask = |kind, id, keyboard| requested(kind, id, &pressed, 20, keyboard);
+        let mut identifier = vec![0; 1 + IDENTIFIER_SIZE];
+        identifier[0] = REP_STANDARD;
+        for (kind, id, report) in [
+            (3, REP_CAPS, caps_report(20).to_vec()),
+            (1, REP_KEYS, keys_report(&pressed).to_vec()),
+            (1, REP_STANDARD, standard_keys_report(&pressed, 20)),
+            (1, REP_KEYBOARD, keyboard_report(&pressed)),
+            (1, REP_MEDIA, media_report(&pressed)),
+            (3, REP_STANDARD, identifier),
+        ] {
+            assert_eq!(ask(kind, id, true), Some(report));
+        }
+        for (kind, id, keyboard) in [(1, REP_KEYBOARD, false), (1, REP_MEDIA, false), (1, REP_CAPS, true), (3, REP_KEYS, true), (2, REP_CELLS, true)] {
+            assert_eq!(ask(kind, id, keyboard), None);
+        }
     }
 
     /// The keyboard's interface comes after the other's descriptors, which stay the same.

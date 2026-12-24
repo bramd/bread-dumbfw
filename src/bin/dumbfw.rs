@@ -8,7 +8,7 @@
 //! As PID 1 on the reader it also does the init duties; as a normal program (the QEMU test)
 //! it only bridges the gadget.
 
-use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_KEYBOARD, REP_MEDIA, REP_STANDARD};
+use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::bluez;
@@ -623,20 +623,12 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
-        match (kind, id) {
-            (3, hid::REP_CAPS) => Some(hid::caps_report(cells()).to_vec()),
-            (1, hid::REP_KEYS | REP_STANDARD) => {
-                let protocol = Protocol::of(id).unwrap();
-                Some(hid::keys_in(protocol, &fw().state.lock().unwrap().bluetooth_keys(address), cells()))
-            }
-            (1, REP_KEYBOARD) if fw().keyboard.is_some() => Some(hid::keyboard_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
-            (1, REP_MEDIA) if fw().keyboard.is_some() => Some(hid::media_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
-            (3, REP_STANDARD) => Some(standard_feature()),
-            _ => {
-                say_seldom!("bluetooth: report {id} of kind {kind} not supported");
-                None
-            }
+        let keys = fw().state.lock().unwrap().bluetooth_keys(address);
+        let report = hid::requested(kind, id, &keys, cells(), fw().keyboard.is_some());
+        if report.is_none() {
+            say_seldom!("bluetooth: report {id} of kind {kind} not supported");
         }
+        report
     }
 
     fn output(&self, address: &str, feature: bool, report: &[u8]) {
@@ -890,11 +882,6 @@ fn heard(from: Target, protocol: Protocol) {
             st.send_bluetooth_keys();
         }
     }
-}
-
-/// The standard protocol's feature report as a host may read it back: nothing known.
-fn standard_feature() -> Vec<u8> {
-    [&[REP_STANDARD][..], &[0; hid::IDENTIFIER_SIZE]].concat()
 }
 
 fn handle_output(from: Target, feature: bool, r: &[u8]) {
@@ -1514,16 +1501,10 @@ fn main() {
         sys::sync();
     }
 
-    let Some(ep0) = usb::setup_gadget(model) else {
+    let Some(ep0) = usb::start(model, braille_reports, keyboard_reports, media_reports) else {
         announce(messages::USB_FAILED);
         dumbfw::stop_here();
     };
-    std::thread::spawn(usb::out_thread);
-    std::thread::spawn(|| usb::in_thread(1, braille_reports));
-    if fw().keyboard.is_some() {
-        std::thread::spawn(|| usb::in_thread(3, keyboard_reports));
-        std::thread::spawn(|| usb::in_thread(3, media_reports));
-    }
     let tusb = if is_reader && model.is_bi40x() { Tusb320::open() } else { None };
     if tusb.as_ref().is_some_and(Tusb320::take_back) {
         say("USB-C: Rd and Rp were off, left so by a crash: on again");
@@ -1691,33 +1672,25 @@ fn main() {
             next_minute = dumbfw::next_beat(now(), MINUTE);
         }
         if p[0].revents & libc::POLLIN != 0 {
-            let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
-            let n = raw_read(&ep0, &mut buf).unwrap_or(0);
-            for ev in buf[..n].chunks_exact(12) {
-                match ev[8] {
-                    4 => usb::handle_setup(&ep0, &ev[..8]), // FUNCTIONFS_SETUP
-                    2 => {
-                        // FUNCTIONFS_ENABLE
-                        say("usb connected");
-                        let mut st = fw().state.lock().unwrap();
-                        st.usb_asleep = false;
-                        if !st.hosts.connected(Target::Usb) {
-                            drop(st); // set_usb takes the lock itself
-                            keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
-                            st = fw().state.lock().unwrap();
-                        }
-                        st.send_usb_keys(); // a report from before may still have been waiting
-                        (usb_up, usb_changed) = (true, now());
+            usb::handle_events(&ep0, |event| match event {
+                usb::Event::Connected => {
+                    say("usb connected");
+                    let mut st = fw().state.lock().unwrap();
+                    st.usb_asleep = false;
+                    if !st.hosts.connected(Target::Usb) {
+                        drop(st); // set_usb takes the lock itself
+                        keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
+                        st = fw().state.lock().unwrap();
                     }
-                    3 => {
-                        // FUNCTIONFS_DISABLE
-                        say("usb disconnected");
-                        (usb_up, usb_changed) = (false, now());
-                    }
-                    e @ (5 | 6) => fw().state.lock().unwrap().note_usb_asleep(e == 5), // SUSPEND, RESUME
-                    _ => {}
+                    st.send_usb_keys(); // a report from before may still have been waiting
+                    (usb_up, usb_changed) = (true, now());
                 }
-            }
+                usb::Event::Disconnected => {
+                    say("usb disconnected");
+                    (usb_up, usb_changed) = (false, now());
+                }
+                usb::Event::Asleep(asleep) => fw().state.lock().unwrap().note_usb_asleep(asleep),
+            });
         }
         // Before the keypad: a button let go must not count as held along with a later key.
         if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
@@ -2092,6 +2065,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hid::{REP_KEYBOARD, REP_MEDIA};
 
     /// What goes to the hosts for a key: only the report that it changes.
     #[test]
