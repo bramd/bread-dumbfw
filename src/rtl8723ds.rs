@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Starts the Bluetooth chip of the BI 20X and the Mantis, a Realtek RTL8723DS, for
-//! bluetooth.rs. The kernel's own driver (hci_h5) loads its firmware over the serial port. It
+//! btchip.rs. The kernel's own driver (hci_h5) loads its firmware over the serial port. It
 //! gets the port only when Bluetooth goes on: at boot it would hold up the kernel.
 
-use crate::bluetooth::{set_power, Module};
+use crate::btchip::{set_power, Module};
 use crate::{msleep, say, sys, write_file};
 use std::time::{Duration, Instant};
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Helpers shared by the dumb firmware and the key tester.
 
-pub mod bluetooth;
+pub mod btchip;
 pub mod bluez;
 mod bq24075;
 pub mod bq25895;

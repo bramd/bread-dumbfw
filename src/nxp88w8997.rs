@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Starts the BI 40X's Bluetooth chip, a Marvell/NXP 88W8997, for bluetooth.rs. Its firmware goes
+//! Starts the BI 40X's Bluetooth chip, a Marvell/NXP 88W8997, for btchip.rs. Its firmware goes
 //! over SDIO (radio.rs), which takes 3 s, 2 of which the firmware needs to start. Then the
 //! kernel gets the serial port.
 
-use crate::bluetooth::{set_power, Module};
+use crate::btchip::{set_power, Module};
 use crate::hci::{self, Hci};
 use crate::radio::{self, Image, Radio, Tty, Uart};
 use crate::{msleep, say, sys};

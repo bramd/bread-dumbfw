@@ -10,7 +10,7 @@
 
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
-use dumbfw::bluetooth::{self, Chip};
+use dumbfw::btchip::{self, Chip};
 use dumbfw::bluez;
 use dumbfw::charging::{self, Charge, ChargerChip};
 use dumbfw::rt9428::{self, Rt9428};
@@ -725,7 +725,7 @@ fn finish_up() {
         stop_service();
         msleep(100);
     });
-    bluetooth::cut_power();
+    btchip::cut_power();
     feed_watchdog();
     if fw().state.lock().unwrap().saving.unsaved() {
         within(5, "saving the slots", slots::save);
@@ -1280,7 +1280,7 @@ fn main() {
     let is_reader = std::process::id() == 1;
     dumbfw::log_to("dumbfw", !is_reader);
     dumbfw::install_panic_hook(|| {
-        bluetooth::cut_power();
+        btchip::cut_power();
         usbc_to_stock();
     });
     let args: Vec<String> = std::env::args().collect();
