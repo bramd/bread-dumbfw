@@ -1968,7 +1968,8 @@ fn main() {
             let cs = charger_now.map(|c| c.state);
             if cs != last_charge_state {
                 const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
-                say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
+                // After a fault the BQ24075 blinks its line, twice a second.
+                say_seldom!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
                 last_charge_state = cs;
             }
             let mut st = fw().state.lock().unwrap();
