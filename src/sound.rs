@@ -259,7 +259,7 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
             ("Headphone Switch", Off),
             ("DAC Right Source MUX", Item("DAI Input Right")),
             ("Mixout Right DAC Right Switch", On),
-            ("Lineout Volume", Int(32)), // -16 dB
+            ("Lineout Volume", Int(42)), // -6 dB
             ("Lineout Switch", On),
         ],
     }
