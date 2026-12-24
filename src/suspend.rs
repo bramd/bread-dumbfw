@@ -1,60 +1,43 @@
 // SPDX-License-Identifier: MIT
-//! Deep sleep: the kernel's suspend to RAM, with only the memory kept. On the BI 40X power,
-//! the charger and the DS1337 clock's alarm 2 wake the reader (device/dts/bread-sama5d3_bi40.dts).
+//! Deep sleep: the kernel's suspend to RAM, with only the memory kept. Power, a cable or
+//! charger (device/dts/) and the alarm of the SoC's clock wake the reader.
 
 use crate::{now, read_file, say, sys, write_file};
-use std::fs::File;
+use std::io;
 use std::time::Instant;
 
-// DS1337. Alarm 2 and not the kernel's alarm 1: only its output is wired, as in stock's DT.
-const MINUTES: u8 = 0x01;
-const HOURS: u8 = 0x02;
-const ALARM2: u8 = 0x0b; // minutes, hours, day
-const CONTROL: u8 = 0x0e;
-const STATUS: u8 = 0x0f;
-const ANY_DAY: u8 = 0x80;
-const INTCN: u8 = 0x04;
-const A2: u8 = 0x02; // enable in CONTROL, flag in STATUS
+/// The SoC's clock. It needn't have the right time.
+const CLOCK: &str = "/sys/bus/platform/devices/fffffeb0.rtc/rtc";
 
-/// The clock's registers, minutes and hours in BCD, some minutes later.
-fn later(minutes: u8, hours: u8, after: u32) -> Option<(u8, u8)> {
-    let number = |b: u8| (b >> 4 < 10 && b & 15 < 10).then_some((b >> 4) as u32 * 10 + (b & 15) as u32);
-    let bcd = |n: u32| (n / 10 * 16 + n % 10) as u8;
-    // Bit 6 is 12-hour mode, which neither the kernel nor stock uses.
-    let (m, h) = (number(minutes).filter(|m| *m < 60)?, number(hours).filter(|h| *h < 24)?);
-    let t = h * 60 + m + after;
-    Some((bcd(t % 60), bcd(t / 60 % 24)))
+/// Wakes the reader after that many seconds; 0 for no alarm.
+fn set_alarm(seconds: u32) -> io::Result<()> {
+    let clock = std::fs::read_dir(CLOCK)?.next().ok_or(io::ErrorKind::NotFound)??;
+    let alarm = format!("{}/wakealarm", clock.path().display());
+    // The kernel refuses to replace an alarm.
+    write_file(&alarm, "0")?;
+    write_file(&alarm, &format!("+{seconds}"))
 }
 
-/// Wakes the reader when the clock's minute has changed that many times; under a day, and at
-/// least 2, as the next change may be too close.
-fn set_alarm(rtc: &File, minutes: u32) -> Option<()> {
-    clear_alarm(rtc)?;
-    let (m, h) = later(sys::i2c_read_byte(rtc, MINUTES)?, sys::i2c_read_byte(rtc, HOURS)?, minutes.clamp(2, 1439))?;
-    for (reg, value) in [(ALARM2, m), (ALARM2 + 1, h), (ALARM2 + 2, ANY_DAY)] {
-        sys::i2c_write_byte(rtc, reg, value).ok()?;
+/// The BI 40X's own clock chip has an alarm and a 32 kHz output on a line nothing uses: both off,
+/// as they take power.
+pub fn quiet_ds1337() {
+    const CONTROL: u8 = 0x0e;
+    const NO_OUTPUT: u8 = 0x04; // INTCN; the clock keeps running
+    let chip = sys::i2c_open_shared("i2c@f0014000", 0x68);
+    if chip.is_some_and(|chip| sys::i2c_write_byte(&chip, CONTROL, NO_OUTPUT).is_err()) {
+        say("clock: cannot turn its output off");
     }
-    let control = sys::i2c_read_byte(rtc, CONTROL)?;
-    sys::i2c_write_byte(rtc, CONTROL, control | INTCN | A2).ok()
 }
 
-/// INTCN too: without it, as after a power loss, the chip puts 32 kHz on the wake-up line,
-/// an interrupt at each edge.
-fn alarm_off(control: u8) -> u8 {
-    (control & !A2) | INTCN
-}
-
-/// Off, and its line high again: the next alarm only wakes by pulling it low.
-pub fn clear_alarm(rtc: &File) -> Option<()> {
-    let control = sys::i2c_read_byte(rtc, CONTROL)?;
-    sys::i2c_write_byte(rtc, CONTROL, alarm_off(control)).ok()?;
-    let status = sys::i2c_read_byte(rtc, STATUS)?;
-    sys::i2c_write_byte(rtc, STATUS, status & !A2).ok()
+/// Seconds to sleep, with that many left until the reader switches off: at most an hour, for
+/// the battery, and long enough to be asleep when the alarm goes.
+pub fn sleep_for(off_in: Option<f64>) -> u32 {
+    off_in.map_or(3600, |s| s as u32 + 1).clamp(60, 3600)
 }
 
 /// Returns after waking, with the seconds slept. No time slept is an error: the kernel also
 /// says it worked when it found a clock still running and didn't sleep.
-pub fn suspend(rtc: &File, minutes: u32) -> Result<f64, String> {
+pub fn suspend(seconds: u32) -> Result<f64, String> {
     // Without USB's own clock off the kernel doesn't sleep, and it can't wake the reader then.
     for udc in std::fs::read_dir("/sys/class/udc").into_iter().flatten().flatten() {
         write_file(&format!("{}/device/power/wakeup", udc.path().display()), "disabled").map_err(|e| format!("USB wake-up: {e}"))?;
@@ -63,10 +46,10 @@ pub fn suspend(rtc: &File, minutes: u32) -> Result<f64, String> {
         return Err("this kernel has no deep sleep".into());
     }
     // The alarm also switches the reader off in time, and checks the battery.
-    set_alarm(rtc, minutes).ok_or("cannot set the clock's alarm")?;
+    set_alarm(seconds).map_err(|e| format!("the clock's alarm: {e}"))?;
     let slept = enter();
-    if clear_alarm(rtc).is_none() {
-        say("deep sleep: cannot clear the clock's alarm");
+    if let Err(e) = set_alarm(0) {
+        say!("deep sleep: cannot clear the clock's alarm: {e}");
     }
     slept.and_then(|s| if s >= 1.0 { Ok(s) } else { Err("the kernel did not sleep".into()) })
 }
@@ -95,18 +78,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn alarm_time() {
-        assert_eq!(later(0x09, 0x08, 2), Some((0x11, 0x08)));
-        assert_eq!(later(0x59, 0x23, 60), Some((0x59, 0x00)));
-        assert_eq!(later(0x30, 0x19, 45), Some((0x15, 0x20)));
-        assert_eq!(later(0x30, 0x19, 1439), Some((0x29, 0x19)));
-        // 12-hour mode, and a chip that doesn't answer well.
-        assert_eq!((later(0x30, 0x47, 2), later(0xff, 0xff, 2), later(0x60, 0x01, 2)), (None, None, None));
-    }
-
-    #[test]
-    fn alarm_off_quiets_the_wake_line() {
-        // As after a power loss, and with the alarm on.
-        assert_eq!((alarm_off(0x18), alarm_off(INTCN | A2)), (0x1c, INTCN));
+    fn sleeps_until_the_reader_switches_off() {
+        assert_eq!([None, Some(9000.0), Some(1800.5), Some(0.0)].map(sleep_for), [3600, 3600, 1801, 60]);
     }
 }

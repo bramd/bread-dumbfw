@@ -82,6 +82,7 @@ pub(super) fn handle_setup(ep0: &File, req: &[u8]) {
                 return reply(&r);
             }
             0x0110 if fw().keyboard.is_some() => return reply(&hid::keyboard_report(&fw().state.lock().unwrap().usb_keys())),
+            0x0111 if fw().keyboard.is_some() => return reply(&hid::media_report(&fw().state.lock().unwrap().usb_keys())),
             0x0320 => return reply(&standard_feature()),
             v => say_seldom!("GET_REPORT 0x{v:04x} not supported"),
         },

@@ -10,33 +10,18 @@
 #include "reboot_protocol.h"
 
 static unsigned long boot_marker_address;
-static unsigned int boot_marker_arguments;
 
 static int __init bread_boot_marker_arg(char *value)
 {
-    if (++boot_marker_arguments != 1 ||
-        kstrtoul(value, 0, &boot_marker_address))
-        boot_marker_address = 0;
-    return 1;
+    return !kstrtoul(value, 0, &boot_marker_address);
 }
 __setup("boot_type_addr=", bread_boot_marker_arg);
 
-struct bread_reboot {
-    void __iomem *marker;
-    struct device *dev;
-    struct notifier_block notify;
-};
-
-static int bread_restart_notify(struct notifier_block *notify,
-                                unsigned long event, void *command)
+/* A restart handler, as a panic runs no reboot notifiers. */
+static int bread_mark_restart(struct sys_off_data *data)
 {
-    struct bread_reboot *state = container_of(notify, struct bread_reboot, notify);
-
-    if (event == SYS_RESTART) {
-        writel(BREAD_RESTART_MARKER, state->marker);
-        if (readl(state->marker) != BREAD_RESTART_MARKER)
-            dev_err(state->dev, "restart marker did not persist in protected RAM\n");
-    }
+    writel(BREAD_RESTART_MARKER, data->cb_data);
+    readl(data->cb_data); /* in RAM before the reset */
     return NOTIFY_DONE;
 }
 
@@ -50,25 +35,21 @@ ATTRIBUTE_GROUPS(bread_reboot);
 
 static int __init bread_reboot_probe(struct platform_device *pdev)
 {
-    struct bread_reboot *state;
+    void __iomem *marker;
     struct resource region = { .flags = IORESOURCE_MEM };
     int error;
 
-    if (boot_marker_arguments != 1 ||
-        !bread_reboot_address_valid(boot_marker_address, memblock_end_of_DRAM()))
+    if (!bread_reboot_address_valid(boot_marker_address, memblock_end_of_DRAM()))
         return dev_err_probe(&pdev->dev, -EINVAL,
                              "boot_type_addr must match excluded protected RAM\n");
-    state = devm_kzalloc(&pdev->dev, sizeof(*state), GFP_KERNEL);
-    if (!state)
-        return -ENOMEM;
     region.start = boot_marker_address;
     region.end = boot_marker_address + sizeof(u32) - 1;
-    state->marker = devm_ioremap_resource(&pdev->dev, &region);
-    if (IS_ERR(state->marker))
-        return PTR_ERR(state->marker);
-    state->dev = &pdev->dev;
-    state->notify.notifier_call = bread_restart_notify;
-    error = devm_register_reboot_notifier(&pdev->dev, &state->notify);
+    marker = devm_ioremap_resource(&pdev->dev, &region);
+    if (IS_ERR(marker))
+        return PTR_ERR(marker);
+    /* Before the radio's (200) and the SoC's reset (192); each needs its own priority. */
+    error = devm_register_sys_off_handler(&pdev->dev, SYS_OFF_MODE_RESTART, 201,
+                                          bread_mark_restart, marker);
     if (error)
         return error;
     dev_info(&pdev->dev, "restart handoff ready at %#lx\n", boot_marker_address);

@@ -520,10 +520,12 @@ impl Session {
 
     /// Until told to stop. False when it can't go on.
     fn run(&mut self, stop: &AtomicBool) -> bool {
+        let mut looked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
             self.trace();
             self.follow();
-            self.wait();
+            self.wait(looked);
+            looked = Instant::now();
             self.send();
             self.flush();
             while let Some((code, data)) = self.next_event() {
@@ -796,7 +798,7 @@ impl Session {
     }
 
     /// Until something happens. Everything that can be ready is dealt with after this.
-    fn wait(&self) {
+    fn wait(&self, looked: Instant) {
         let mut fds = Vec::new();
         let mut add = |fd, events| fds.push(libc::pollfd { fd, events, revents: 0 });
         if let Some((f, _)) = wake_pipe() {
@@ -825,7 +827,7 @@ impl Session {
                 _ => {}
             }
         }
-        let timeout = if self.mgmt.has_events() { 0 } else { self.until_next().as_millis() as libc::c_int };
+        let timeout = if self.mgmt.has_events() { 0 } else { self.until_next(looked).as_millis() as libc::c_int };
         unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if let Some((f, _)) = wake_pipe().filter(|_| fds[0].revents & libc::POLLIN != 0) {
             let _ = sys::raw_read(f, &mut [0; 64]);
@@ -833,8 +835,8 @@ impl Session {
     }
 
     /// How long nothing needs the thread: the nearest of its own timers. Changes from the
-    /// firmware come through `wake`.
-    fn until_next(&self) -> Duration {
+    /// firmware come through `wake`. `looked`: from when on the timers were looked at.
+    fn until_next(&self, looked: Instant) -> Duration {
         let busy = !self.askers.is_empty()
             || self.clients.iter().any(|c| !matches!(c.stage, Stage::Up(_)) || c.to_control.waiting() || c.to_interrupt.waiting());
         if busy {
@@ -842,7 +844,7 @@ impl Session {
         }
         let now = Instant::now();
         let next_call = self.calls.iter().filter(|c| !c.over() && self.client(&c.address).is_none()).map(|c| c.next).min();
-        wait_until(now, until_beat(), [
+        wait_until(looked, now, until_beat(), [
             next_call,
             // No slots: calls refused after a while; a failed switch tried again.
             self.nobody_since.filter(|_| !self.unreachable).map(|t| t + UNREACHABLE_AFTER),
@@ -1393,9 +1395,10 @@ fn control(message: &[u8], report: impl FnOnce(u8, u8) -> Option<Vec<u8>>, outpu
     }])
 }
 
-/// Until the nearest deadline still ahead, at most `most`.
-fn wait_until(now: Instant, most: Duration, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
-    deadlines.into_iter().flatten().filter(|t| *t > now).map(|t| t - now).fold(most, Duration::min)
+/// Until the nearest deadline, at most `most`. Those before `looked` have been dealt with; one
+/// that passed since then may have been missed.
+fn wait_until(looked: Instant, now: Instant, most: Duration, deadlines: impl IntoIterator<Item = Option<Instant>>) -> Duration {
+    deadlines.into_iter().flatten().filter(|t| *t > looked).map(|t| t.saturating_duration_since(now)).fold(most, Duration::min)
 }
 
 #[cfg(test)]
@@ -1437,10 +1440,12 @@ mod tests {
     fn waits_for_the_nearest_deadline_ahead() {
         let now = Instant::now();
         let s = Duration::from_secs;
-        assert_eq!(wait_until(now, s(10), []), s(10));
-        assert_eq!(wait_until(now, s(10), [None, Some(now + s(5)), Some(now + s(2))]), s(2));
+        assert_eq!(wait_until(now, now, s(10), []), s(10));
+        assert_eq!(wait_until(now, now, s(10), [None, Some(now + s(5)), Some(now + s(2))]), s(2));
         // Passed deadlines don't make it spin; at most the idle wait.
-        assert_eq!(wait_until(now, s(10), [Some(now), Some(now + s(600))]), s(10));
+        assert_eq!(wait_until(now, now, s(10), [Some(now), Some(now + s(600))]), s(10));
+        // One that passes after the look at it is looked at again at once.
+        assert_eq!(wait_until(now, now + s(2), s(10), [Some(now + s(1))]), s(0));
     }
 
     #[test]

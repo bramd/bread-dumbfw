@@ -176,9 +176,12 @@ pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
+pub const KEY_PROG2: u16 = 149;
+pub const KEY_CONNECT: u16 = 218;
 pub const KEY_BATTERY: u16 = 236;
 pub const KEY_OK: u16 = 0x160;
 pub const KEY_BRL_DOT8: u16 = 0x1f8;
+const EVIOCGKEY: u32 = ioc(2, b'E' as u32, 0x18, 96);
 /// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
 pub const INPUT_EVENT_SIZE: usize = 16;
 
@@ -208,6 +211,19 @@ pub fn use_boot_time(input: &File) -> io::Result<()> {
     const EVIOCSCLOCKID: u32 = 0x4004_45a0;
     let mut clock: libc::c_int = libc::CLOCK_BOOTTIME;
     ioctl(input, EVIOCSCLOCKID, &mut clock).map(|_| ())
+}
+
+/// Whether a key of an input device is down now. Drops the key events waiting in `input`, so
+/// not for a file whose events are read.
+pub fn key_down(input: &File, code: u16) -> Option<bool> {
+    let mut keys = [0u8; 96]; // KEY_CNT bits
+    ioctl(input, EVIOCGKEY, &mut keys).ok()?;
+    Some(is_bit_set(&keys, code))
+}
+
+/// The kernel's bits are in 32-bit words, little-endian here, so also in bytes.
+fn is_bit_set(bits: &[u8], n: u16) -> bool {
+    bits[n as usize / 8] & (1 << (n % 8)) != 0
 }
 
 pub fn key_name(code: u16) -> String {
@@ -307,6 +323,15 @@ pub fn bluetooth_attach(tty: &File) -> io::Result<i32> {
 
 pub fn bluetooth_detach(tty: &File) -> io::Result<()> {
     set_line_discipline(tty, 0)
+}
+
+/// Gives a device to its driver, or takes it back.
+pub fn bind(driver: &str, device: &str, on: bool) -> io::Result<()> {
+    let dir = format!("/sys/bus/platform/drivers/{driver}");
+    if std::path::Path::new(&format!("{dir}/{device}")).exists() == on {
+        return Ok(());
+    }
+    crate::write_file(&format!("{dir}/{}", if on { "bind" } else { "unbind" }), device)
 }
 
 // GPIO character device, v2 uAPI (linux/gpio.h).
@@ -471,8 +496,17 @@ impl GpioFalling {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_key_is_one_bit() {
+        let mut bits = [0u8; 96];
+        bits[27] = 0x04; // 218
+        assert!(super::is_bit_set(&bits, super::KEY_CONNECT));
+        assert!(!super::is_bit_set(&bits, super::KEY_BATTERY));
+    }
+
+    #[test]
     fn ioctl_numbers_match_the_kernel_headers() {
         assert_eq!(super::GPIO_GET_CHIPINFO_IOCTL, 0x8044_b401);
+        assert_eq!(super::EVIOCGKEY, 0x8060_4518);
         assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);

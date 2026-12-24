@@ -20,9 +20,8 @@ struct bread_display {
     struct mutex lock;
     unsigned int cells;
     int kind;
-    bool powered;
-    /* 5 V also on without the cells, for USB. */
-    bool usb5v;
+    bool powered; /* the 200 V */
+    bool on5v;    /* stays on without the cells, for USB */
     /* SPI buffers must be DMA-safe, never on the kernel stack. */
     unsigned char frame[80];
 };
@@ -33,8 +32,6 @@ static void bread_power_off(struct bread_display *d)
         return;
     gpiod_set_raw_value_cansleep(d->supply200v, 0);
     msleep(10);
-    /* Release only our reference; the always-on rail also powers USB. */
-    regulator_disable(d->supply5v);
     d->powered = false;
 }
 
@@ -85,14 +82,15 @@ static ssize_t bread_display_write(struct file *file, const char __user *buf,
         goto out;
     }
     if (!d->powered) {
-        ret = regulator_enable(d->supply5v);
-        if (ret)
-            goto out;
-        msleep(10);
+        if (!d->on5v) {
+            ret = regulator_enable(d->supply5v);
+            if (ret)
+                goto out;
+            d->on5v = true;
+            msleep(10);
+        }
         gpiod_set_raw_value_cansleep(d->supply200v, 1);
         d->powered = true;
-        if (!d->usb5v)
-            d->usb5v = !regulator_enable(d->supply5v);
     }
     ret = bread_transmit(d, length);
     if (ret)
@@ -165,9 +163,9 @@ static ssize_t cells_off_store(struct device *dev, struct device_attribute *attr
         return -EINVAL;
     mutex_lock(&d->lock);
     bread_cells_off(d);
-    if (all && d->usb5v) {
+    if (all && d->on5v) {
         regulator_disable(d->supply5v);
-        d->usb5v = false;
+        d->on5v = false;
     }
     mutex_unlock(&d->lock);
     return count;
@@ -234,11 +232,8 @@ static int bread_display_probe(struct spi_device *spi)
     ret = devm_add_action_or_reset(&spi->dev, bread_display_cleanup, d);
     if (ret)
         return ret;
-    ret = devm_device_add_groups(&spi->dev, bread_display_groups);
-    if (ret)
-        return ret;
     ret = regulator_enable(d->supply5v);
-    d->usb5v = !ret;
+    d->on5v = !ret;
     return ret;
 }
 
@@ -260,6 +255,7 @@ static const struct spi_device_id bread_display_ids[] = {
 MODULE_DEVICE_TABLE(spi, bread_display_ids);
 static struct spi_driver bread_display_driver = {
     .driver = { .name = "bread-display", .of_match_table = bread_display_match,
+                .dev_groups = bread_display_groups,
                 .suppress_bind_attrs = true },
     .probe = bread_display_probe,
     .shutdown = bread_display_shutdown,

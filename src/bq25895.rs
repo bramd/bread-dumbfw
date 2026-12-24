@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The BI 40X's charger, a TI BQ25895 on I2C1 at 0x6a, kept as stock's kernel driver keeps
+//! The BI 40X's charger, a TI BQ25895 on I2C0 at 0x6a, kept as stock's kernel driver keeps
 //! it: the values from stock's device tree, and the input current that the USB-C port's
 //! TUSB320 says the source offers. A reset of the chip (its own, or a battery cut) brings
 //! back its defaults: 4.208 V, and the input limit from its own D+/D- detection, 500 mA at a
@@ -14,6 +14,9 @@
 //!
 //! Registers and bits as in TI's BQ25895 datasheet (SLUSC88C, October 2022).
 
+use crate::charging::{charge_facts, Charge};
+use crate::tusb320::{offer_name, offered_ma};
+
 /// One byte registers, read and written over I2C.
 pub trait Chip {
     fn read(&mut self, reg: u8) -> Option<u8>;
@@ -25,7 +28,7 @@ const REG_ADC: u8 = 0x02;
 const REG_TIMER: u8 = 0x07;
 const REG_ICO: u8 = 0x09;
 const FORCE_ICO: u8 = 0x80;
-const REG_STATUS: u8 = 0x0b;
+pub const REG_STATUS: u8 = 0x0b;
 const REG_FAULT: u8 = 0x0c;
 const REG_PART: u8 = 0x14;
 const ADC_START: u8 = 0x80;
@@ -74,43 +77,6 @@ const UNREADABLE_FOR: f64 = 10.0;
 /// Steps in a row that must read another part number before the chip is left alone.
 const ODD_PART_STEPS: u8 = 3;
 
-/// What the USB-C source offers, from the TUSB320: register 9 bits 7:6 say which side we
-/// are (2: its device, so it powers us), register 8 bits 5:4 how much it says it gives.
-pub fn offered_ma(attached: i32, reg8: Option<u8>) -> Option<u16> {
-    match (attached, reg8.map(|r| (r >> 4) & 3)) {
-        (2, Some(1)) => Some(1500),
-        (2, Some(3)) => Some(3000),
-        _ => None,
-    }
-}
-
-fn offer_name(attached: i32, reg8: Option<u8>) -> &'static str {
-    match (attached, reg8.map(|r| (r >> 4) & 3)) {
-        (2, Some(0)) => "default (500 mA)",
-        (2, Some(1)) => "1.5 A",
-        (2, Some(2)) => "accessory (500 mA)",
-        (2, Some(3)) => "3 A",
-        (2, None) => "unreadable",
-        (1, _) => "none: we power the port",
-        _ => "none",
-    }
-}
-
-/// The USB-C controller's name from its registers 0x00-0x07 (DEVICE_ID): a TUSB320
-/// spells "TUSB320" from 0x06 down to 0x00, with 0x07 zero.
-pub fn usbc_name(id: &[Option<u8>]) -> String {
-    let bytes: Option<Vec<u8>> = id.iter().rev().copied().collect();
-    match bytes {
-        Some(b) => b.iter().filter(|c| **c != 0).map(|&c| if c.is_ascii_graphic() { c as char } else { '?' }).collect(),
-        None => "unreadable".into(),
-    }
-}
-
-/// Only then is its current mode used for the charger.
-pub fn usbc_known(name: &str) -> bool {
-    name == "TUSB320"
-}
-
 fn input_ma(reg0: u8) -> u16 {
     100 + 50 * (reg0 & IINLIM) as u16
 }
@@ -123,21 +89,18 @@ fn source_name(status: u8) -> &'static str {
     ["no input", "PC port (SDP)", "charging port (CDP)", "charger (DCP)", "MaxCharge charger", "unknown adapter", "non-standard adapter", "we power the port"][(status >> 5) as usize]
 }
 
-/// For the status line, each short enough for 20 cells. `full`: charging is held off until
-/// the battery needs it again.
+pub fn charge(status: u8) -> Charge {
+    Charge { state: (status >> 3) & 3, power: status & POWER_GOOD != 0 }
+}
+
+/// The BQ25895's, each short enough for 20 cells.
 pub fn facts(read: impl Fn(u8) -> Option<u8>, full: bool) -> Vec<String> {
-    let Some(status) = read(REG_STATUS) else { return vec!["charger unknown".into()] };
-    if status & POWER_GOOD == 0 {
-        return vec!["no external power".into()];
-    }
-    let charge = (status >> 3) & 3;
-    let mut facts = vec![["not charging", "pre-charge", "charging", "charge done"][charge as usize].to_string()];
-    if charge == 0 && full {
-        facts[0] = "full".into();
-    }
+    let status = read(REG_STATUS);
+    let mut facts = charge_facts(status.map(charge), full);
+    let Some(status) = status.filter(|s| s & POWER_GOOD != 0) else { return facts };
     // Only the chip we know has the rest; its measurements are up to a minute old.
     if read(REG_PART).map(|p| (p >> 3) & 7) == Some(7) {
-        if let Some(ma) = read(0x12).map(|v| 50 * (v & 0x7f) as u16).filter(|_| matches!(charge, 1 | 2)) {
+        if let Some(ma) = read(0x12).map(|v| 50 * (v & 0x7f) as u16).filter(|_| matches!(charge(status).state, 1 | 2)) {
             facts.push(format!("{ma} mA to battery"));
         }
         facts.push(["no input", "PC port", "charging port", "charger", "MaxCharge charger", "unknown adapter", "odd adapter", "we power the port"][(status >> 5) as usize].into());
@@ -195,7 +158,7 @@ fn describe(r: &[Option<u8>]) -> String {
 }
 
 #[derive(Default)]
-pub struct Charger {
+pub struct Control {
     set_up: bool,
     unknown: bool,
     named: bool,
@@ -217,7 +180,7 @@ pub struct Charger {
     odd_part: u8,
 }
 
-impl Charger {
+impl Control {
     /// Sets stock's values when the chip lost them and the input limit to what USB-C offers.
     /// Returns lines for the log: on a change, and each `minute` while there is power. `tusb`
     /// is the TUSB320's attached state and register 8; `interrupt`: the charger raised its own.
@@ -432,7 +395,7 @@ mod tests {
 
     #[test]
     fn set_as_stock_once_with_the_watchdog_first() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         let log = c.step(&mut chip, 0.0, NOTHING, false, false);
         assert_eq!(chip.writes[..6], [(0x07, 0x8d), (0x04, 0x1f), (0x06, 0x42), (0x05, 0x01), (0x03, 0x36), (0x0a, 0x73)]);
@@ -446,7 +409,7 @@ mod tests {
 
     #[test]
     fn set_again_when_the_chip_resets() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         c.step(&mut chip, 0.0, NOTHING, false, false);
         chip.regs = DEFAULTS;
@@ -459,7 +422,7 @@ mod tests {
 
     #[test]
     fn input_limit_follows_usb_c_only_when_it_offers_more() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.plug_pc();
         c.step(&mut chip, 0.0, (2, Some(0x00)), false, false);
@@ -486,7 +449,7 @@ mod tests {
 
     #[test]
     fn set_again_at_each_of_the_chips_interrupts() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         // USB-C first, then the chip's D+/D- detection puts back 500 mA, twice.
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
@@ -505,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_optimizer_waits_for_power_good() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         // USB-C reports the cable before the charger has a good source.
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
@@ -518,7 +481,7 @@ mod tests {
         c.step(&mut chip, 0.2, (2, Some(0x30)), false, true);
         assert_eq!(icos(&chip), 1);
         // Unplugged before power good: nothing owed.
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
         c.step(&mut chip, 0.1, NOTHING, false, true);
@@ -528,13 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn offers() {
-        assert_eq!(offered_ma(2, Some(0x10)), Some(1500));
-        assert_eq!(offered_ma(2, Some(0x30)), Some(3000));
-        assert_eq!(offered_ma(2, Some(0x00)), None);
-        assert_eq!(offered_ma(2, Some(0x20)), None);
-        assert_eq!(offered_ma(1, Some(0x30)), None);
-        assert_eq!(offered_ma(2, None), None);
+    fn input_codes() {
         assert_eq!(input_code(1500), 28);
         assert_eq!(input_code(3000), 58);
         assert_eq!(input_code(9999), 63);
@@ -542,7 +499,7 @@ mod tests {
 
     #[test]
     fn an_unknown_part_is_left_alone() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.regs[REG_PART as usize] = 0x08;
         assert!(c.step(&mut chip, 0.0, (2, Some(0x30)), false, false).is_empty());
@@ -556,7 +513,7 @@ mod tests {
 
     #[test]
     fn one_garbled_part_number_is_not_a_verdict() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.regs[REG_PART as usize] = 0x00;
         assert!(c.step(&mut chip, 0.0, NOTHING, false, false).is_empty());
@@ -572,7 +529,7 @@ mod tests {
 
     #[test]
     fn the_chips_own_limit_comes_back_when_the_offer_goes() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.plug_pc();
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
@@ -592,7 +549,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_offer_lowers_the_limit_only_after_a_while() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.plug_pc();
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
@@ -618,7 +575,7 @@ mod tests {
 
     #[test]
     fn a_limit_that_does_not_stay_is_tried_each_minute_and_logged_once() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.plug_pc();
         c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
@@ -636,7 +593,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_chip_is_logged_once_and_tried_again() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         chip.broken = true;
         assert_eq!(c.step(&mut chip, 0.0, NOTHING, false, false), ["charger: no answer from the charger chip"]);
@@ -649,7 +606,7 @@ mod tests {
 
     #[test]
     fn reports_on_a_change_and_each_minute_with_power() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         c.step(&mut chip, 0.0, NOTHING, false, false);
         // The change of offer was logged at the first step; its report follows.
@@ -675,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_report_is_dropped_when_the_chip_stops_answering() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         c.step(&mut chip, 0.0, NOTHING, false, false);
         assert_eq!(c.due(), 1.0, "the change of offer's report");
@@ -687,7 +644,7 @@ mod tests {
 
     #[test]
     fn faults_are_logged_when_they_change() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         assert!(!c.step(&mut chip, 0.0, NOTHING, true, false).iter().any(|l| l.contains("faults")), "none at the start");
         chip.regs[REG_FAULT as usize] = 0x20;
@@ -715,7 +672,7 @@ mod tests {
 
     #[test]
     fn a_reset_bq25895_is_set_from_its_datasheet_defaults() {
-        let mut c = Charger::default();
+        let mut c = Control::default();
         let mut chip = Fake::new();
         c.step(&mut chip, 0.0, NOTHING, false, false);
         let r = chip.regs;
@@ -733,20 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn usb_c_controller() {
-        let id = |s: &[u8; 8]| s.iter().map(|b| Some(*b)).collect::<Vec<_>>();
-        assert_eq!(usbc_name(&id(b"023BSUT\0")), "TUSB320");
-        assert!(usbc_known(&usbc_name(&id(b"023BSUT\0"))));
-        assert_eq!(usbc_name(&id(b"123BSUT\0")), "TUSB321");
-        assert!(!usbc_known("TUSB321"));
-        assert_eq!(usbc_name(&[Some(0x30), None]), "unreadable");
-        assert_eq!(usbc_name(&id(b"\x01abc\0\0\0\0")), "cba?");
-    }
-
-    #[test]
     fn names() {
-        assert_eq!(offer_name(2, Some(0x30)), "3 A");
-        assert_eq!(offer_name(1, Some(0)), "none: we power the port");
         assert_eq!(source_name(0x60), "charger (DCP)");
     }
 

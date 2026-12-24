@@ -19,6 +19,13 @@
 		audio-cpu = <&ssc0>;
 		audio-codec = <&recovery_da7213>;
 	};
+
+	/* Always on; its voltages aren't known. */
+	codec_supply: regulator-codec {
+		compatible = "regulator-fixed";
+		regulator-name = "codec";
+		regulator-always-on;
+	};
 };
 
 &pinctrl {
@@ -37,8 +44,11 @@
 		pinctrl-0 = <&audio_mclk_pins>;
 		clocks = <&pmc PMC_TYPE_SYSTEM 8>;
 		clock-names = "mclk";
+		VDDA-supply = <&codec_supply>;
+		VDDIO-supply = <&codec_supply>;
+		VDDMIC-supply = <&codec_supply>;
 		/* Use the existing 12 MHz oscillator, without changing MCK/PLLA.
-		 * Upstream DA7213 automatically uses its SRM PLL in slave mode.
+		 * The codec's PLL makes 48 kHz of it, and gives the clocks to the SSC.
 		 */
 		assigned-clocks = <&pmc PMC_TYPE_PROGRAMMABLE 0>;
 		assigned-clock-parents = <&pmc PMC_TYPE_CORE PMC_MAIN>;
@@ -50,7 +60,7 @@
 &braille_display { cell-count = <20>; };
 
 &pinctrl {
-	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &dumbfw_revision_pins>;
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &dumbfw_revision_pins &bluetooth_pins>;
 
 	dumbfw {
 		dumbfw_volume_pins: dumbfw-volume-pins {

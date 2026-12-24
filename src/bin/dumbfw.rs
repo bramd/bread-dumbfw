@@ -8,12 +8,13 @@
 //! As PID 1 on the reader it also does the init duties; as a normal program (the QEMU test)
 //! it only bridges the gadget.
 
-use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_KEYBOARD, REP_STANDARD};
+use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_KEYBOARD, REP_MEDIA, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::bluetooth::{self, Chip};
 use dumbfw::bluez;
-use dumbfw::usbc;
-use dumbfw::charger::{self, Charger};
+use dumbfw::charging::{self, Charge, ChargerChip};
+use dumbfw::rt9428::{self, Rt9428};
+use dumbfw::tusb320::{self, Tusb320};
 use dumbfw::bthid::{self, Service, Wanted};
 use dumbfw::hosts::{self, Hosts, LinkKey, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
@@ -24,7 +25,7 @@ use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Power, Switch};
 use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,7 +76,7 @@ struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by the key map's code (two space bars share 10)
     usb_asleep: bool,   // the host suspended the bus
     key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
-    last_key_reports: Vec<(String, Vec<u8>)>, // the last of those: braille, then keyboard
+    last_key_reports: Vec<(String, Vec<u8>)>, // the last of those: braille, keyboard, volume keys
     holding: Option<String>,             // the Bluetooth device that knows of a key held down
     presses: u32,
     cues: Vec<sound::Cue>, // for the main loop to play
@@ -239,6 +240,7 @@ impl Shared {
             let _ = fw().braille.send(self.usb_keys_report());
             if let Some(keyboard) = &fw().keyboard {
                 let _ = keyboard.send(hid::keyboard_report(&self.usb_keys()));
+                let _ = fw().media.send(hid::media_report(&self.usb_keys()));
             }
         }
     }
@@ -261,7 +263,8 @@ impl Shared {
         if let Some(address) = to {
             let mut reports = vec![(address.clone(), hid::keys_in(self.protocol_of(&address), &self.pressed, cells()))];
             if fw().keyboard.is_some() {
-                reports.push((address, hid::keyboard_report(&self.pressed)));
+                reports.push((address.clone(), hid::keyboard_report(&self.pressed)));
+                reports.push((address, hid::media_report(&self.pressed)));
             }
             // A key that isn't in a report changes nothing for the host: the same report
             // again isn't sent, as a host might take it for a new press.
@@ -425,6 +428,7 @@ struct Fw {
     // The reports for USB. No keyboard if the key map has none.
     braille: mpsc::Sender<Vec<u8>>,
     keyboard: Option<mpsc::Sender<Vec<u8>>>,
+    media: mpsc::Sender<Vec<u8>>,
     product: &'static str,
 }
 
@@ -555,14 +559,14 @@ fn with_chip(st: &mut Shared, busy: &'static str, by: By, work: impl FnOnce() + 
     });
 }
 
-/// Takes the chip, which a reset leaves on, and brings it to what the settings say. Only a
+/// Takes the chip, off since the kernel's start, and brings it to what the settings say. Only a
 /// failure gives a message: who always has Bluetooth on sees it on the status line.
-fn set_up_bluetooth() {
+fn set_up_bluetooth(bi40x: bool) {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
     let on = st.settings.bluetooth;
     with_chip(&mut st, if on { messages::BLUETOOTH_STARTING } else { messages::BLUETOOTH_BUSY }, By::Firmware, move || {
-        match Chip::open() {
+        match Chip::open(bi40x) {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
         }
@@ -626,6 +630,7 @@ impl bthid::Reader for Bluetooth {
                 Some(hid::keys_in(protocol, &fw().state.lock().unwrap().bluetooth_keys(address), cells()))
             }
             (1, REP_KEYBOARD) if fw().keyboard.is_some() => Some(hid::keyboard_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
+            (1, REP_MEDIA) if fw().keyboard.is_some() => Some(hid::media_report(&fw().state.lock().unwrap().bluetooth_keys(address))),
             (3, REP_STANDARD) => Some(standard_feature()),
             _ => {
                 say_seldom!("bluetooth: report {id} of kind {kind} not supported");
@@ -813,45 +818,17 @@ fn save_hosts() {
     }
 }
 
-/// Rd and Rp of the USB-C chip off (it lets go of the cable) or on again.
-fn usbc_termination(chip: &File, off: bool) -> io::Result<()> {
-    let t = sys::i2c_read_byte(chip, usbc::REG_TERMINATION).ok_or_else(|| io::Error::other("unreadable"))?;
-    let t = if off { t | usbc::DISABLE_RD_RP } else { t & !usbc::DISABLE_RD_RP };
-    sys::i2c_write_byte(chip, usbc::REG_TERMINATION, t)
-}
-
-/// Rd and Rp on, if they were off; returns whether they were. The chip keeps them off
-/// until it loses power, so after a crash while letting go of a cable no cable attaches.
-fn usbc_rd_rp_on(chip: &File) -> bool {
-    let off = sys::i2c_read_byte(chip, usbc::REG_TERMINATION).is_some_and(|t| t & usbc::DISABLE_RD_RP != 0);
-    off && usbc_termination(chip, false).is_ok()
-}
-
-/// The USB-C chip back to its PORT pin, as stock finds it after power-on: it keeps its
-/// mode until it loses power. With a cable in, it lets go of it for the write.
-fn usbc_back_to_port_pin() {
-    let Some(chip) = sys::i2c_open("i2c@f801c000", 0x60) else { return };
-    if let Some(control) = sys::i2c_read_byte(&chip, usbc::REG_CONTROL).filter(|&c| usbc::is_device_only(c)) {
-        if tusb_attached(Some(&chip)) > 0 && usbc_termination(&chip, true).is_ok() {
-            for _ in 0..20 {
-                if tusb_attached(Some(&chip)) == 0 {
-                    break;
-                }
-                msleep(50);
-            }
-        }
-        let r = sys::i2c_write_byte(&chip, usbc::REG_CONTROL, usbc::port_mode(control));
-        say!("USB-C: back to its PORT pin: {r:?}");
+fn usbc_to_stock() {
+    if let Some(chip) = Tusb320::open() {
+        chip.back_to_port_pin();
     }
-    // Also if the main loop had them off to let go of a cable.
-    usbc_rd_rp_on(&chip);
 }
 
 /// Before a reboot or power-off.
 /// The watchdog is fed between the steps: together they can take longer than its 30 s.
 fn finish_up() {
     feed_watchdog();
-    within(2, "USB-C", usbc_back_to_port_pin);
+    within(2, "USB-C", usbc_to_stock);
     within(2, "disconnecting", || {
         stop_service();
         msleep(100);
@@ -1141,7 +1118,7 @@ impl Firmware for Real {
 
 /// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. With
 /// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
-/// `cable_at_start` is unknown without the USB-C controller.
+/// `cable_at_start` is unknown while the cable can't be read.
 fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
     let bluetooth = fw().state.lock().unwrap().settings.bluetooth;
     may_take_over(since_ready, cable_at_start, bluetooth)
@@ -1149,65 +1126,6 @@ fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
 
 fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
     !bluetooth || cable_at_start == Some(false) || since_ready >= STARTING
-}
-
-/// TUSB320 USB-C controller (I2C2, 0x60): register 9 bits 7:6 say which side we are.
-fn tusb_attached(tusb: Option<&File>) -> i32 {
-    tusb.and_then(|f| sys::i2c_read_byte(f, 9)).map_or(-1, |r| (r >> 6) as i32)
-}
-
-/// The TUSB320's attached state and, as its device, the offer (register 8). `clear` also
-/// clears its interrupt, and reads again if a change in between set it anew, as the
-/// datasheet asks.
-fn tusb_read(tusb: Option<&File>, clear: bool, offer: bool) -> (i32, Option<u8>) {
-    let Some(chip) = tusb else { return (-1, None) };
-    let mut read = (-1, None);
-    for _ in 0..4 {
-        let a = tusb_attached(Some(chip));
-        read = (a, if offer && a == 2 { sys::i2c_read_byte(chip, 8) } else { None });
-        if !clear || sys::i2c_write_byte(chip, 9, usbc::INTERRUPT_STATUS).is_err() {
-            break;
-        }
-        if sys::i2c_read_byte(chip, 9).is_none_or(|r| r & usbc::INTERRUPT_STATUS == 0) {
-            break;
-        }
-    }
-    read
-}
-
-/// The RT9428 fuel gauge works like a MAX17048: its SOC register is in 1/256 %.
-/// It could also signal each change of 1% (KEY_PROG1 of `WAKE_NAME`), as in stock: write 0 to
-/// 0x0a, then set 0x40 and clear 0x20 in 0x0c, at the start and after each signal.
-fn battery(gauge: Option<&File>) -> Option<u16> {
-    gauge.and_then(|f| sys::i2c_read_word(f, 4))
-}
-
-/// Below a raw 3%: a margin, as the gauge is least sure there.
-fn battery_empty(raw: u16) -> bool {
-    raw < 3 * 256
-}
-
-/// Charge in percent, scaled by 1.17 like stock's CapacityScaling, as stock stops charging
-/// at a raw 86%. From the whole register: scaling whole percents would skip some.
-fn scaled_charge(raw: u16) -> u8 {
-    ((raw as u32 * 117 + 12_800) / 25_600).min(100) as u8
-}
-
-struct I2cChip<'a>(&'a File);
-
-impl charger::Chip for I2cChip<'_> {
-    fn read(&mut self, reg: u8) -> Option<u8> {
-        sys::i2c_read_byte(self.0, reg)
-    }
-    fn write(&mut self, reg: u8, value: u8) -> bool {
-        sys::i2c_write_byte(self.0, reg, value).is_ok()
-    }
-}
-
-/// BQ25895 REG0B. CHRG_STAT: 0 not charging, 1 pre-charge, 2 fast charging, 3 done.
-/// PG_STAT: whether there is external power.
-fn charge_state(charger: Option<&File>) -> Option<(u8, bool)> {
-    charger.and_then(|f| sys::i2c_read_byte(f, 0x0b)).map(|r| ((r >> 3) & 3, r & 4 != 0))
 }
 
 /// Besides its name, which is on the status line.
@@ -1240,11 +1158,9 @@ fn show_connection() {
     let chip = CHIP.try_lock().ok().and_then(|chip| chip.as_ref()?.number());
     if let (Some(address), Some(chip)) = (address, chip) {
         match bluez::signal(chip, &address) {
-            Ok(bluez::Signal { strength, quality, channels }) => {
-                say!("{}: rssi {strength}, quality {quality}, hops on {channels} of 79 channels", active.name());
-                facts.push(format!("{strength}dB"));
-                facts.push(format!("quality {}%", quality as u32 * 100 / 255));
-                facts.push(format!("{channels} channels"));
+            Ok(signal) => {
+                say!("{}: rssi {}, quality {}, hops on {} of 79 channels", active.name(), signal.strength, signal.quality, signal.channels);
+                facts.extend(signal.facts());
             }
             Err(e) => say!("{}: no signal strength: {e}", active.name()),
         }
@@ -1302,12 +1218,12 @@ fn bluetooth_for_sleep() -> bool {
 }
 
 /// Voltage and charge as the gauge has them, to measure what the sleep took.
-fn gauge_words(gauge: Option<&File>) -> String {
-    format!("{:04x?}", gauge.map(|g| [2, 4].map(|reg| sys::i2c_read_word(g, reg).unwrap_or(0))).unwrap_or_default())
+fn gauge_words(gauge: Option<&Rt9428>) -> String {
+    format!("{:04x?}", gauge.map(|g| [g.voltage(), g.charge()].map(|w| w.unwrap_or(0))).unwrap_or_default())
 }
 
 /// Until power, a cable or the clock wakes the reader. The keypad must be closed.
-fn deep_sleep(rtc: &File, gauge: Option<&File>) {
+fn deep_sleep(gauge: Option<&Rt9428>) {
     feed_watchdog();
     let no_sleep = || {
         // Not over and over: each try takes Bluetooth down.
@@ -1322,11 +1238,10 @@ fn deep_sleep(rtc: &File, gauge: Option<&File>) {
     if let Err(e) = cells_power_off() {
         say!("cells_off failed: {e}");
     }
-    // At least every hour, for the battery.
-    let minutes = fw().state.lock().unwrap().sleep.off_in(now()).map_or(60, |s| (s / 60.0) as u32 + 1).min(60);
-    say!("deep sleep: gauge {}, up to {minutes} min", gauge_words(gauge));
+    let seconds = suspend::sleep_for(fw().state.lock().unwrap().sleep.off_in(now()));
+    say!("deep sleep: gauge {}, up to {seconds} s", gauge_words(gauge));
     feed_watchdog();
-    let slept = suspend::suspend(rtc, minutes);
+    let slept = suspend::suspend(seconds);
     feed_watchdog();
     say!("deep sleep: gauge {}, slept {slept:?}", gauge_words(gauge));
     if slept.is_err() {
@@ -1335,9 +1250,9 @@ fn deep_sleep(rtc: &File, gauge: Option<&File>) {
     fw().state.lock().unwrap().sleep.back(now());
 }
 
-/// Asked by a file on the stick: each part of going to sleep by itself, and then 1 to 2
-/// minutes for real. The log is saved before each, to show where the reader hung.
-fn test_deep_sleep(rtc: &File, gauge: Option<&File>) {
+/// Asked by a file on the stick: each part of going to sleep by itself, and then a
+/// minute for real. The log is saved before each, to show where the reader hung.
+fn test_deep_sleep(gauge: Option<&Rt9428>) {
     let save = |title: &str| {
         for _ in 0..100 {
             feed_watchdog();
@@ -1369,7 +1284,7 @@ fn test_deep_sleep(rtc: &File, gauge: Option<&File>) {
     fw().state.lock().unwrap().cells_off();
     say!("deep sleep test: gauge {}", gauge_words(gauge));
     feed_watchdog();
-    let slept = suspend::suspend(rtc, 2);
+    let slept = suspend::suspend(60);
     feed_watchdog();
     say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
     fw().state.lock().unwrap().shown = None;
@@ -1491,7 +1406,7 @@ fn main() {
     dumbfw::log_to("dumbfw", !is_reader);
     dumbfw::install_panic_hook(|| {
         bluetooth::cut_power();
-        usbc_back_to_port_pin();
+        usbc_to_stock();
     });
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
@@ -1553,8 +1468,9 @@ fn main() {
     let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
     let (braille, braille_reports) = mpsc::channel();
     let (keyboard, keyboard_reports) = mpsc::channel();
+    let (media, media_reports) = mpsc::channel();
     let keyboard = keys.map.iter().any(|&c| (KEYBOARD..=*MODIFIERS.end()).contains(&c)).then_some(keyboard);
-    let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, product: model.product });
+    let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, media, product: model.product });
     // "NLS eReader Humanware" is one cell too long for its 20.
     let name = model.product.trim_end_matches(" Humanware");
     {
@@ -1606,42 +1522,35 @@ fn main() {
     std::thread::spawn(|| usb::in_thread(1, braille_reports));
     if fw().keyboard.is_some() {
         std::thread::spawn(|| usb::in_thread(3, keyboard_reports));
+        std::thread::spawn(|| usb::in_thread(3, media_reports));
     }
-    let tusb = if is_reader { sys::i2c_open("i2c@f801c000", 0x60) } else { None };
-    if tusb.as_ref().is_some_and(usbc_rd_rp_on) {
+    let tusb = if is_reader && model.is_bi40x() { Tusb320::open() } else { None };
+    if tusb.as_ref().is_some_and(Tusb320::take_back) {
         say("USB-C: Rd and Rp were off, left so by a crash: on again");
     }
-    let gauge = if is_reader { sys::i2c_open("i2c@f0014000", 0x36) } else { None };
+    let gauge = if is_reader { Rt9428::open() } else { None };
     let (mut last_battery, mut empty_since) = (None, None);
-    // Deep sleep only where it was tried: other models have other wake-up lines.
-    let rtc = if is_reader && model.is_bi40x() { sys::i2c_open_shared("i2c@f0014000", 0x68) } else { None };
-    if rtc.as_ref().is_some_and(|rtc| suspend::clear_alarm(rtc).is_none()) {
-        say("clock: cannot quiet its wake-up line");
+    if is_reader && model.is_bi40x() {
+        suspend::quiet_ds1337();
     }
-    let charger = if is_reader { sys::i2c_open("i2c@f0014000", 0x6a) } else { None };
-    // Stock's PowerManager.xml for the BI 40X: charging is enabled by PA2 low. Unset, the
-    // pin's reset pull-up keeps the charger off. Other models have no such entry.
-    let charge_off_pin = if is_reader && model.is_bi40x() { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
-    if is_reader && model.is_bi40x() && charge_off_pin.is_none() {
+    let mut charger = if is_reader { ChargerChip::open(model.is_bi40x()) } else { None };
+    // Low enables charging. Unset, the pin's reset pull-up keeps the charger off.
+    let charge_off_pin = if is_reader { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
+    if is_reader && charge_off_pin.is_none() {
         say("cannot drive PA2: the battery won't charge");
     }
     let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
     // External power at the last read; None while the charger can't be read.
     let mut power_now = None;
-    let mut charge_control = Charger::default();
-    // Which USB-C controller: only a TUSB320's current mode is used for charging.
-    let usbc_known = is_reader && model.is_bi40x() && {
-        let name = tusb.as_ref().map_or("absent".into(), |t| charger::usbc_name(&(0..8).map(|r| sys::i2c_read_byte(t, r)).collect::<Vec<_>>()));
-        let known = charger::usbc_known(&name);
-        say!("USB-C controller: {name}{}", if known { "" } else { ", not the TUSB320 we know: its current offer is not used" });
-        known
-    };
+    if is_reader && model.is_bi40x() && tusb.is_none() {
+        say("USB-C controller: absent");
+    }
+    let usbc_known = tusb.as_ref().is_some_and(Tusb320::is_known);
     fw().state.lock().unwrap().message = None;
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
-    // Other models have another chip, or other pins.
-    if is_reader && model.is_bi40x() {
+    if is_reader {
         let mut st = fw().state.lock().unwrap();
         match Hosts::load(settings::PART) {
             Ok(mut hosts) => {
@@ -1659,7 +1568,7 @@ fn main() {
             }
         }
         drop(st);
-        set_up_bluetooth();
+        set_up_bluetooth(model.is_bi40x());
     }
     if have_stick {
         notice(messages::LOG_SAVED);
@@ -1672,11 +1581,10 @@ fn main() {
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
     let mut charger_cue = sound::ChargerCue::default();
     let mut last_attach = -2;
-    // A read of the USB-C chip that failed: the last state holds until the next beat.
+    // A failed read of the cable: the last state holds until the next beat.
     let mut usbc_retry = false;
-    let mut role_check = usbc::RoleCheck::default();
     // The BI 40X's USB-C port is device only: sticks go into its USB-A port.
-    let mut device_only = (model.is_bi40x() && tusb.is_some()).then(usbc::DeviceOnly::default);
+    let mut device_only = tusb.is_some().then(tusb320::DeviceOnly::default);
     let mut cable_at_start = None;
     // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
     // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
@@ -1701,13 +1609,17 @@ fn main() {
     let mut idle = dumbfw::idle::Idle::new(now());
     let mut last_wanted: Option<Wanted> = None;
     // The BI 40X's USB-C chip pulls PB15 low when its state changes, as in stock's DT: it is
-    // read then and each minute. Other models, or without the line, on every pass.
-    let usbc_irq = tusb.as_ref().filter(|_| model.is_bi40x()).and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
-    say(if usbc_irq.is_some() { "USB-C: read on its interrupt" } else { "USB-C: read on every pass" });
+    // read then and each minute. Without the line on every pass.
+    let usbc_irq = tusb.as_ref().and_then(|_| sys::GpioFalling::request("fffff400.gpio", 15));
+    let poll_usbc = tusb.is_some() && usbc_irq.is_none();
+    if tusb.is_some() {
+        say(if poll_usbc { "USB-C: read on every pass" } else { "USB-C: read on its interrupt" });
+    }
     // The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
     // charging is done or a fault comes. That line also wakes it from deep sleep, so the
-    // kernel has it as a key of the wake-up device.
-    let mut charger_irq = charger.as_ref().filter(|_| model.is_bi40x()).and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
+    // kernel has it as a key of the wake-up device. On other models that has the lines of the
+    // cable and the charger.
+    let mut charger_irq = charger.as_ref().and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
     say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
     // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
     // the beat. Once at the start too, for one that came during boot.
@@ -1735,18 +1647,19 @@ fn main() {
         ];
         // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
-        let busy = usbc_irq.is_none() || confirm_down || settling;
+        let busy = poll_usbc || confirm_down || settling;
         let (state_due, ticks) = {
             let st = fw().state.lock().unwrap();
             (st.due(), st.ticks())
         };
-        let usbc_due = device_only.as_ref().map_or(role_check.due(), |d| d.due());
+        let usbc_due = device_only.as_ref().map_or(f64::INFINITY, |d| d.due());
+        let charger_due = charger.as_ref().map_or(f64::INFINITY, |c| c.due());
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
         // Only while ahead: a cable can hold it off, and then any pass looks again.
         let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, charge_control.due(), sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, charger_due, sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1761,7 +1674,7 @@ fn main() {
         let mut charger_changed = false;
         if p[5].revents != 0 {
             match charger_irq.as_mut().map(dumbfw::read_events) {
-                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && e.code == sys::KEY_BATTERY && e.value == 1),
+                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && matches!(e.code, sys::KEY_CONNECT | sys::KEY_BATTERY | sys::KEY_PROG2)),
                 // Then each minute, as without it.
                 Some(Err(e)) if e.kind() != std::io::ErrorKind::WouldBlock => {
                     say!("charger: interrupt lost: {e}");
@@ -1878,8 +1791,8 @@ fn main() {
         if let Some(what) = asked {
             say!("shown: details: {what:?}");
             let facts = match what {
-                Switch::Battery => status::battery_facts(battery(gauge.as_ref()).map(scaled_charge), gauge.as_ref().and_then(|g| sys::i2c_read_word(g, 2))),
-                Switch::Charger => charger::facts(|reg| charger.as_ref().and_then(|c| sys::i2c_read_byte(c, reg)), charge_off_pin.is_some() && !charge_on),
+                Switch::Battery => status::battery_facts(gauge.as_ref().and_then(Rt9428::charge).map(rt9428::percent), gauge.as_ref().and_then(Rt9428::voltage)),
+                Switch::Charger => charger.as_ref().map_or_else(|| charging::charge_facts(None, false), |c| c.facts(charge_off_pin.is_some() && !charge_on)),
                 _ => model_facts(),
             };
             fw().state.lock().unwrap().details(&facts);
@@ -1919,10 +1832,12 @@ fn main() {
             sys::sync();
             sys::reboot();
         }
-        // Without its interrupt line on every pass, to notice a quick change of cables; with
-        // it when it fires or a step is due, and each minute to be safe.
-        if is_reader && (usbc_irq.is_none() || usbc_changed || minute || now() >= usbc_due || (usbc_retry && now() >= next_house)) {
-            let (mut a, offer) = tusb_read(tusb.as_ref(), usbc_irq.is_some(), usbc_known);
+        // On an interrupt or when a step is due, and each minute to be safe.
+        if is_reader && (poll_usbc || usbc_changed || tusb.is_none() && charger_changed || minute || now() >= usbc_due || (usbc_retry && now() >= next_house)) {
+            let (mut a, offer) = match &tusb {
+                Some(chip) => chip.read(usbc_irq.is_some(), usbc_known),
+                None => (charger.as_ref().map_or(-1, |c| c.attached()), None),
+            };
             // One failed read is not a cable change, and would hold off deep sleep and the
             // empty battery until the next read.
             usbc_retry = a < 0 && last_attach >= 0;
@@ -1933,29 +1848,15 @@ fn main() {
             } else {
                 usbc_offer = offer;
             }
-            if let (Some(d), Some(chip)) = (device_only.as_mut(), tusb.as_ref()) {
-                match d.step(now(), a, sys::i2c_read_byte(chip, usbc::REG_CONTROL)) {
-                    usbc::Step::Nothing => {}
-                    usbc::Step::SetMode(v) => say!("USB-C: device only: {:?}", sys::i2c_write_byte(chip, usbc::REG_CONTROL, v)),
-                    step @ (usbc::Step::LetGo | usbc::Step::Reconnect) => {
-                        let off = step == usbc::Step::LetGo;
-                        let r = usbc_termination(chip, off);
-                        say!("USB-C: host, {} the cable for the device-only mode: {r:?}", if off { "letting go of" } else { "taking back" });
-                    }
-                }
-            } else if let Some(chip) = tusb.as_ref().filter(|_| role_check.step(now(), a, Path::new(usbc::HOST_PORT).exists())) {
-                // Twice with a pause, as stock does.
-                let reset = sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET)
-                    .and_then(|_| { msleep(5); sys::i2c_write_byte(chip, usbc::REG_CONTROL, usbc::SOFT_RESET) });
-                let ports: Vec<String> = fs::read_dir("/sys/bus/usb/devices").map_or(Vec::new(), |d| d.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.starts_with("1-") && !n.contains(':')).collect());
-                say!("USB-C: host without a device, the chip chooses again (try {}): {reset:?}; devices on {ports:?}", role_check.tries());
+            if let (Some(chip), Some(mode)) = (&tusb, &mut device_only) {
+                chip.keep_device_only(mode, a);
             }
             if last_attach == -2 && a >= 0 {
                 cable_at_start = Some(a == 2);
             }
             if a != last_attach {
-                say!("TUSB320 attached state {a} (0 none, 1 we are host, 2 we are device)");
-                // The UDC has no VBUS line, so its pull-up follows the USB-C chip: a PC connects
+                say!("cable: attached state {a} (0 none, 1 we are host, 2 we are device)");
+                // The UDC has no VBUS line, so its pull-up follows the cable: a PC connects
                 // anew with each cable, and a charger is never taken for one.
                 if a >= 0 {
                     if let Err(e) = usb::soft_connect(a == 2) {
@@ -2001,7 +1902,7 @@ fn main() {
                 let wanted = Path::new(&marker).exists();
                 // On a charger there is no drain to measure; its last read can be a minute old,
                 // so it is read here. Deleting the marker makes the test run once.
-                let start_test = wanted && !charge_state(charger.as_ref()).is_some_and(|c| c.1) && fs::remove_file(&marker).is_ok();
+                let start_test = wanted && !charger.as_ref().and_then(|c| c.charge()).is_some_and(|c| c.power) && fs::remove_file(&marker).is_ok();
                 sys::umount(STICK);
                 sys::sync();
                 log_saved = true;
@@ -2022,10 +1923,10 @@ fn main() {
         let shows = fw().state.lock().unwrap().shows(0);
         let appeared = shows && !first_line_shown;
         first_line_shown = shows;
-        let chips = minute || appeared || usbc_changed || charger_changed || now() >= charge_control.due() || now() >= empty_again;
+        let chips = minute || appeared || usbc_changed || charger_changed || now() >= charger_due || now() >= empty_again;
         if chips {
-            let raw = battery(gauge.as_ref());
-            let charge = raw.map(scaled_charge);
+            let raw = gauge.as_ref().and_then(Rt9428::charge);
+            let charge = raw.map(rt9428::percent);
             // Unreadable: not empty either, or this pass would come again at once.
             if charge.is_none() {
                 empty_since = None;
@@ -2037,7 +1938,7 @@ fn main() {
                 }
                 // Stop cleanly before the battery's own protection cuts power, after two reads
                 // in a row; not while a cable may be charging it.
-                empty_since = if battery_empty(raw) && last_attach == 0 { empty_since.or(Some(now())) } else { None };
+                empty_since = if rt9428::is_empty(raw) && last_attach == 0 { empty_since.or(Some(now())) } else { None };
                 if empty_since.is_some_and(|t| now() - t >= EMPTY_AGAIN) {
                     power_off(messages::BATTERY_EMPTY, route);
                 }
@@ -2050,32 +1951,32 @@ fn main() {
                     }
                 }
             }
-            if let Some(chip) = charger.as_ref().filter(|_| model.is_bi40x()) {
-                let offer = if last_attach == 2 && usbc_known { usbc_offer } else { None };
-                for line in charge_control.step(&mut I2cChip(chip), now(), (last_attach, offer), minute, charger_changed) {
+            if let Some(chip) = &mut charger {
+                for line in chip.step(now(), (last_attach, usbc_offer), minute, charger_changed) {
                     say(&line);
                 }
             }
-            let charger_now = charge_state(charger.as_ref());
-            power_now = charger_now.map(|c| c.1);
+            let charger_now = charger.as_ref().and_then(|c| c.charge());
+            power_now = charger_now.map(|c| c.power);
             // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
-            if let Some((_, power)) = charger_now {
+            if let Some(Charge { power, .. }) = charger_now {
                 if last_power.replace(power).is_some_and(|p| p != power) {
                     say!("external power {}", if power { "on" } else { "off" });
                     fw().state.lock().unwrap().activity();
                 }
             }
-            let cs = charger_now.map(|c| c.0);
+            let cs = charger_now.map(|c| c.state);
             if cs != last_charge_state {
                 const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
-                say!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
+                // After a fault the BQ24075 blinks its line, twice a second.
+                say_seldom!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
                 last_charge_state = cs;
             }
             let mut st = fw().state.lock().unwrap();
             st.info.battery = charge;
             st.info.power = match charger_now {
-                Some((1 | 2, _)) => Power::Charging,
-                Some((_, true)) => Power::Idle,
+                Some(Charge { state: 1 | 2, .. }) => Power::Charging,
+                Some(Charge { power: true, .. }) => Power::Idle,
                 _ => Power::None,
             };
             if st.info.power == Power::Charging {
@@ -2089,10 +1990,9 @@ fn main() {
             beep(cue);
         }
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
-        let gauge_word = |reg| gauge.as_ref().and_then(|f| sys::i2c_read_word(f, reg));
         let step_over = power_test.as_ref().is_some_and(|t| t.over(now()));
         if let Some(t) = power_test.as_mut().filter(|t| t.sample_due(now())) {
-            t.sample(now(), gauge_word(0x02));
+            t.sample(now(), gauge.as_ref().and_then(Rt9428::voltage));
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
         // voltage. Each minute and when the state changes, or one per step while the power test
@@ -2104,14 +2004,14 @@ fn main() {
             (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing(), last_attach, last_power)
         };
         let state_changed = last_state.replace(state) != Some(state);
-        if gauge.is_some() && (step_over || (minute || state_changed) && !switching) {
+        if let Some(gauge) = gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
             let (asleep, bt, bt_host, pairing, attach, power) = state;
             let label = power_test.as_ref().map_or("off", |t| t.label());
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
-            let word = |reg| gauge_word(reg).map_or("----".into(), |v| format!("{v:04x}"));
+            let word = |w: Option<u16>| w.map_or("----".into(), |v| format!("{v:04x}"));
             say!(
                 "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={attach} power={power:?} test={label}",
-                word(0x02), word(0x04)
+                word(gauge.voltage()), word(gauge.charge())
             );
         }
         if is_reader && (step_over || minute && !switching) {
@@ -2157,7 +2057,7 @@ fn main() {
         }
         // Looked at on every pass, as a cable, a stick and Bluetooth each wake the loop. Not
         // with a cable: the PC would lose the reader, and the battery doesn't drain.
-        if let Some(rtc) = rtc.as_ref().filter(|_| power_now == Some(false)) {
+        if is_reader && power_now == Some(false) {
             let (due, busy) = {
                 let st = fw().state.lock().unwrap();
                 (st.sleep.deep_due(now()), st.bluetooth_busy.is_some())
@@ -2169,9 +2069,9 @@ fn main() {
                 keys.release_all(&mut Real);
                 if test {
                     sleep_test = false;
-                    test_deep_sleep(rtc, gauge.as_ref());
+                    test_deep_sleep(gauge.as_ref());
                 } else {
-                    deep_sleep(rtc, gauge.as_ref());
+                    deep_sleep(gauge.as_ref());
                 }
                 next_house = 0.0;
                 continue;
@@ -2198,9 +2098,9 @@ mod tests {
     fn keyboard_and_braille_reports() {
         const DOT1: u8 = 2;
         const A: u8 = KEYBOARD + 4;
-        let ((braille, _), (keyboard, usb)) = (mpsc::channel(), mpsc::channel());
+        let ((braille, _), (keyboard, usb), (media, usb_media)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
         let fake = || Shared::new(Settings::default(), Sleep::new(None, None, 0.0));
-        let _ = FW.set(Fw { state: Mutex::new(fake()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), product: "" });
+        let _ = FW.set(Fw { state: Mutex::new(fake()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
         let mut st = fake();
         for (slot, address) in ["one", "two"].into_iter().enumerate() {
             st.hosts.start_pairing(slot, 0.0);
@@ -2209,22 +2109,25 @@ mod tests {
         st.hosts.select(Target::Slot(0));
         let sent = |st: &mut Shared| std::mem::take(&mut st.key_reports).into_iter().map(|(to, r)| (to, r[0], r[1..].iter().any(|&b| b != 0))).collect::<Vec<_>>();
         let expect = |to: &str, id, down| (to.to_string(), id, down);
-        // The first time both, so that the device knows of each what is down.
+        // The first time all, so that the device knows of each what is down.
         st.count_key(A, true);
-        assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, true)]);
+        assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, true), expect("one", REP_MEDIA, false)]);
         st.count_key(DOT1, true);
         assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, true)]);
         st.count_key(A, false);
         assert_eq!(sent(&mut st), [expect("one", REP_KEYBOARD, false)]);
         st.count_key(A, true);
         sent(&mut st);
+        st.count_key(248, true);
+        st.count_key(248, false);
+        assert_eq!(sent(&mut st), [expect("one", REP_MEDIA, true), expect("one", REP_MEDIA, false)]);
         // Another slot: the device that has keys down gets both released.
         st.hosts.select(Target::Slot(1));
         st.pressed = [0; 256];
         st.send_bluetooth_keys();
         assert_eq!(sent(&mut st), [expect("one", hid::REP_KEYS, false), expect("one", REP_KEYBOARD, false)]);
         st.count_key(A, true);
-        assert_eq!(sent(&mut st), [expect("two", hid::REP_KEYS, false), expect("two", REP_KEYBOARD, true)]);
+        assert_eq!(sent(&mut st), [expect("two", hid::REP_KEYS, false), expect("two", REP_KEYBOARD, true), expect("two", REP_MEDIA, false)]);
         st.count_key(A, false);
         assert_eq!(sent(&mut st), [expect("two", REP_KEYBOARD, false)]);
         // USB: only while it is connected, awake and in use, and every change in order.
@@ -2238,26 +2141,9 @@ mod tests {
             st.count_key(code, down);
         }
         assert_eq!(usb.try_iter().map(|r| [r[2], r[3]]).collect::<Vec<_>>(), [[5, 0], [4, 5], [4, 0], [0, 0]]);
+        st.count_key(250, true);
+        assert_eq!(usb_media.try_iter().last().unwrap(), [REP_MEDIA, 4]);
         assert!(st.key_reports.is_empty());
-    }
-
-    #[test]
-    fn charge_scaled_and_rounded() {
-        assert_eq!(scaled_charge(0), 0);
-        // 58.5% raw (the gauge before a deep sleep): 68.4%.
-        assert_eq!(scaled_charge(0x3a80), 68);
-        // 85.5% raw is already full; never over 100.
-        assert_eq!(scaled_charge(0x5580), 100);
-        assert_eq!(scaled_charge(0xffff), 100);
-        // Every percent is reached: no steps of two.
-        let shown: std::collections::BTreeSet<u8> = (0..=0x5600u16).map(scaled_charge).collect();
-        assert_eq!(shown.len(), 101);
-    }
-
-    #[test]
-    fn empty_below_a_raw_three_percent() {
-        assert!(battery_empty(0x02ff));
-        assert!(!battery_empty(0x0300));
     }
 
     #[test]

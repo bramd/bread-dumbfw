@@ -1,7 +1,7 @@
 # Recovery hardware interfaces
 
 The drivers and helpers use upstream Linux and the sources in this directory.
-See [NOTICE.md](../../NOTICE.md) for their licenses. Vendor firmware and device
+See [README.md](README.md) for their licenses. Vendor firmware and device
 trees were used to identify interfaces, not as build inputs.
 
 Recovery boot, keypad, and braille display operation have been tested on NLS
@@ -35,17 +35,15 @@ The stock display driver establishes these interface details:
 The new driver exposes `/dev/brailledisplay` and SPI-device attributes reachable
 through `/sys/class/misc/brailledisplay/device/`: `nb_cells` is read-only;
 `cells_model` accepts exactly `KGS_HV513` or `KGS_HV509`. It starts unconfigured,
-with high voltage disabled. PC9's 5 V rail also supplies USB and is kept on by
-an always-on, boot-on fixed regulator with explicit active-high polarity.
+with high voltage disabled. PC9's 5 V rail also supplies USB, so it stays on when the
+cells go off (`cells_off` 1); `cells_off` 2 turns it off too, until the next write.
 The original U-Boot board initialization sets PC9 (`5V_EN`) and PC7 (`USB_EN`)
-high; its Linux display probe also initializes 5 V high. Display shutdown must
-therefore release only its regulator reference, preserving USB power.
+high; its Linux display probe also initializes 5 V high.
 Selecting a type sets only the idle chip-select level. The first successful
 write enables high voltage. Unknown types and writes longer
 than the board's 20 or 40 cells fail. Changing type while powered fails.
-SPI errors disable high voltage, wait 10 ms and release the display's 5 V
-reference. The shared rail remains on for USB. A failed regulator enable cannot
-enable high voltage; cleanup never releases a reference it did not acquire.
+SPI errors disable high voltage and leave the 5 V on. A failed regulator enable cannot
+enable high voltage.
 
 `HW_HV509` (EEPROM type 2) remains unsupported. Stock bootloaders fall back to
 HV513 for this value, and no type-2 reader has been tested.
@@ -67,15 +65,12 @@ descriptors and explicit raw levels.
 
 Only the following scan-to-key facts are retained from the reference keymaps:
 20-cell braille scan 38 and 40-cell braille scan 48 are `KEY_BRL_DOT8` (504);
-QWERTY scan 95 is `KEY_ENTER` (28). Other nonzero scans become `KEY_UNKNOWN`
-(240), allowing the recovery gate to cancel on another key. Scan zero is
-reserved and ignored.
+QWERTY scan 95 is `KEY_ENTER` (28). Every event is also sent as its scan (`MSC_SCAN`).
 
-The new driver is woken by its interrupt and polls every 20 ms while keys are
-in use. It accepts events only after both I2C messages complete. On open it
-resets the FIFO for new firmware, or drains and discards pending events for
-old firmware with a strict loop bound. Failed or incomplete transfers give no
-keys.
+The controller holds its interrupt line (PC3) low while any key is down. That wakes the
+new driver, which polls every 30 ms until the line has been high for two rounds. It accepts events only after both I2C messages complete. On open it
+resets the FIFO, which controller firmware 4 and older doesn't know; all readers seen
+have 16. Failed or incomplete transfers give no keys.
 
 Scans of the Mantis, from the table in stock 2.6's driver. The same driver's table for the
 20-cell reader matches a real one. In order, in the US layout:
@@ -142,17 +137,7 @@ bootloader's `hw_pram.c` computes this word at physical RAM end minus 4 KiB,
 passes its address as `boot_type_addr`, and clears it after reading. The GPL
 stock reset driver implements the same handoff before resetting the CPU.
 
-The independently implemented `reboot_marker.c` maps only four bytes, accepts
-exactly one valid argument, checks the known 128/256 MiB board address against
-the end of Linux's RAM map, and writes/readbacks the restart value only on
-`SYS_RESTART`. Normal halt/power-off does not set it. Its successful binding
-publishes a read-only readiness attribute required by recovery init.
-
-## Validation scope
-
-`tests/test_recovery_hardware.py` compiles the actual portable C helpers. It
-checks all 256 dot patterns, both frame layouts, reverse cell order, blank
-padding, bounds, key mapping and cancellation, stale FIFO draining/reset,
-failed transfers during draining, and valid/malformed EEPROM fixtures without
-changing their contents. Kernel compilation is a separate check performed by
-the upstream source-build pipeline.
+The independently implemented `reboot_marker.c` maps only four bytes, checks the known 128/256 MiB board address against
+the end of Linux's RAM map, and writes the restart value from a restart handler, so also
+after a kernel panic. Halt and power-off do not set it. Its `ready` attribute says that
+it is bound.

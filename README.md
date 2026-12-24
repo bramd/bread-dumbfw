@@ -1,7 +1,7 @@
 # bread-dumbfw: dumb USB and Bluetooth braille firmware for HumanWare/APH readers
 
 A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into a USB
-HID braille display, and on the BI 40X a Bluetooth one too. It speaks two protocols:
+HID braille display, and a Bluetooth one too. It speaks two protocols:
 
 - HumanWare's own HID protocol, which BRLTTY's `hw` driver and NVDA's Brailliant driver
   use for the BI 40X and its siblings.
@@ -20,9 +20,10 @@ What is here:
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
-| `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
+| `src/bluetooth.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
-| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the alarm time; the rest only on a reader |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
+| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
@@ -181,9 +182,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
      Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
      On 20 cells there is no model, and the gaps are one cell.
-     - The connection: `usb` with a PC, ⣀⣀⣀ without, ⣿⣿⣿ if the USB-C port took the wrong
-       role, or `bt1` to `bt5` for a Bluetooth slot. The wrong role shouldn't happen on the
-       BI 40X, whose USB-C port dumbfw makes device only.
+     - The connection: `usb` with a PC, ⣀⣀⣀ without, or `bt1` to `bt5` for a Bluetooth slot.
+       ⣿⣿⣿ means that the BI 40X's USB-C port took the wrong role, which shouldn't happen, as
+       dumbfw makes it device only.
      - Bluetooth: ⣀⣀ off, ⡇⣀ on, ⡇⢸ this slot has a device but it isn't connected, ⡷⢾
        connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
      - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
@@ -213,10 +214,11 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - `usb`: the protocol the host's screen reader uses, `humanware` or `standard`, or `unknown`
      until it has sent something. With no PC, phone or tablet connected, `no host`. For 3 s.
    - `bt1` to `bt5`: the device's name and, while it is connected, its protocol, the signal's
-     strength, how clean it comes in, and how many of the 79 channels are free of
+     strength, how clean it comes in (BI 40X only), and how many of the 79 channels are free of
      interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
    - The power symbol: `no external power`, or whether it charges and with how much current,
-     the kind of power source, its voltage and the input limit.
+     the kind of power source, its voltage and the input limit. Other models than the BI 40X
+     show no current or voltage.
 
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
@@ -225,15 +227,15 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      2 s switches it on, volume down off, in both views.
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
-   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume up
+   - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
      switches it on, Home with volume down off, in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
-     - On takes 3 s, with `bluetooth starting` meanwhile. Until it is ready, switching again
+     - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
      - After `bluetooth failed` nothing is saved.
      - Stock's airplane mode keeps it off at the start. Switching it on here also ends that
        in stock's settings.
-4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
+4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
      Dots 1 to 6 do the same as the command keys, which the BI 20X doesn't have.
@@ -245,8 +247,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      so going past a slot wakes nothing. Home with a command key looks at once.
    - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
      then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth
-     device and choose `Brailliant BI 40X` with the serial number; there is no code to
-     compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
+     device and choose the model's name (`Brailliant BI 40X`) with the serial number; there is
+     no code to compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
      device, if any, go. Any key or button, or 3 minutes without a device, stops it:
      `pairing stopped`, and the connection from before is back. A long low note says pairing
      has started, and comes back softly every 10 s while it lasts; three notes in minor say
@@ -296,8 +298,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - Either way only the cells and their voltage are off; USB stays connected. A stick
      plugged in meanwhile is only noticed once they are on again.
    - **Three minutes after the cells, the reader goes into deep sleep**, as stock does, if
-     nothing is plugged in (BI 40X only). Bluetooth goes off too, so then only power or a
-     cable wakes it.
+     nothing is plugged in. Bluetooth goes off too, so then only power or a cable wakes it.
    - **After a longer sleep the reader switches off**, also with a PC or phone connected, as
      the battery would drain almost as fast as in use. The time is stock's "auto power off"
      (180 minutes by default, or never), counted from when the cells went off. Keys and new
@@ -342,7 +343,7 @@ Bluetooth use, compare normal sessions on battery over the same stretch of charg
 Another line each minute, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
-A minute in which Bluetooth came on includes loading the chip's firmware: about 15,000
+A minute in which Bluetooth came on includes loading the chip's firmware: on the BI 40X about 15,000
 interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
 interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet. The power
 test's voltages leave out the first 10 s after each switch, and with them the loading.
@@ -447,13 +448,14 @@ services they ask for.
   choose its standard driver.
 - **The Mantis's keyboard** is an ordinary HID keyboard with stock's descriptor, report ID
   0x10: Ctrl, Shift, Alt and Windows, and up to 8 other keys. Which character a key gives is
-  up to the host's layout. Over USB it is interface 1, IN 3.
+  up to the host's layout. Our volume keys follow as report ID 0x11. Over USB it is
+  interface 1, IN 3.
 - **USB endpoints** IN 1 / OUT 2 on interface 0, matching BRLTTY's "firmware 1.1" entry. The
   VM patches `dummy_hcd` so it can hand out those numbers. The reader's `atmel_usba` gives
   them too: NVDA works on a BI 40X.
-- **The USB pull-up follows the USB-C chip**, as the USB controller has no VBUS line. Without
-  a cable it is off, so a PC connects anew with each cable, and a charger is never taken for
-  a PC.
+- **The USB pull-up follows the cable** (the USB-C chip, or PA5 without one), as the USB
+  controller has no VBUS line. Without a cable it is off, so a PC connects anew with each
+  cable, and a charger is never taken for a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
   - The model comes from the EEPROM (`src/model.rs`). 40 → C131 BI 40X, 20 → C141 BI 20X.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID, as in stock, NVDA
@@ -498,20 +500,20 @@ services they ask for.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
 - **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
-  - The wake-up lines are in `device/dts/bread-sama5d3_bi40.dts`: power, the charger and alarm 2 of
-    the DS1337, which at least every hour lets the firmware check the battery and the time to
-    switch off.
+  - Power, a charger or a cable wakes it (`device/dts/`), and so does the SoC's clock, at
+    least every hour, to check the battery and the time to switch off. That clock needn't
+    have the right time. Tried on the BI 40X and a BI 20X.
   - The log has the fuel gauge's values before and after. If the kernel doesn't sleep, the
     firmware tries again an hour later.
   - **Testing it:** put an empty file `dumbfw-sleep-test` on the stick, start dumbfw with
     nothing else plugged in and leave the stick in. After 20 s the kernel tries each part of
-    going to sleep, and then sleeps for 1 to 2 minutes. The cells show `sleep test ok` or
+    going to sleep, and then sleeps for a minute. The cells show `sleep test ok` or
     `sleep test failed`. The log is saved before each part, so after a hang it ends with the
     one that hung. The watchdog doesn't run in deep sleep, so it can't reset the reader then.
-- **Clock:** the BI 40X has a DS1337 on I2C, the other models use the SoC's clock
-  (untested), both as in their stock DTs. The kernel sets its own time from it at boot,
-  like stock's, and the firmware shows the kernel's. The hardware clock is never set and
-  keeps UTC.
+- **Clock:** the BI 40X keeps the time in a DS1337 on I2C, the other models in the SoC's clock
+  (right after a restart on a BI 20X), both as in their stock DTs. The kernel sets its own
+  time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock
+  is never set and keeps UTC.
   - Local time comes from stock's `userTime.xml`: an offset, plus an hour if the user switched
     summer time on. The offset is the time the user once chose, with the seconds as 00, minus
     the clock's, so it differs per reader (3574 s instead of an hour, say).
@@ -537,9 +539,12 @@ services they ask for.
     left alone. Nothing is ever repaired or formatted.
   - It happens in a thread, so keys and braille never wait. A reboot or power-off waits
     for it, at most 5 s.
-- **Bluetooth on the BI 20X and the Mantis:** not yet in the firmware. The image has what their
-  Realtek RTL8723DS needs: the kernel's own driver, and the chip's firmware and settings from
-  linux-firmware. Not tried on a real reader yet.
+- **Bluetooth on the BI 20X and the Mantis:** `src/rtl8723ds.rs`.
+  - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
+    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits 0.6 s first.
+  - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
+  - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
+    Bluetooth works without it.
 - **Bluetooth on the BI 40X:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
   Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
@@ -624,7 +629,7 @@ services they ask for.
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
     read is in it.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
-- **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
+- **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
   ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
@@ -634,7 +639,10 @@ services they ask for.
   USB power is present. We write that register directly.
 - **Watchdog:** the kernel's softdog, as the bootloader locks the SoC's own off (WDT_MR is
   write-once).
-- **Charger:** the BQ25895 is kept as stock's kernel driver keeps it (`src/charger.rs`): its
+- **Charging:** on every model PA2 low enables it; unset, its pull-up keeps the charger off.
+  dumbfw stops at 100%, as stock does on the BI 40X, and charges again below 95% (stock's
+  restart point is unknown).
+- **Charger of the BI 40X:** the BQ25895 is kept as stock's kernel driver keeps it: its
   I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them.
   - The input limit is what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it.
     Once the source is good, the chip's Input Current Optimizer finds the most it gives
@@ -644,9 +652,17 @@ services they ask for.
     put back. If the chip keeps resetting the limit, it is set again each minute.
   - The log gets the source, the limits, VBUS and the current into the battery on every
     change and each minute with power.
-  - On the BI 40X, stock's `/etc/PowerManager.xml` enables charging by driving PA2 low and
-    stops at 100%; unset, the pin's pull-up keeps the charger off. We do the same, charging
-    again below 95% (stock's restart point is unknown).
+- **Charger of the other models:** a BQ24075, with pins only.
+  - It takes at most 500 mA, for the reader and its battery together, or 1500 mA, its
+    maximum, when the USB-C source offers 1.5 or 3 A, or the USB3751 finds a charger, a
+    charging port or Apple's 2.1 or 2.4 A charger.
+  - Without a USB-C chip, the SoC's ADC measures that offer as the voltage on CC1 and CC2, with
+    stock's limits: from 0.25 V 500 mA, from 0.66 V 1.5 A, from 1.23 V 3 A.
+  - The USB3751 looks at the data lines by itself when power appears. At 1500 mA the BQ24075
+    doesn't back off for a weak charger.
+  - PA5 low is a cable, PA4 low is charging, and PA14 pulses when the USB3751 is done. All
+    are lines of the wake-up device, so dumbfw reads all this when they change, and each
+    minute.
 - **Fuel gauge:** the RT9428 is read over `/dev/i2c-0` like a MAX17048 (charge in register
   0x04, in 1/256 %), read only, and scaled by 1.17 like stock's `CapacityScaling`: stock shows
   100% at a raw 86%. Stock's driver has no other calibration. The whole register is used, so
@@ -657,8 +673,7 @@ services they ask for.
 
 Known limits:
 - What is typed while a USB host reads no reports is lost: it then gets only the latest state.
-- Only tested on the BI 40X. The other models have no charger sounds or messages, as they
-  read the charger only each minute.
+- Only tested on the BI 40X and a BI 20X, and a little on a Mantis Q40.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -675,7 +690,7 @@ under **Home, volume and power** above.
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
+| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick (not yet) |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
@@ -686,8 +701,9 @@ under **Home, volume and power** above.
 - All other keys go to the host as they go down and up.
 - On the Mantis, Fn makes some keys another one for the host, as in stock: left, right, up and
   down are Home, End, Page Up and Page Down; F9 to F12 are Insert, Print Screen, Scroll Lock
-  and Pause; right Ctrl is the Application key. Press Fn first. Any other key goes there
-  unchanged, also with Fn down.
+  and Pause; right Ctrl is the Application key. Not in stock: F1 to F3 are the host's mute,
+  volume down and volume up. Press Fn first. Any other key goes there unchanged, also with
+  Fn down.
 
 ### Boot time
 
@@ -744,7 +760,7 @@ Chosen:
   `let_ram_sleep` in `src/sys.rs` sets this once, at the start. A restart clears it; the
   kernel restores it after deep sleep.
   - Waking takes about 70 to 85 ns, measured on the BI 40X.
-  - Not measured yet: the power it saves, and deep sleep with this setting.
+  - Not measured yet: the power it saves.
   - Leave `CONFIG_CPU_IDLE` off. On its own it puts the memory in power-down around every idle
     period, without a timeout, and then writes by DMA get lost: in 5 minutes of reading the
     image from the eMMC, 22 of 918 reads had up to 16 bytes of zeros. With this setting
@@ -756,16 +772,16 @@ Chosen:
   when idle, and is too coarse to measure an idle period.
 - **Runtime power management** (`CONFIG_PM`): the I2C, SPI and MMC drivers stop their
   clocks between transfers, and USB suspends an empty stick port.
-- **The keypad woken by its interrupt** (PC3, as in stock's DT for all models): 50 wakeups a
+- **The keypad woken by its interrupt** (PC3, as in stock's DT for all models): 33 wakeups a
   second fewer while no key is used. The controller holds PC3 low while any key is down, and
-  a second key doesn't change it (measured on the BI 40X), so the driver polls every 20 ms
-  while keys are in use, until 200 ms without events.
+  a second key doesn't change it (measured on the BI 40X), so the driver polls every 30 ms
+  until the line has been high for two rounds.
   - The controller itself draws little: holding it in reset barely changed the drain, so
     its firmware isn't worth changing for power.
 - **The BI 40X's USB-C chip and charger on their interrupts** (PB15, PB0, as in stock's
   DT). Both, and the battery, are also read each minute; battery and charger also when the
-  status line appears. Other models read their USB-C chip four times a second, to notice a
-  quick change of cables.
+  status line appears. The other models' cable and charger work the same way (PA5, PA4,
+  PA14).
   - The USB-C chip interrupts when it changes. Its interrupt is cleared and checked, as its
     datasheet asks, and its line is read through the GPIO character device.
   - The charger interrupts when it finds a source and sets its own input limit, power comes
@@ -810,7 +826,7 @@ Not chosen, for later:
 - **A slower CPU clock:** Linux has no frequency scaling for the SAMA5D3, and the bus
   clock that the peripherals' speeds come from would change with it.
 - **Stock's pull-ups on unused pins:** stock's DT lists them but never applies them, and
-  lists PC2, the clock alarm, among them. Most pins already have their pull-up from reset.
+  lists PC2, the DS1337's alarm, among them. Most pins already have their pull-up from reset.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
 ## Booting from the reader's own storage (BI 40X)
@@ -883,10 +899,8 @@ Still needed from a real reader:
 
    Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
    reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
-   takes host the second time. dumbfw does the same on models other than the BI 40X: host
-   without a USB device for 1 s makes the chip choose again, up to five times per cable
-   (`USB-C: host without a device` in the log), until a device shows on the USB-C host port,
-   `1-3` in stock's PowerManager.xml (`1-2` is the USB-A port).
+   takes host the second time. dumbfw makes the port device only instead. The other models
+   have no TUSB320.
 
    Still unexplained: the TUSB320 reported "sink" with a stick in.
 2. **Stock USB descriptors:** with stock in USB mode and a data cable to a PC:

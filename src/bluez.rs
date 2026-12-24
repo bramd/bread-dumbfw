@@ -221,7 +221,7 @@ impl Mgmt {
             match self.read(left)? {
                 Some((ev::COMMAND_COMPLETE | ev::COMMAND_STATUS, data)) => {
                     if data.len() >= 3 && half(&data, 0) == opcode {
-                        return if data[2] == 0 { Ok(data[3..].to_vec()) } else { Err(format!("management status {:02x}", data[2])) };
+                        return if data[2] == 0 { Ok(data[3..].to_vec()) } else { Err(refusal(data[2])) };
                     }
                 }
                 Some(event) => self.events.push_back(event),
@@ -229,6 +229,14 @@ impl Mgmt {
                 None => (),
             }
         }
+    }
+}
+
+/// What the kernel says no with, from its status.
+fn refusal(status: u8) -> String {
+    match status {
+        0x0c => "not supported".into(),
+        _ => format!("management status {status:02x}"),
     }
 }
 
@@ -449,10 +457,22 @@ pub fn link(device: u16, address: &str) -> io::Result<Link> {
 pub struct Signal {
     /// In dB.
     pub strength: i8,
-    /// How clean its packets come in, of 255.
+    /// How clean its packets come in, of 255. The Realtek doesn't measure it: always 0.
     pub quality: u8,
     /// The link hops over these, of 79: the chip leaves out the ones with interference.
     pub channels: u32,
+}
+
+impl Signal {
+    /// For the status line.
+    pub fn facts(&self) -> Vec<String> {
+        let mut facts = vec![format!("{}dB", self.strength)];
+        if self.quality > 0 {
+            facts.push(format!("quality {}%", self.quality as u32 * 100 / 255));
+        }
+        facts.push(format!("{} channels", self.channels));
+        facts
+    }
 }
 
 /// Asks the chip, so it takes a few ms.
@@ -622,6 +642,18 @@ pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusals() {
+        assert_eq!([0x0c, 0x0b].map(refusal), ["not supported", "management status 0b"]);
+    }
+
+    #[test]
+    fn signal_facts() {
+        let facts = |quality| Signal { strength: -37, quality, channels: 74 }.facts().join(", ");
+        assert_eq!(facts(243), "-37dB, quality 95%, 74 channels");
+        assert_eq!(facts(0), "-37dB, 74 channels", "not measured");
+    }
 
     #[test]
     fn signal_answers() {

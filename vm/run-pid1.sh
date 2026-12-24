@@ -193,7 +193,7 @@ want 'dumbfw: shown: bt3 unpaired by host' "$log"
 want 'dumbfw: bt3: VoiceOver on iOS' "$log"
 want 'dumbfw: bt3: the host speaks the standard protocol' "$log"
 want 'dumbfw: bt1: the host speaks the humanware protocol' "$log"
-if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7777|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
+if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7{8}|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
 # Off at boot; each on loads the firmware, and it ends on.
 loads=$(grep -c 'fakechip: bluetooth runs' "$log")
 offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")

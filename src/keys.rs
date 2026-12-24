@@ -21,6 +21,8 @@ pub const FN_CODE: u8 = 251;
 pub const KEYBOARD: u8 = 120;
 /// Except these, which are their usage: left Ctrl, Shift, Alt and Windows, then the right ones.
 pub const MODIFIERS: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
+/// F1 to F3 with Fn: the host's mute, volume down and volume up.
+pub const MEDIA: std::ops::RangeInclusive<u8> = 248..=250;
 const DIGIT1_CODE: u8 = KEYBOARD + 0x1e;
 const BACKSPACE_CODE: u8 = KEYBOARD + 0x2a;
 const RIGHT_CTRL_CODE: u8 = 0xe4;
@@ -51,12 +53,13 @@ fn target(with: u8, code: u8) -> Option<Target> {
     };
     Target::nth(code.checked_sub(first)? as usize)
 }
-/// What a key is for the host with Fn, as in stock.
+/// What a key is for the host with Fn, as in stock but for F1 to F3.
 fn with_fn(code: u8) -> Option<u8> {
     if code == RIGHT_CTRL_CODE {
         return Some(KEYBOARD + 0x65); // Application
     }
     let usage = match code.checked_sub(KEYBOARD)? {
+        f @ 0x3a..=0x3c => return Some(MEDIA.start() + (f - 0x3a)),
         0x50 => 0x4a, // left: Home
         0x4f => 0x4d, // right: End
         0x52 => 0x4b, // up: Page Up
@@ -670,11 +673,12 @@ mod tests {
     #[test]
     fn keys_that_change_with_fn() {
         // Left, right, up, down: Home, End, Page Up, Page Down. F9 to F12: Insert, Print Screen,
-        // Scroll Lock, Pause. Right Ctrl: Application.
+        // Scroll Lock, Pause. Right Ctrl: Application. F1 to F3: mute, volume down and up.
         let pairs = [(0x50, 0x4a), (0x4f, 0x4d), (0x52, 0x4b), (0x51, 0x4e), (0x42, 0x49), (0x43, 0x46), (0x44, 0x47), (0x45, 0x48)]
             .map(|(key, other)| (KEYBOARD + key, KEYBOARD + other));
+        let others = [(0xe4, KEYBOARD + 0x65), (KEYBOARD + 0x3a, 248), (KEYBOARD + 0x3b, 249), (KEYBOARD + 0x3c, 250)];
         for code in 0..=255 {
-            let expected = pairs.iter().chain(&[(0xe4, KEYBOARD + 0x65)]).find(|(key, _)| code == *key).map(|(_, other)| *other);
+            let expected = pairs.iter().chain(&others).find(|(key, _)| code == *key).map(|(_, other)| *other);
             assert_eq!(with_fn(code), expected, "{code}");
         }
         for (scans, saw) in [
@@ -714,6 +718,8 @@ mod tests {
         assert_eq!([56, 57, 58, 59, 60, 61].map(|s| target(FN_CODE, map[s])), [0, 1, 2, 3, 4, 5].map(Target::nth));
         // Left, up, down, right.
         assert_eq!([115, 116, 117, 118].map(|s| with_fn(map[s])), [0x4a, 0x4b, 0x4e, 0x4d].map(|usage| Some(KEYBOARD + usage)));
+        // F1 to F3.
+        assert!([42, 43, 44].into_iter().filter_map(|s| with_fn(map[s])).eq(MEDIA));
         // F9 to F12, right Ctrl.
         assert_eq!([50, 51, 52, 53, 114].map(|s| with_fn(map[s])), [0x49, 0x46, 0x47, 0x48, 0x65].map(|usage| Some(KEYBOARD + usage)));
     }

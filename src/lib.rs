@@ -2,9 +2,12 @@
 //! Helpers shared by the dumb firmware and the key tester.
 
 pub mod bluetooth;
-pub mod bthid;
-pub mod charger;
 pub mod bluez;
+mod bq24075;
+pub mod bq25895;
+pub mod bthid;
+mod cc;
+pub mod charging;
 pub mod clock;
 pub mod emmc;
 pub mod hci;
@@ -15,9 +18,12 @@ pub mod keys;
 pub mod linklog;
 pub mod messages;
 pub mod model;
+mod nxp88w8997;
+mod rtl8723ds;
 pub mod partition;
 pub mod power_test;
 pub mod radio;
+pub mod rt9428;
 pub mod sdp;
 pub mod settings;
 pub mod sleep;
@@ -25,7 +31,8 @@ pub mod sound;
 pub mod status;
 pub mod suspend;
 pub mod sys;
-pub mod usbc;
+pub mod tusb320;
+mod usb3751;
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -42,7 +49,7 @@ pub const DISPLAY_DEV: &str = "/sys/class/misc/brailledisplay/device/";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
 /// Our gpio-keys node's label (device/dts/): power, volume and OK buttons.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
-/// The fuel gauge's line and, on the BI 40X, those that wake it from deep sleep, the charger's among them (device/dts/).
+/// The lines of the fuel gauge, the charger and, but for the BI 40X, the cable (device/dts/).
 pub const WAKE_NAME: &str = "dumbfw-wake";
 
 static CELLS: AtomicUsize = AtomicUsize::new(20);

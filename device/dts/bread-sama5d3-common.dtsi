@@ -28,7 +28,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&dumbfw_gauge_pins>;
 
-		/* Low for an alert, until that is cleared. Not used yet: see `battery` in dumbfw.rs. */
+		/* Low for an alert, until that is cleared. Not used yet: see src/rt9428.rs. */
 		fuel-gauge {
 			label = "fuel gauge";
 			linux,code = <KEY_PROG1>;
@@ -68,6 +68,7 @@
 	eeprom@50 {
 		compatible = "atmel,24c01";
 		reg = <0x50>;
+		vcc-supply = <&vcc3v3>;
 		read-only;
 	};
 };
@@ -97,8 +98,8 @@
 	/delete-property/ dmas;
 	/delete-property/ dma-names;
 	/* The controller pulls PC3 low while any key is down (measured on the BI 40X), as in
-	 * stock's DT for all three models: it wakes the driver, which polls only while keys are
-	 * in use instead of every 20 ms. */
+	 * stock's DT for all three models: it wakes the driver, which polls until it is high
+	 * again. */
 	keypad@8 {
 		compatible = "braille-unlocker,keypad";
 		reg = <8>;
@@ -106,6 +107,7 @@
 		pinctrl-0 = <&dumbfw_keypad_irq>;
 		interrupt-parent = <&pioC>;
 		interrupts = <3 IRQ_TYPE_LEVEL_LOW>;
+		line-gpios = <&pioC 3 GPIO_ACTIVE_LOW>;
 		reset-gpios = <&pioC 1 GPIO_ACTIVE_HIGH>;
 		boot0-gpios = <&pioE 23 GPIO_ACTIVE_HIGH>;
 	};

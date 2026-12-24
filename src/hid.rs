@@ -3,7 +3,7 @@
 //! use it (report layouts from BRLTTY's brldefs-hw.h), the standard braille display
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
-use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, MEDIA, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
 
 pub const REP_CAPS: u8 = 1;
 pub const REP_SETTINGS: u8 = 2;
@@ -22,6 +22,8 @@ pub const SERIAL: &str = "DUMBFW0000000001";
 pub const REP_STANDARD: u8 = 0x20;
 /// An ordinary keyboard's keys, on the Mantis.
 pub const REP_KEYBOARD: u8 = 0x10;
+/// Its volume keys.
+pub const REP_MEDIA: u8 = 0x11;
 /// The feature report's identifier, without the ID byte.
 pub const IDENTIFIER_SIZE: usize = 16;
 
@@ -62,14 +64,19 @@ pub fn report_descriptor(cells: usize) -> Vec<u8> {
     [humanware_descriptor(cells), standard_descriptor(cells)].concat()
 }
 
-/// Stock's own. Input: a bit per modifier, and the usages of up to 8 other keys.
+/// Stock's own: a bit per modifier, and the usages of up to 8 other keys. After it ours for the
+/// volume keys, a bit each.
 #[rustfmt::skip]
-pub const KEYBOARD_DESCRIPTOR: [u8; 44] = [
+pub const KEYBOARD_DESCRIPTOR: [u8; 73] = [
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, // Usage Page (Desktop), Keyboard, Collection (Application)
     0x85, REP_KEYBOARD, 0xa1, 0x00,
     0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
     0x95, 0x08, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
     0xc0, 0xc0,
+    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01, // Usage Page (Consumer), Consumer Control
+    0x85, REP_MEDIA, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
+    0x09, 0xe2, 0x09, 0xea, 0x09, 0xe9, 0x81, 0x02, // Mute, Volume Down, Volume Up
+    0x95, 0x05, 0x81, 0x03, 0xc0,
 ];
 
 /// Stock's own, byte for byte. NVDA matches the X models on the usage page.
@@ -214,6 +221,11 @@ pub fn keyboard_report(pressed: &[u8; 256]) -> Vec<u8> {
         *slot = code - KEYBOARD;
     }
     r
+}
+
+pub fn media_report(pressed: &[u8; 256]) -> Vec<u8> {
+    let bits = MEDIA.enumerate().map(|(bit, code)| u8::from(pressed[code as usize] > 0) << bit);
+    vec![REP_MEDIA, bits.sum()]
 }
 
 /// The keys that are down, in a protocol.
@@ -362,11 +374,11 @@ mod tests {
         assert_eq!(keys_report(&pressed).to_vec(), golden(0, "keys"));
     }
 
-    /// As in stock's S99hid.
+    /// As in stock's S99hid, and the volume keys after it.
     #[test]
-    fn keyboard_descriptor_is_stocks() {
+    fn keyboard_descriptor_starts_with_stocks() {
         let stock = "05010906a1018510a100050719e029e715002501750195088102950875081500256505071900296581 00c0c0";
-        let ours: String = KEYBOARD_DESCRIPTOR.iter().map(|b| format!("{b:02x}")).collect();
+        let ours: String = KEYBOARD_DESCRIPTOR[..44].iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(ours, stock.replace(' ', ""));
     }
 
@@ -377,7 +389,7 @@ mod tests {
             for &code in codes {
                 pressed[code as usize] += 1;
             }
-            (keyboard_report(&pressed), keys_report(&pressed), standard_keys_report(&pressed, 40))
+            (keyboard_report(&pressed), keys_report(&pressed), standard_keys_report(&pressed, 40), media_report(&pressed))
         };
         let nothing = report(&[]);
         assert_eq!(nothing.0, [0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -388,6 +400,12 @@ mod tests {
         assert_eq!((keys.1, keys.2), (nothing.1, nothing.2));
         let braille: Vec<u8> = (1..KEYBOARD).collect();
         assert_eq!(report(&braille).0, nothing.0);
+        // The volume keys: a bit each, and not in the keyboard's.
+        assert_eq!((nothing.3, keys.3), (vec![0x11, 0], vec![0x11, 0]));
+        for (code, bit) in MEDIA.zip([1, 2, 4]) {
+            let volume = report(&[code]);
+            assert_eq!((volume.0, volume.3), (nothing.0.clone(), vec![0x11, bit]));
+        }
         // Nine keys: one is left out, the modifiers never.
         let nine: Vec<u8> = (4..13).map(key).chain([0xe1]).collect();
         assert_eq!(report(&nine).0, [0x10, 0x02, 4, 5, 6, 7, 8, 9, 10, 11]);
@@ -402,7 +420,7 @@ mod tests {
         for (half, interval) in [(0, 1), (1, 4)] {
             let (old, new) = (&without[half * 32..][..32], &with[half * 57..][..57]);
             assert_eq!(&new[..32], old);
-            assert_eq!(new[32..], [9, 4, 1, 0, 1, 3, 0, 0, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 44, 0, 7, 5, 0x83, 3, 64, 0, interval]);
+            assert_eq!(new[32..], [9, 4, 1, 0, 1, 3, 0, 0, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 73, 0, 7, 5, 0x83, 3, 64, 0, interval]);
         }
     }
 

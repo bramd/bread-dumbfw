@@ -88,7 +88,7 @@ pub struct ChargerCue {
 impl ChargerCue {
     /// A computer's USB connects within this time; a slower one gets both cues.
     const IN: f64 = 3.0;
-    /// Longer than the port lets go of a cable to change its mode (`usbc::DeviceOnly`).
+    /// Longer than the port lets go of a cable to change its mode (`tusb320::DeviceOnly`).
     const OUT: f64 = 1.5;
 
     /// `power`: external power, None while unknown. `usb`: a computer has connected.
@@ -230,7 +230,7 @@ fn piezo(cue: Cue) -> io::Result<()> {
     result
 }
 
-/// Controls set before playing, from leaven's unlock-sound.sh.
+/// Controls set before playing, from leaven's unlock-sound.sh, but for the volumes.
 fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
     use Value::*;
     match route {
@@ -252,14 +252,14 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
             ("Speaker Channel Switch", On),
             ("Speaker L Playback Switch", On),
             ("Speaker R Playback Switch", On),
-            ("Speaker Playback Volume", Int(22)),
+            ("Speaker Playback Volume", Int(24)), // -10.5 dB
             ("Class D SPK Ratio Control", Item("2.33x")),
         ],
         _ => &[
             ("Headphone Switch", Off),
             ("DAC Right Source MUX", Item("DAI Input Right")),
             ("Mixout Right DAC Right Switch", On),
-            ("Lineout Volume", Int(25)),
+            ("Lineout Volume", Int(42)), // -6 dB
             ("Lineout Switch", On),
         ],
     }

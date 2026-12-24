@@ -53,8 +53,7 @@
 				      AT91_PIOB 14 AT91_PERIPH_GPIO AT91_PINCTRL_DEGLITCH>;
 		};
 		dumbfw_wake_pins: dumbfw-wake-pins {
-			atmel,pins = <AT91_PIOC 2 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP
-				      AT91_PIOB 0 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
+			atmel,pins = <AT91_PIOB 0 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
 		};
 	};
 };
@@ -80,18 +79,11 @@
 		};
 	};
 
-	/* These wake the reader from deep sleep. The charger's line is an interrupt, not a
+	/* This wakes the reader from deep sleep. The charger's line is an interrupt, not a
 	 * GPIO: each of its 256 us pulses is a press and release, which dumbfw reads to look
 	 * at the charger. */
 	dumbfw-wake {
 		pinctrl-0 = <&dumbfw_gauge_pins &dumbfw_wake_pins>;
-
-		clock-alarm {
-			label = "clock alarm";
-			linux,code = <KEY_WAKEUP>;
-			gpios = <&pioC 2 GPIO_ACTIVE_LOW>;
-			wakeup-source;
-		};
 
 		charger {
 			label = "charger";
@@ -102,8 +94,8 @@
 	};
 };
 
-/* A clock chip of its own; like stock, leave the SoC's alone. */
-&{/ahb/apb/rtc@fffffeb0} { status = "disabled"; };
+/* A clock chip of its own has the time. The SoC's, second, only wakes the reader. */
+/ { aliases { rtc1 = &{/ahb/apb/rtc@fffffeb0}; }; };
 &i2c0 { rtc@68 { compatible = "dallas,ds1337"; reg = <0x68>; }; };
 
 /* The interrupt of the TUSB320 (PB15), with a pull-up as in stock's DT: the firmware
@@ -127,7 +119,7 @@
  * all banks (2026-12-13). Without the pull they read the same, but don't leak. */
 
 &pinctrl {
-	pinctrl-0 = <&dumbfw_common_pins &dumbfw_quiet_pins>;
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_quiet_pins &radio_pins>;
 
 	dumbfw {
 		dumbfw_quiet_pins: dumbfw-quiet-pins {
@@ -141,12 +133,12 @@
 };
 
 /* The WiFi/Bluetooth chip. Pins, clock and buses as in the stock DT: SDIO on MMC1,
- * Bluetooth on USART0 with RTS/CTS (ttyS1). The programs switch the power, PB16,
- * themselves. */
+ * Bluetooth on USART0 with RTS/CTS (ttyS1). The power, PB16, is off from the start of
+ * the kernel until a program switches it on. */
 &pinctrl {
 	dumbfw-radio {
 		radio_pins: radio-pins {
-			atmel,pins = <AT91_PIOB 16 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP	/* power/reset, high = on */
+			atmel,pins = <AT91_PIOB 16 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* power/reset, high = on */
 				      AT91_PIOE 26 AT91_PERIPH_GPIO (AT91_PINCTRL_OUTPUT | AT91_PINCTRL_OUTPUT_VAL(1))	/* power-down, low = down */
 				      AT91_PIOE 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* Bluetooth wakes host */
 				      AT91_PIOE 28 AT91_PERIPH_GPIO AT91_PINCTRL_NONE	/* WiFi wakes host */
@@ -158,8 +150,6 @@
 / {
 	dumbfw-radio {
 		compatible = "dumbfw,radio";
-		pinctrl-names = "default";
-		pinctrl-0 = <&radio_pins>;
 		clocks = <&pmc PMC_TYPE_SYSTEM 9>;
 		assigned-clocks = <&pmc PMC_TYPE_SYSTEM 9>;
 		assigned-clock-rates = <32768>;
