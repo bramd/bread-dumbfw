@@ -192,6 +192,7 @@ fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use testing::{now_shown, state};
 
     #[test]
     fn saved_once_after_the_last_change() {
@@ -241,21 +242,17 @@ mod tests {
     #[test]
     fn choosing_a_connection() {
         let _firmware = testing::firmware();
-        let state = || fw().state.lock().unwrap();
-        let view = || {
-            let st = state();
-            (st.hosts.active(), st.message.as_ref().map(|m| m.text().to_string()))
-        };
+        let active = || state().hosts.active();
         // Without a chip only USB is there, and nothing to save.
         select(Target::Slot(0), 0.0);
-        assert_eq!(view(), (Target::Usb, Some(messages::NO_BLUETOOTH_YET.into())));
+        assert_eq!((active(), now_shown()), (Target::Usb, messages::NO_BLUETOOTH_YET.into()));
         state().save_hosts();
         assert!(!state().saving.unsaved());
         state().bluetooth = Some(true);
         let began = now();
         select(Target::Slot(1), 3.0);
         assert!(state().saving.due_at() >= began + 5.0, "not while going past slots");
-        assert_eq!(view(), (Target::Slot(1), Some("bt2: empty".into())));
+        assert_eq!((active(), now_shown()), (Target::Slot(1), "bt2: empty".into()));
         assert!(state().saving.unsaved());
         // Again: its device is called again, and there is nothing new to save.
         state().saving = Saving::default();
@@ -264,7 +261,7 @@ mod tests {
         assert_eq!(state().presses, presses + 1);
         assert!(!state().saving.unsaved());
         to_usb();
-        assert_eq!(state().hosts.active(), Target::Usb);
+        assert_eq!(active(), Target::Usb);
     }
 
     #[test]
