@@ -10,6 +10,7 @@ use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
 use crate::hosts::{LinkKey, CONNECTIONS};
 use crate::sdp::{self, Services};
 use crate::{btsnoop, linklog, say, say_seldom, sys};
+use diagnosis::Diagnosis;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -17,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+mod diagnosis;
 
 /// When a key calls the active slot's device: at once, but no sooner than the first wait
 /// after the last call, so typing doesn't keep the chip paging.
@@ -143,73 +146,6 @@ enum Stage {
     /// The device opened the first channel and has to open the second.
     Waiting,
     Up(File),
-}
-
-/// Asking the chip is all the traffic on its serial line while links are quiet: soon after
-/// a new link, then hourly.
-const DIAGNOSIS_EVERY: Duration = Duration::from_secs(3600);
-const DIAGNOSIS_NEW: Duration = Duration::from_secs(2);
-
-#[derive(Default)]
-struct Diagnosis {
-    next: Option<Instant>,
-    /// When the chip was asked; its answers are logged a moment later.
-    asked: Option<Instant>,
-    /// Per device (or the chip), its answers.
-    lines: Vec<(String, Vec<String>)>,
-    /// Links asked what their device can do.
-    known: Vec<u16>,
-    /// Packets sent per link since the last time.
-    sent: Vec<(u16, u32)>,
-    loops: u32,
-    ticks: u64,
-    since: Option<Instant>,
-    /// Per device (or the chip), what its last logged line said, measurements left out.
-    logged: Vec<(String, String)>,
-    /// Per link, the power modes already logged.
-    modes: Vec<(u16, String)>,
-}
-
-/// Parts of a diagnosis line that change all the time: they don't make it worth a line.
-fn steady(parts: &[String]) -> String {
-    const MEASURED: [&str; 6] = ["rssi ", "quality ", "failed contacts ", "hops on ", "sends at ", "this thread woke "];
-    let keep = parts.iter().filter(|p| !MEASURED.iter().any(|m| p.starts_with(m)));
-    // Answers come in any order.
-    let mut keep: Vec<&str> = keep.map(|p| if p.starts_with("link ") { p.split(',').next().unwrap_or(p) } else { p }).collect();
-    keep.sort_unstable();
-    keep.join(", ")
-}
-
-/// A note about a link's power mode: these come and go all the time.
-fn is_mode(text: &str) -> bool {
-    ["awake", "asleep", "on hold"].iter().any(|m| text.starts_with(m))
-}
-
-fn is_signal(text: &str) -> bool {
-    ["rssi ", "quality ", "hops on "].iter().any(|s| text.starts_with(s))
-}
-
-impl Diagnosis {
-    fn add(&mut self, who: String, text: String) {
-        match self.lines.iter_mut().find(|l| l.0 == who) {
-            // The kernel asks some of the same, at link setup.
-            Some(l) if l.1.contains(&text) => {}
-            Some(l) => l.1.push(text),
-            None => self.lines.push((who, vec![text])),
-        }
-    }
-}
-
-/// CPU time of the whole firmware, in ticks of 10 ms.
-fn cpu_ticks() -> u64 {
-    ticks_of(&std::fs::read_to_string("/proc/self/stat").unwrap_or_default())
-}
-
-fn ticks_of(stat: &str) -> u64 {
-    let after = stat.rsplit_once(") ").map_or("", |s| s.1);
-    let fields: Vec<&str> = after.split(' ').collect();
-    // utime and stime are fields 14 and 15, here 11 and 12.
-    fields.get(11).zip(fields.get(12)).map_or(0, |(u, s)| u.parse::<u64>().unwrap_or(0) + s.parse::<u64>().unwrap_or(0))
 }
 
 struct Client {
@@ -531,7 +467,7 @@ impl Session {
             while let Some((code, data)) = self.next_event() {
                 self.event(code, &data);
             }
-            self.diagnosis.loops += 1;
+            self.diagnosis.woke += 1;
             self.tune();
             self.link_events();
             self.diagnose();
@@ -850,9 +786,7 @@ impl Session {
             self.nobody_since.filter(|_| !self.unreachable).map(|t| t + UNREACHABLE_AFTER),
             Some(self.switch_again),
             Some(self.accept_pause),
-            self.diagnosis.asked.map(|t| t + Duration::from_millis(500)),
-            self.diagnosis.next,
-        ])
+        ].into_iter().chain(self.diagnosis.deadlines()))
     }
 
     fn send(&mut self) {
@@ -994,32 +928,20 @@ impl Session {
                     }
                 }
                 linklog::Note::Link { handle, text, now: true } if !self.ours(handle) => say_seldom!("bluetooth: a link not ours: {text}"),
-                linklog::Note::Link { handle, text, now: true } if is_mode(&text) => {
-                    // A link that sleeps and wakes: each mode once.
-                    if !self.diagnosis.modes.iter().any(|m| m.0 == handle && m.1 == text) {
+                linklog::Note::Link { handle, text, now: true } => {
+                    if self.diagnosis.is_news(handle, &text) {
                         say!("bluetooth: {} {text}", self.on_link(handle));
-                        self.diagnosis.modes.push((handle, text));
                     }
                 }
-                linklog::Note::Link { handle, text, now: true } => say!("bluetooth: {} {text}", self.on_link(handle)),
-                // Asked for the cells (`bluez::signal`), not for the log.
-                linklog::Note::Link { text, now: false, .. } if self.diagnosis.asked.is_none() && is_signal(&text) => {}
-                linklog::Note::Link { handle, text, now: false } => self.diagnosis.add(self.on_link(handle), text),
+                linklog::Note::Link { handle, text, now: false } => self.diagnosis.add_link(self.on_link(handle), text),
                 linklog::Note::Chip { text, now: true } => say!("bluetooth: chip: {text}"),
-                linklog::Note::Chip { text, now: false } => self.diagnosis.add("chip".into(), text),
+                linklog::Note::Chip { text, now: false } => self.diagnosis.add_chip(text),
                 linklog::Note::Device { address, text } => {
                     if self.client(&address).is_some() {
                         say!("bluetooth: {} {text}", self.reader.label(&address));
                     }
                 }
-                linklog::Note::Sent(links) => {
-                    for (handle, packets) in links {
-                        match self.diagnosis.sent.iter_mut().find(|s| s.0 == handle) {
-                            Some(s) => s.1 += packets,
-                            None => self.diagnosis.sent.push((handle, packets)),
-                        }
-                    }
-                }
+                linklog::Note::Sent(links) => links.iter().for_each(|(handle, packets)| self.diagnosis.count_sent(*handle, *packets)),
             }
         }
     }
@@ -1041,59 +963,23 @@ impl Session {
     /// itself, and logs the answers, the packets sent (with the trace) and how busy we were.
     fn diagnose(&mut self) {
         let now = Instant::now();
-        if self.diagnosis.asked.is_some_and(|t| now >= t + Duration::from_millis(500)) {
-            self.diagnosis.asked = None;
-            // Only what changed, measurements aside: a line each time would fill the log.
-            for (who, mut parts) in std::mem::take(&mut self.diagnosis.lines) {
-                // Answers come in any order: logged in one, the link's own part first.
-                parts.sort_unstable_by(|a, b| (!a.starts_with("link "), a).cmp(&(!b.starts_with("link "), b)));
-                let now = steady(&parts);
-                match self.diagnosis.logged.iter_mut().find(|l| l.0 == who) {
-                    Some(l) if l.1 == now => continue,
-                    Some(l) => l.1 = now,
-                    None => self.diagnosis.logged.push((who.clone(), now)),
-                }
-                say!("bluetooth: {who}: {}", parts.join(", "));
-            }
+        for line in self.diagnosis.lines(now) {
+            say!("bluetooth: {line}");
         }
         let Some(links) = &self.links else { return };
-        let up: Vec<(String, u16)> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| Some((c.address.clone(), c.handle?))).collect();
-        // A link that ended is forgotten: a new one may get its number.
-        let handles: Vec<u16> = up.iter().map(|u| u.1).collect();
-        self.diagnosis.known.retain(|h| handles.contains(h));
-        self.diagnosis.modes.retain(|m| handles.contains(&m.0));
-        // A device that comes back gets its line again.
-        let labels: Vec<String> = up.iter().map(|u| self.reader.label(&u.0)).collect();
-        self.diagnosis.logged.retain(|l| l.0 == "chip" || labels.contains(&l.0));
-        if up.is_empty() {
-            self.diagnosis.next = None;
+        let up: Vec<(u16, String)> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| Some((c.handle?, self.reader.label(&c.address)))).collect();
+        if !self.diagnosis.due(now, &up) {
             return;
         }
-        if now < *self.diagnosis.next.get_or_insert(now + DIAGNOSIS_NEW) {
-            return;
-        }
-        self.diagnosis.next = Some(now + DIAGNOSIS_EVERY);
-        self.diagnosis.asked = Some(now);
-        for (address, handle) in &up {
-            let first = !self.diagnosis.known.contains(handle);
-            if first {
-                self.diagnosis.known.push(*handle);
-            }
-            links.ask_link(*handle, first);
-            let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
-            let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
+        for (handle, label) in up {
+            links.ask_link(handle, self.diagnosis.first(handle));
+            let sent = self.diagnosis.sent(handle);
+            let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(handle));
             let counts = if btsnoop::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
-            self.diagnosis.add(self.reader.label(address), format!("link {handle}{counts}"));
+            self.diagnosis.add(label, format!("link {handle}{counts}"));
         }
         links.ask_chip();
-        let d = &mut self.diagnosis;
-        d.sent.clear();
-        let (ticks, seconds) = (cpu_ticks(), d.since.map_or(0.0, |s| now.duration_since(s).as_secs_f64()));
-        let cpu = if seconds > 0.0 { format!("{:.0}%", ticks.saturating_sub(d.ticks) as f64 / 100.0 / seconds * 100.0) } else { "?".into() };
-        let load = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split(' ').next().map(String::from)).unwrap_or_default();
-        let text = format!("this thread woke {} times, firmware cpu {cpu}, load {load}", d.loops);
-        d.add("chip".into(), text);
-        (d.loops, d.ticks, d.since) = (0, ticks, Some(now));
+        self.diagnosis.add_load(now);
     }
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
@@ -1238,7 +1124,7 @@ impl Session {
         self.last_call = None;
         // Who leads the link and who called: with two devices that once made keys and
         // braille slow, before every link asked for 10 ms (see diagnose).
-        self.diagnosis.next = Some(Instant::now() + DIAGNOSIS_NEW);
+        self.diagnosis.soon(Instant::now());
         let role = match bluez::link(self.mgmt.device(), &address) {
             Ok(l) => {
                 self.clients[i].handle = Some(l.handle);
@@ -1448,26 +1334,7 @@ mod tests {
         assert_eq!(wait_until(now, now + s(2), s(10), [Some(now + s(1))]), s(0));
     }
 
-    #[test]
-    fn a_diagnosis_line_only_when_more_than_measurements_change() {
-        let parts = |rssi: &str, sent: &str, role: &str| -> Vec<String> { [format!("link 12, {sent} packets sent, hid interrupt in 3/40 B"), role.into(), format!("rssi {rssi}"), "quality 255".into()].into() };
-        assert_eq!(steady(&parts("-40", "100", "we lead")), steady(&parts("-62", "7", "we lead")));
-        assert_ne!(steady(&parts("-40", "100", "we lead")), steady(&parts("-40", "100", "it leads")));
-        assert_eq!(steady(&parts("-40", "1", "we lead")), "link 12, we lead");
-        let chip = |a: &str, b: &str| -> Vec<String> { ["this thread woke 66 times, firmware cpu 0%".into(), a.into(), b.into(), "sends at 6 dBm".into()].into() };
-        assert_eq!(steady(&chip("page scan set", "scans page")), steady(&chip("scans page", "page scan set")), "order and power aside");
-        assert!(is_mode("asleep, wakes every 30 ms (status 00)") && is_mode("awake (status 00)"));
-        assert!(!is_mode("link made, encrypted 0"));
-    }
-
     use super::*;
-
-    #[test]
-    fn cpu_time_from_stat() {
-        let stat = "123 (dumbfw (init)) S 0 1 1 0 -1 4194560 100 0 0 0 250 50 0 0 20 0 3 0 5 1000 50";
-        assert_eq!(ticks_of(stat), 300);
-        assert_eq!(ticks_of(""), 0);
-    }
 
     #[test]
     fn control_channel() {
