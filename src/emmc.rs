@@ -255,6 +255,12 @@ fn script_changes(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)>
     env_script().into_iter().filter(|(k, v)| env(k).as_deref() != Some(*v)).map(|(k, v)| (k.into(), v.into())).collect()
 }
 
+/// The write before an install removes the fallback's folder: the active one becomes its own
+/// fallback, so that `dumbfwold` names a folder even if the install fails or is cut off.
+fn own_fallback_lines(env: &dyn Fn(&str) -> Option<String>, active: Option<&str>) -> Vec<(String, String)> {
+    active.filter(|a| env("dumbfwold").as_deref() != Some(*a)).map(|a| ("dumbfwold".into(), a.into())).into_iter().collect()
+}
+
 /// The one write that makes `new` the image booted: our variables, the new folder, the
 /// one it replaces as fallback, and a fresh count of tries.
 fn switch_lines(env: &dyn Fn(&str) -> Option<String>, new: &str, active: Option<&str>) -> Vec<(String, String)> {
@@ -306,6 +312,10 @@ pub fn install(src: &str, feed: &dyn Fn()) -> Result<(), String> {
         say!("emmc: {name} is already in use");
         let changes = reinstall_lines(&getenv);
         return if changes.is_empty() { Ok(()) } else { setenv(&changes) };
+    }
+    let changes = own_fallback_lines(&getenv, active.as_deref());
+    if !changes.is_empty() {
+        setenv(&changes)?;
     }
     copy_image(src, &name, &sums, active.as_deref(), feed)?;
     feed();
@@ -414,6 +424,17 @@ mod tests {
     fn base64_as_stock_writes_its_messages() {
         // startingMsg in stock's environment: ⡎⠞⠁⠗⠞⠊⠝⠛, "Starting".
         assert_eq!(base64(&[0x4e, 0x1e, 0x01, 0x17, 0x1e, 0x0a, 0x1d, 0x1b]), "Th4BFx4KHRs=");
+    }
+
+    #[test]
+    fn an_install_never_leaves_a_removed_fallback() {
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-aa"), ("dumbfwold", "dumbfw-bb"), ("dumbfwtries", "0")]));
+        assert_eq!(stale(["dumbfw-aa", "dumbfw-bb"].into_iter(), Some("dumbfw-aa")), ["dumbfw-bb"]);
+        assert_eq!(own_fallback_lines(&env, Some("dumbfw-aa")), [("dumbfwold".to_string(), "dumbfw-aa".to_string())]);
+        // Nothing to write if it is already so, or on a first install.
+        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-aa"), ("dumbfwold", "dumbfw-aa")]));
+        assert!(own_fallback_lines(&env, Some("dumbfw-aa")).is_empty());
+        assert!(own_fallback_lines(&env_of(&[]), None).is_empty());
     }
 
     #[test]
