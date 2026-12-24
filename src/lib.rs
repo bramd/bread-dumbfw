@@ -431,6 +431,11 @@ pub fn last_lines(text: &str, n: usize) -> &str {
     &text[start..]
 }
 
+/// The kernel's log without the lines from `say`: those are in our own.
+fn without_ours(kernel: &str) -> String {
+    kernel.split_inclusive('\n').filter(|line| !line.contains("] dumbfw: ")).collect()
+}
+
 /// How far the session's log is on the stick, and how big the file was then.
 #[derive(Default)]
 struct Saved {
@@ -461,7 +466,7 @@ pub fn save_log(path: &str, title: &str) {
     let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
     let size = std::fs::metadata(path).map_or(0, |m| m.len());
     let kernel = sys::kernel_log().unwrap_or_default();
-    let text = saved.next(size, title, &log_text(), &String::from_utf8_lossy(&kernel));
+    let text = saved.next(size, title, &log_text(), &without_ours(&String::from_utf8_lossy(&kernel)));
     // Cut off on a full or pulled stick: everything again next time.
     if append_file(path, text.as_bytes()).is_err() {
         *saved = Saved::default();
@@ -491,7 +496,7 @@ pub fn install_panic_hook(cleanup: fn()) {
 
 #[cfg(test)]
 mod tests {
-    use super::{after, last_lines, Saved};
+    use super::{after, last_lines, without_ours, Saved};
 
     #[test]
     fn a_later_save_adds_only_what_is_new() {
@@ -504,6 +509,13 @@ mod tests {
         // Another stick, with a log of its own, and then one without.
         assert_eq!(saved.next(7, "session", "a\nb\n", "k\nl\n"), "\n==== dumbfw session ====\na\nb\n--- dmesg\nk\nl\n");
         assert_eq!(saved.next(0, "session", "a\n", "k\n"), first.replace("boot", "session"));
+    }
+
+    #[test]
+    fn our_lines_are_not_in_the_kernel_log_too() {
+        let kernel = "<6>[    0.000000] Linux version 6.6.164-dumbfw\n<12>[    1.496162] dumbfw: ready\n<6>[ 2122.658149] PM: suspend exit\n";
+        assert_eq!(without_ours(kernel), "<6>[    0.000000] Linux version 6.6.164-dumbfw\n<6>[ 2122.658149] PM: suspend exit\n");
+        assert_eq!(without_ours("<12>[    1.496162] dumbfw: ready\n"), "");
     }
 
     #[test]
