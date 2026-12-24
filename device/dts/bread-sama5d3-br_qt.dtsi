@@ -5,7 +5,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 
 &pinctrl {
-	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins>;
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &bluetooth_pins>;
 
 	dumbfw {
 		/* PWMH3 on peripheral B. */
@@ -34,7 +34,8 @@
 			atmel,pins = <AT91_PIOD 15 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* held low */
 		};
 		bluetooth_pins: bluetooth-pins {
-			atmel,pins = <AT91_PIOE 25 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* power, high = on */
+			atmel,pins = <AT91_PIOB 16 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* WiFi, never used: stays low */
+				      AT91_PIOE 25 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* Bluetooth, high = on */
 				      AT91_PIOE 26 AT91_PERIPH_GPIO AT91_PINCTRL_OUTPUT	/* host wakes Bluetooth */
 				      AT91_PIOE 27 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;	/* Bluetooth wakes host */
 		};
@@ -105,17 +106,16 @@
 	atmel,adc-sleep-mode;	/* off between readings; stock leaves it on */
 };
 
-/* The Bluetooth side of the Realtek RTL8723DS, without RTS/CTS. */
+/* The Bluetooth side of the Realtek RTL8723DS, without RTS/CTS. No driver knows this name, so
+ * nothing starts at boot: src/rtl8723ds.rs binds the port's driver, and switches PE25. */
 &usart0 {
+	compatible = "dumbfw,bluetooth-port";
 	status = "okay";
-	pinctrl-0 = <&pinctrl_usart0 &bluetooth_pins>;
 	atmel,use-dma-rx;
 	atmel,use-dma-tx;
 
 	bluetooth {
 		compatible = "realtek,rtl8723ds-bt";
-		status = "disabled";	/* until it works: Linux would keep asking it to answer */
-		enable-gpios = <&pioE 25 GPIO_ACTIVE_HIGH>;
 		device-wake-gpios = <&pioE 26 GPIO_ACTIVE_HIGH>;
 		host-wake-gpios = <&pioE 27 GPIO_ACTIVE_HIGH>;
 	};

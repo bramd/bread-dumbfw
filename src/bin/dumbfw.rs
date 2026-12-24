@@ -559,14 +559,14 @@ fn with_chip(st: &mut Shared, busy: &'static str, by: By, work: impl FnOnce() + 
     });
 }
 
-/// Takes the chip, which a reset leaves on, and brings it to what the settings say. Only a
+/// Takes the chip, off since the kernel's start, and brings it to what the settings say. Only a
 /// failure gives a message: who always has Bluetooth on sees it on the status line.
-fn set_up_bluetooth() {
+fn set_up_bluetooth(bi40x: bool) {
     let mut st = fw().state.lock().unwrap();
     st.bluetooth = Some(false);
     let on = st.settings.bluetooth;
     with_chip(&mut st, if on { messages::BLUETOOTH_STARTING } else { messages::BLUETOOTH_BUSY }, By::Firmware, move || {
-        match Chip::open() {
+        match Chip::open(bi40x) {
             Ok(chip) => *CHIP.lock().unwrap() = Some(chip),
             Err(e) => say!("bluetooth: {e}"),
         }
@@ -1158,11 +1158,9 @@ fn show_connection() {
     let chip = CHIP.try_lock().ok().and_then(|chip| chip.as_ref()?.number());
     if let (Some(address), Some(chip)) = (address, chip) {
         match bluez::signal(chip, &address) {
-            Ok(bluez::Signal { strength, quality, channels }) => {
-                say!("{}: rssi {strength}, quality {quality}, hops on {channels} of 79 channels", active.name());
-                facts.push(format!("{strength}dB"));
-                facts.push(format!("quality {}%", quality as u32 * 100 / 255));
-                facts.push(format!("{channels} channels"));
+            Ok(signal) => {
+                say!("{}: rssi {}, quality {}, hops on {} of 79 channels", active.name(), signal.strength, signal.quality, signal.channels);
+                facts.extend(signal.facts());
             }
             Err(e) => say!("{}: no signal strength: {e}", active.name()),
         }
@@ -1552,8 +1550,7 @@ fn main() {
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
-    // Other models have another chip, or other pins.
-    if is_reader && model.is_bi40x() {
+    if is_reader {
         let mut st = fw().state.lock().unwrap();
         match Hosts::load(settings::PART) {
             Ok(mut hosts) => {
@@ -1571,7 +1568,7 @@ fn main() {
             }
         }
         drop(st);
-        set_up_bluetooth();
+        set_up_bluetooth(model.is_bi40x());
     }
     if have_stick {
         notice(messages::LOG_SAVED);

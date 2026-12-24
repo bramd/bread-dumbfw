@@ -414,12 +414,7 @@ const RADIO_RECV: u32 = ioc(1, b'r' as u32, 5, size_of::<RadioBlock>());
 /// Attaches or detaches the chip's SDIO controller, so that the kernel looks for the chip
 /// again. The eMMC has another one.
 pub fn bind_sdio(on: bool) -> io::Result<()> {
-    const HOST: &str = "f8000000.mmc";
-    const DRIVER: &str = "/sys/bus/platform/drivers/atmel_mci";
-    if std::path::Path::new(&format!("{DRIVER}/{HOST}")).exists() == on {
-        return Ok(());
-    }
-    crate::write_file(&format!("{DRIVER}/{}", if on { "bind" } else { "unbind" }), HOST)
+    crate::sys::bind("atmel_mci", "f8000000.mmc", on)
 }
 
 pub struct Radio(File);

@@ -1,7 +1,7 @@
 # bread-dumbfw: dumb USB and Bluetooth braille firmware for HumanWare/APH readers
 
 A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into a USB
-HID braille display, and on the BI 40X a Bluetooth one too. It speaks two protocols:
+HID braille display, and a Bluetooth one too. It speaks two protocols:
 
 - HumanWare's own HID protocol, which BRLTTY's `hw` driver and NVDA's Brailliant driver
   use for the BI 40X and its siblings.
@@ -20,7 +20,7 @@ What is here:
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
-| `src/bluetooth.rs`, `src/nxp88w8997.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip | `cargo test` for trying again and the power cut; in QEMU with a simulated chip |
+| `src/bluetooth.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
@@ -214,7 +214,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - `usb`: the protocol the host's screen reader uses, `humanware` or `standard`, or `unknown`
      until it has sent something. With no PC, phone or tablet connected, `no host`. For 3 s.
    - `bt1` to `bt5`: the device's name and, while it is connected, its protocol, the signal's
-     strength, how clean it comes in, and how many of the 79 channels are free of
+     strength, how clean it comes in (BI 40X only), and how many of the 79 channels are free of
      interference: `GIJS, humanware, -37dB, quality 95%, 74 channels`.
    - The power symbol: `no external power`, or whether it charges and with how much current,
      the kind of power source, its voltage and the input limit. Other models than the BI 40X
@@ -227,15 +227,15 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      2 s switches it on, volume down off, in both views.
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
-   - Bluetooth, on the BI 40X: `bluetooth on` or `bluetooth off`. Home with volume up
+   - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
      switches it on, Home with volume down off, in both views.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
-     - On takes 3 s, with `bluetooth starting` meanwhile. Until it is ready, switching again
+     - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
      - After `bluetooth failed` nothing is saved.
      - Stock's airplane mode keeps it off at the start. Switching it on here also ends that
        in stock's settings.
-4. **Choose the connection:** USB or one of five Bluetooth slots (BI 40X only). Over
+4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
      Dots 1 to 6 do the same as the command keys, which the BI 20X doesn't have.
@@ -247,8 +247,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      so going past a slot wakes nothing. Home with a command key looks at once.
    - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
      then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth
-     device and choose `Brailliant BI 40X` with the serial number; there is no code to
-     compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
+     device and choose the model's name (`Brailliant BI 40X`) with the serial number; there is
+     no code to compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
      device, if any, go. Any key or button, or 3 minutes without a device, stops it:
      `pairing stopped`, and the connection from before is back. A long low note says pairing
      has started, and comes back softly every 10 s while it lasts; three notes in minor say
@@ -343,7 +343,7 @@ Bluetooth use, compare normal sessions on battery over the same stretch of charg
 Another line each minute, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
-A minute in which Bluetooth came on includes loading the chip's firmware: about 15,000
+A minute in which Bluetooth came on includes loading the chip's firmware: on the BI 40X about 15,000
 interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
 interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet. The power
 test's voltages leave out the first 10 s after each switch, and with them the loading.
@@ -539,9 +539,12 @@ services they ask for.
     left alone. Nothing is ever repaired or formatted.
   - It happens in a thread, so keys and braille never wait. A reboot or power-off waits
     for it, at most 5 s.
-- **Bluetooth on the BI 20X and the Mantis:** not yet in the firmware. The image has what their
-  Realtek RTL8723DS needs: the kernel's own driver, and the chip's firmware and settings from
-  linux-firmware. Not tried on a real reader yet.
+- **Bluetooth on the BI 20X and the Mantis:** `src/rtl8723ds.rs`.
+  - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
+    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits 0.6 s first.
+  - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
+  - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
+    Bluetooth works without it.
 - **Bluetooth on the BI 40X:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
   Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which

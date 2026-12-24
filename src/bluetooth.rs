@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! Switches Bluetooth on and off for real. On, the chip gets power, its own file starts it
-//! (nxp88w8997.rs), and the kernel's Bluetooth stack takes over. Off, the chip loses its power
+//! (nxp88w8997.rs or rtl8723ds.rs), and the kernel's Bluetooth stack takes over. Off, the chip loses its power
 //! again: an idle chip with firmware still draws current. `bthid` does the connections.
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 
 use crate::bluez::{self, op, Mgmt};
 use crate::nxp88w8997::Nxp88w8997;
+use crate::rtl8723ds::Rtl8723ds;
 use crate::{msleep, say, sys};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// For the chip to really be off. 10 ms was enough in 4 of 4 restarts.
-const OFF_MS: u64 = 100;
+/// For the chip to really be off: the Realtek's least. The BI 40X's needs 10 ms.
+const OFF_MS: u64 = 250;
 
 /// High: the chip is on. Apart from `Chip`, so that it can be cut at any moment.
 static POWER: OnceLock<sys::GpioOut> = OnceLock::new();
@@ -21,8 +22,8 @@ static POWER: OnceLock<sys::GpioOut> = OnceLock::new();
 /// Set by `cut_power`: from then on nothing switches the chip on again.
 static CUT: AtomicBool = AtomicBool::new(false);
 
-/// Before a reset, which would leave the chip on: stock expects one without firmware. For
-/// good, so that a start running meanwhile can't power it again.
+/// Before a reset, which would leave the chip on: stock on the BI 40X expects
+/// one without firmware. For good, so that a start running meanwhile can't power it again.
 pub fn cut_power() {
     CUT.store(true, Ordering::SeqCst);
     if let Some(p) = POWER.get() {
@@ -56,18 +57,27 @@ fn twice<T>(it: &mut T, start: impl Fn(&mut T) -> Result<(), String>, undo: impl
     result
 }
 
+/// What each kind of chip does its own way.
+pub(crate) trait Module: Send {
+    /// Switches the chip on, and returns the kernel's number for it.
+    fn start(&mut self) -> Result<u16, String>;
+    /// Takes the chip back from the kernel, before its power goes off.
+    fn release(&mut self);
+}
+
 pub struct Chip {
-    chip: Nxp88w8997,
+    chip: Box<dyn Module>,
     /// The kernel's number for the running chip.
     hci: Option<u16>,
 }
 
 impl Chip {
-    /// Takes the chip, which is on after a reset, and switches it off.
-    pub fn open() -> Result<Chip, String> {
-        let _ = POWER.set(Nxp88w8997::power_line().ok_or("no power line")?);
-        msleep(OFF_MS);
-        Ok(Chip { chip: Nxp88w8997::open()?, hci: None })
+    /// Takes the chip, which is off since the kernel's start.
+    pub fn open(bi40x: bool) -> Result<Chip, String> {
+        let line = if bi40x { Nxp88w8997::power_line() } else { Rtl8723ds::power_line() };
+        let _ = POWER.set(line.ok_or("no power line")?);
+        let chip: Box<dyn Module> = if bi40x { Box::new(Nxp88w8997::open()?) } else { Box::new(Rtl8723ds::open()?) };
+        Ok(Chip { chip, hci: None })
     }
 
     /// The kernel's number for the chip, once it runs.

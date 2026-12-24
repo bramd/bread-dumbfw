@@ -325,6 +325,15 @@ pub fn bluetooth_detach(tty: &File) -> io::Result<()> {
     set_line_discipline(tty, 0)
 }
 
+/// Gives a device to its driver, or takes it back.
+pub fn bind(driver: &str, device: &str, on: bool) -> io::Result<()> {
+    let dir = format!("/sys/bus/platform/drivers/{driver}");
+    if std::path::Path::new(&format!("{dir}/{device}")).exists() == on {
+        return Ok(());
+    }
+    crate::write_file(&format!("{dir}/{}", if on { "bind" } else { "unbind" }), device)
+}
+
 // GPIO character device, v2 uAPI (linux/gpio.h).
 #[repr(C)]
 struct GpioChipInfo {

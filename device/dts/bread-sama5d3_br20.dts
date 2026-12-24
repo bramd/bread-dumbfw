@@ -60,7 +60,7 @@
 &braille_display { cell-count = <20>; };
 
 &pinctrl {
-	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &dumbfw_revision_pins>;
+	pinctrl-0 = <&dumbfw_common_pins &dumbfw_charger_pins &dumbfw_quiet_pins &dumbfw_revision_pins &bluetooth_pins>;
 
 	dumbfw {
 		dumbfw_volume_pins: dumbfw-volume-pins {

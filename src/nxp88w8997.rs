@@ -3,7 +3,7 @@
 //! over SDIO (radio.rs), which takes 3 s, 2 of which the firmware needs to start. Then the
 //! kernel gets the serial port.
 
-use crate::bluetooth::set_power;
+use crate::bluetooth::{set_power, Module};
 use crate::hci::{self, Hci};
 use crate::radio::{self, Image, Radio, Tty, Uart};
 use crate::{msleep, say, sys};
@@ -37,9 +37,10 @@ impl Nxp88w8997 {
         let uart = Tty::open(radio::PORT).map_err(|e| format!("{}: {e}", radio::PORT))?;
         Ok(Self { uart, _power_down: power_down, attached: false })
     }
+}
 
-    /// Switches the chip on, and returns the kernel's number for it.
-    pub fn start(&mut self) -> Result<u16, String> {
+impl Module for Nxp88w8997 {
+    fn start(&mut self) -> Result<u16, String> {
         let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         self.uart.mode(radio::FAST, true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
@@ -72,8 +73,7 @@ impl Nxp88w8997 {
         Ok(sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))? as u16)
     }
 
-    /// Takes the chip back from the kernel, before its power goes off.
-    pub fn release(&mut self) {
+    fn release(&mut self) {
         if std::mem::take(&mut self.attached) {
             if let Err(e) = sys::bluetooth_detach(self.uart.file()) {
                 say!("bluetooth: detach: {e}");
