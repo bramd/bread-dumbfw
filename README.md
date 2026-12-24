@@ -20,7 +20,7 @@ What is here:
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
-| `src/bluetooth.rs` | Bluetooth on and off in the firmware: power, firmware, kernel stack | In QEMU with a simulated chip |
+| `src/bluetooth.rs`, `src/nxp88w8997.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip | `cargo test` for trying again and the power cut; in QEMU with a simulated chip |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |

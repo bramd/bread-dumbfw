@@ -18,6 +18,7 @@ pub mod keys;
 pub mod linklog;
 pub mod messages;
 pub mod model;
+mod nxp88w8997;
 pub mod partition;
 pub mod power_test;
 pub mod radio;

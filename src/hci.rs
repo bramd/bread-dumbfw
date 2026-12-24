@@ -203,15 +203,21 @@ pub fn found_devices(code: u8, data: &[u8]) -> Vec<Found> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io;
 
     /// Answers each command with the next canned bytes.
-    struct Canned {
+    pub struct Canned {
         answers: VecDeque<Vec<u8>>,
         out: VecDeque<u8>,
-        sent: Vec<Vec<u8>>,
+        pub sent: Vec<Vec<u8>>,
+    }
+
+    impl Canned {
+        pub fn new<const N: usize>(answers: [Vec<u8>; N]) -> Self {
+            Canned { answers: answers.into(), out: VecDeque::new(), sent: vec![] }
+        }
     }
 
     impl Uart for Canned {
@@ -244,7 +250,7 @@ mod tests {
             vec![4, 0x0f, 4, 0, 1, 0x01, 0x04],
             vec![2, 1, 0, 2, 0, 7, 7, 4, 0x0e, 4, 1, 0x0f, 0xfc, 0x01],
         ];
-        let mut port = Canned { answers: answers.into(), out: VecDeque::new(), sent: vec![] };
+        let mut port = Canned::new(answers);
         let mut hci = Hci::new(&mut port);
         assert_eq!(hci.command(op::READ_VERSION, &[]).unwrap(), [9, 8]);
         assert_eq!(hci.skipped, 2);
