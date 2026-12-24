@@ -9,12 +9,13 @@ use super::*;
 const STARTING: f64 = 10.0;
 
 impl Shared {
-    /// Soon, so that going past a few slots writes once. Without Bluetooth there is no choice.
+    /// Soon, so that going past a few slots writes once.
     pub(super) fn save_hosts(&mut self) {
         self.save_hosts_after(2.0);
     }
 
-    pub(super) fn save_hosts_after(&mut self, wait: f64) {
+    /// Without Bluetooth there is no choice to save.
+    fn save_hosts_after(&mut self, wait: f64) {
         if self.bluetooth.on.is_some() {
             self.saving.after(now(), wait);
         }
@@ -32,9 +33,10 @@ impl Shared {
 /// When the slots are to be written, and what is known of the file.
 pub(super) struct Saving {
     due: Option<f64>,
-    /// As read at boot or last saved: the same again isn't written. None when unknown.
+    /// As read at boot or last saved: the same again isn't written. None when unknown, also
+    /// while it is being written.
     on_disk: Option<String>,
-    /// Until the file is being written.
+    /// Until the file has it.
     unsaved: bool,
     /// Saves that failed in a row: only the first one shows.
     failures: u32,
@@ -75,7 +77,9 @@ impl Saving {
         same
     }
 
-    fn saved(&mut self, text: String) {
+    /// `now`: what it is by now, when that changed meanwhile.
+    fn saved(&mut self, text: String, now: &str) {
+        self.unsaved = text != now;
         (self.on_disk, self.failures) = (Some(text), 0);
     }
 
@@ -114,9 +118,6 @@ pub(super) fn load() {
 pub(super) fn save() {
     let name = {
         let mut st = fw().state.lock().unwrap();
-        if st.saving.unreadable {
-            return say("slots: not saved, the file couldn't be read at boot");
-        }
         // Back where it was, as after going round with the volume keys: no write at all,
         // which would also replay the journal of a partition stock left unclean.
         let text = st.hosts.to_text();
@@ -128,7 +129,7 @@ pub(super) fn save() {
     let mut written = String::new();
     let saved = hosts::save(settings::PART, || {
         let mut st = fw().state.lock().unwrap();
-        st.saving.unsaved = false;
+        st.saving.on_disk = None;
         written = st.hosts.to_text();
         written.clone()
     });
@@ -136,7 +137,8 @@ pub(super) fn save() {
     match saved {
         Ok(()) => {
             say!("slots: saved, {name} active");
-            st.saving.saved(written);
+            let text = st.hosts.to_text();
+            st.saving.saved(written, &text);
         }
         Err(e) => {
             // Again later, and at the latest before a reboot or power-off. Shown once: a
@@ -180,12 +182,7 @@ pub(super) fn to_usb() {
 /// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. With
 /// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
 /// `cable_at_start` is unknown while the cable can't be read.
-pub(super) fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
-    let bluetooth = fw().state.lock().unwrap().settings.bluetooth;
-    may_take_over(since_ready, cable_at_start, bluetooth)
-}
-
-fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
+pub(super) fn usb_may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
     !bluetooth || cable_at_start == Some(false) || since_ready >= STARTING
 }
 
@@ -205,8 +202,10 @@ mod tests {
         assert!(saving.take_due(13.0) && !saving.take_due(14.0));
         // Until it is written: a reboot meanwhile still saves.
         assert!(saving.unsaved());
-        saving.saved("new".into());
-        assert!(!saving.unchanged("other"));
+        saving.saved("new".into(), "newer");
+        assert!(saving.unsaved());
+        saving.saved("new".into(), "new");
+        assert!(!saving.unsaved() && !saving.unchanged("other"));
         saving.after(20.0, 2.0);
         assert!(saving.unchanged("new") && !saving.unsaved());
     }
@@ -214,7 +213,7 @@ mod tests {
     #[test]
     fn a_failed_save_comes_again_later() {
         let mut saving = Saving::default();
-        saving.saved("old".into());
+        saving.saved("old".into(), "old");
         let mut waits = Vec::new();
         for _ in 0..6 {
             waits.push(saving.failed(100.0));
@@ -228,7 +227,7 @@ mod tests {
         saving.after(200.0, 2.0);
         saving.failed(200.0);
         assert_eq!(saving.due_at(), 202.0);
-        saving.saved("new".into());
+        saving.saved("new".into(), "new");
         assert_eq!(saving.failed(300.0), 30.0);
     }
 
@@ -251,7 +250,8 @@ mod tests {
         state().bluetooth.on = Some(true);
         let began = now();
         select(Target::Slot(1), 3.0);
-        assert!(state().saving.due_at() >= began + 5.0, "not while going past slots");
+        let due = state().saving.due_at();
+        assert!((began + 5.0..began + 60.0).contains(&due), "not while going past slots");
         assert_eq!((active(), now_shown()), (Target::Slot(1), "bt2: empty".into()));
         assert!(state().saving.unsaved());
         // Again: its device is called again, and there is nothing new to save.
@@ -267,11 +267,11 @@ mod tests {
     #[test]
     fn usb_take_over() {
         // Bluetooth on: a PC there from the start waits for the slot's device.
-        assert!(!may_take_over(3.0, Some(true), true));
-        assert!(!may_take_over(3.0, None, true));
-        assert!(may_take_over(11.0, Some(true), true));
+        assert!(!usb_may_take_over(3.0, Some(true), true));
+        assert!(!usb_may_take_over(3.0, None, true));
+        assert!(usb_may_take_over(11.0, Some(true), true));
         // Plugged in later, or with Bluetooth off: at once.
-        assert!(may_take_over(3.0, Some(false), true));
-        assert!(may_take_over(3.0, Some(true), false));
+        assert!(usb_may_take_over(3.0, Some(false), true));
+        assert!(usb_may_take_over(3.0, Some(true), false));
     }
 }

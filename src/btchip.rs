@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Switches Bluetooth on and off for real. On, the chip gets power, its own file starts it
-//! (nxp88w8997.rs or rtl8723ds.rs), and the kernel's Bluetooth stack takes over. Off, the chip loses its power
-//! again: an idle chip with firmware still draws current. `bthid` does the connections.
+//! What both Bluetooth chips share. On, the chip gets power, its own file starts it
+//! (nxp88w8997.rs or rtl8723ds.rs), and the kernel's Bluetooth stack takes over. Off, it loses
+//! its power again: an idle chip with firmware still draws current. `bthid` does the
+//! connections.
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 

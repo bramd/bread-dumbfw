@@ -97,7 +97,7 @@ fn tells_user(work: Option<ChipWork>) -> bool {
     work.is_none_or(|w| w.by == By::User)
 }
 
-/// Runs `work` with the chip, one at a time.
+/// Runs `work` with the chip. The caller checks that it is not busy; the power test does not.
 pub(super) fn with_chip(st: &mut Shared, busy: &'static str, by: By, work: impl FnOnce() + Send + 'static) {
     st.bluetooth.busy = Some(ChipWork { text: busy, by });
     std::thread::spawn(move || {
@@ -134,26 +134,22 @@ pub(super) fn set(on: bool) {
     if st.bluetooth.on == Some(on) {
         return st.notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
     }
-    if on {
-        return with_chip(&mut st, messages::BLUETOOTH_STARTING, By::User, || {
-            message(messages::BLUETOOTH_STARTING, 60.0);
-            if !switch(true) {
-                return notice(messages::BLUETOOTH_FAILED);
-            }
-            fw().state.lock().unwrap().settings.bluetooth = true;
-            notice(messages::BLUETOOTH_ON);
-            cue(true);
-            save(settings::BLUETOOTH, |s| s.bluetooth);
-        });
-    }
-    with_chip(&mut st, messages::BLUETOOTH_STOPPING, By::User, || {
-        if !switch(false) {
+    let busy = if on { messages::BLUETOOTH_STARTING } else { messages::BLUETOOTH_STOPPING };
+    with_chip(&mut st, busy, By::User, move || {
+        if on {
+            message(busy, 60.0);
+        }
+        if !switch(on) {
             return notice(messages::BLUETOOTH_FAILED);
         }
-        fw().state.lock().unwrap().settings.bluetooth = false;
-        slots::to_usb();
-        notice(messages::BLUETOOTH_OFF);
-        cue(false);
+        fw().state.lock().unwrap().settings.bluetooth = on;
+        if !on {
+            slots::to_usb();
+        }
+        notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
+        // Not at the start or around deep sleep.
+        fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
+        wake_main();
         save(settings::BLUETOOTH, |s| s.bluetooth);
     });
 }
@@ -220,12 +216,6 @@ pub(super) fn show_connection() {
         }
     }
     fw().state.lock().unwrap().details(&facts);
-}
-
-/// Heard only when the user switches Bluetooth, not at the start or around deep sleep.
-fn cue(on: bool) {
-    fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
-    wake_main();
 }
 
 impl Shared {
@@ -563,6 +553,28 @@ mod tests {
         }
     }
 
+    /// Until the thread that has the chip is done.
+    fn wait_for_chip() {
+        for _ in 0..500 {
+            if state().bluetooth.busy.is_none() {
+                return;
+            }
+            msleep(10);
+        }
+        panic!("the chip stays busy");
+    }
+
+    #[test]
+    fn switching_on_fails() {
+        let _firmware = firmware();
+        state().bluetooth.on = Some(false);
+        state().settings.bluetooth = false;
+        set(true); // there is no chip
+        wait_for_chip();
+        assert_eq!((now_shown(), cues()), (messages::BLUETOOTH_FAILED.into(), vec![]));
+        assert!(!state().settings.bluetooth);
+    }
+
     #[test]
     fn off_for_deep_sleep() {
         let _firmware = firmware();
@@ -575,5 +587,13 @@ mod tests {
             assert_eq!((st.bluetooth.on, st.bluetooth.busy.is_none(), st.bluetooth.after_sleep), (Some(false), true, true));
             assert!(!st.hosts.connected(Target::Slot(0)));
         }
+        // Back once, and not while something else has the chip.
+        for (busy, still) in [(true, true), (false, false)] {
+            state().bluetooth.busy = busy.then_some(ChipWork { text: "", by: By::Firmware });
+            state().bluetooth_back();
+            assert_eq!(state().bluetooth.after_sleep, still);
+        }
+        wait_for_chip();
+        assert_eq!(now_shown(), messages::BLUETOOTH_FAILED);
     }
 }

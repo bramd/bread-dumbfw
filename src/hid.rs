@@ -5,7 +5,7 @@
 
 use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, MEDIA, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
 
-pub const REP_CAPS: u8 = 1;
+const REP_CAPS: u8 = 1;
 pub const REP_SETTINGS: u8 = 2;
 pub const REP_CONFIG: u8 = 3;
 pub const REP_KEYS: u8 = 4;
@@ -25,7 +25,7 @@ pub const REP_KEYBOARD: u8 = 0x10;
 /// Its volume keys.
 pub const REP_MEDIA: u8 = 0x11;
 /// The feature report's identifier, without the ID byte.
-pub const IDENTIFIER_SIZE: usize = 16;
+const IDENTIFIER_SIZE: usize = 16;
 
 /// The HID protocol a host speaks. Both are offered at once, HumanWare's and the standard
 /// braille display (usage page 0x41), as stock 2.6 does; a host's keys go out in the one
@@ -264,7 +264,7 @@ pub fn screen_reader(identifier: &[u8]) -> &'static str {
 }
 
 /// Field layout from BRLTTY's HW_CapabilitiesReport; version digits are ASCII.
-pub fn caps_report(cells: usize) -> [u8; CAPS_SIZE] {
+fn caps_report(cells: usize) -> [u8; CAPS_SIZE] {
     let mut r = [0u8; CAPS_SIZE];
     r[0] = REP_CAPS;
     r[1..3].copy_from_slice(b"EN");
@@ -432,21 +432,19 @@ mod tests {
         for code in [2, KEYBOARD + 4, *MEDIA.start()] {
             pressed[usize::from(code)] = 1;
         }
-        let ask = |kind, id, keyboard| requested(kind, id, &pressed, 20, keyboard);
         let mut identifier = vec![0; 1 + IDENTIFIER_SIZE];
         identifier[0] = REP_STANDARD;
-        for (kind, id, report) in [
-            (3, REP_CAPS, caps_report(20).to_vec()),
-            (1, REP_KEYS, keys_report(&pressed).to_vec()),
-            (1, REP_STANDARD, standard_keys_report(&pressed, 20)),
-            (1, REP_KEYBOARD, keyboard_report(&pressed)),
-            (1, REP_MEDIA, media_report(&pressed)),
-            (3, REP_STANDARD, identifier),
-        ] {
-            assert_eq!(ask(kind, id, true), Some(report));
-        }
-        for (kind, id, keyboard) in [(1, REP_KEYBOARD, false), (1, REP_MEDIA, false), (1, REP_CAPS, true), (3, REP_KEYS, true), (2, REP_CELLS, true)] {
-            assert_eq!(ask(kind, id, keyboard), None);
+        for (cells, keyboard) in [(20, false), (40, true)] {
+            let ask = |kind, id| requested(kind, id, &pressed, cells, keyboard);
+            assert_eq!(ask(3, REP_CAPS), Some(caps_report(cells).to_vec()));
+            assert_eq!(ask(1, REP_KEYS), Some(keys_report(&pressed).to_vec()));
+            assert_eq!(ask(1, REP_STANDARD), Some(standard_keys_report(&pressed, cells)));
+            assert_eq!(ask(3, REP_STANDARD), Some(identifier.clone()));
+            assert_eq!(ask(1, REP_KEYBOARD), keyboard.then(|| keyboard_report(&pressed)));
+            assert_eq!(ask(1, REP_MEDIA), keyboard.then(|| media_report(&pressed)));
+            for (kind, id) in [(1, REP_CAPS), (3, REP_KEYS), (2, REP_CELLS)] {
+                assert_eq!(ask(kind, id), None);
+            }
         }
     }
 

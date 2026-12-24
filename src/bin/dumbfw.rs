@@ -2,19 +2,16 @@
 //! Dumb firmware: makes the reader a USB and Bluetooth HID braille display speaking HumanWare's
 //! HID protocol, as BRLTTY's "hw" driver and NVDA's brailliantB driver expect it.
 //!
-//! The HID function is on FunctionFS, not the kernel's f_hid: the drivers send cells with
-//! SET_REPORT and need an OUT endpoint, and f_hid (6.6) stalls SET_REPORT when there is one.
-//!
 //! As PID 1 on the reader it also does the init duties; as a normal program (the QEMU test)
 //! it only bridges the gadget.
 
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
 use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::btchip;
+use dumbfw::bthid;
 use dumbfw::charging::{self, Charge, ChargerChip};
 use dumbfw::rt9428::{self, Rt9428};
 use dumbfw::tusb320::{self, Tusb320};
-use dumbfw::bthid;
 use dumbfw::hosts::{self, Hosts, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::messages::{self, Message};
@@ -47,7 +44,6 @@ const SLEEP_TEST: &str = "dumbfw-sleep-test";
 const SLEEP_TEST_AFTER: f64 = 20.0;
 /// An empty battery is read again this much later, and the reader switches off if it still is.
 const EMPTY_AGAIN: f64 = 10.0;
-
 
 struct Model {
     eeprom: &'static str, // the name in model.rs
@@ -200,35 +196,6 @@ impl Shared {
         }
     }
 
-    /// For the PC on USB; with a slot in use that all are up. Nothing while the bus is suspended:
-    /// the kernel would take the report but might never send it, nor any later.
-    fn send_usb_keys(&mut self) {
-        if self.hosts.connected(Target::Usb) && !self.usb_asleep {
-            let _ = fw().braille.send(self.usb_keys_report());
-            if let Some(keyboard) = &fw().keyboard {
-                let _ = keyboard.send(hid::keyboard_report(&self.usb_keys()));
-                let _ = fw().media.send(hid::media_report(&self.usb_keys()));
-            }
-        }
-    }
-
-    fn note_usb_asleep(&mut self, asleep: bool) {
-        if std::mem::replace(&mut self.usb_asleep, asleep) != asleep {
-            say_seldom!("usb: bus {}", if asleep { "suspended" } else { "resumed" });
-            self.send_usb_keys(); // a key released meanwhile
-        }
-    }
-
-    /// The keys report for the PC on USB, as it may know them, in its protocol.
-    fn usb_keys_report(&self) -> Vec<u8> {
-        hid::keys_in(self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare), &self.usb_keys(), cells())
-    }
-
-    /// The keys as the PC on USB may know them.
-    fn usb_keys(&self) -> [u8; 256] {
-        if self.hosts.active() == Target::Usb { self.pressed } else { [0; 256] }
-    }
-
     fn notice(&mut self, text: &str) {
         self.put_message(Message::notice(text, now()));
         say!("shown: {text}");
@@ -372,8 +339,8 @@ fn usbc_to_stock() {
     }
 }
 
-/// Before a reboot or power-off.
-/// The watchdog is fed between the steps: together they can take longer than its 30 s.
+/// Before a reboot or power-off. The watchdog is fed between the steps: together they can take
+/// longer than its 30 s.
 fn finish_up() {
     feed_watchdog();
     within(2, "USB-C", usbc_to_stock);
@@ -475,8 +442,7 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
     }
 }
 
-/// The keys' way into the firmware: each call takes the lock once, as before the keys
-/// had their own file, and none is held across another call.
+/// The keys' way into the firmware.
 struct Real;
 
 impl Firmware for Real {
@@ -733,7 +699,11 @@ fn test_deep_sleep(gauge: Option<&Rt9428>) {
     let slept = suspend::suspend(60);
     feed_watchdog();
     say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
-    fw().state.lock().unwrap().shown = None;
+    {
+        let mut st = fw().state.lock().unwrap();
+        st.sleep.back(now());
+        st.shown = None;
+    }
     save("after the sleep test");
     notice(if slept.is_ok() { messages::SLEEP_TEST_OK } else { messages::SLEEP_TEST_FAILED });
 }
@@ -1121,8 +1091,9 @@ fn main() {
                     let mut st = fw().state.lock().unwrap();
                     st.usb_asleep = false;
                     if !st.hosts.connected(Target::Usb) {
+                        let bluetooth = st.settings.bluetooth;
                         drop(st); // set_usb takes the lock itself
-                        keys.set_usb(&mut Real, true, slots::usb_takes_over(now() - ready, cable_at_start));
+                        keys.set_usb(&mut Real, true, slots::usb_may_take_over(now() - ready, cable_at_start, bluetooth));
                         st = fw().state.lock().unwrap();
                     }
                     st.send_usb_keys(); // a report from before may still have been waiting

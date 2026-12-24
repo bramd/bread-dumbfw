@@ -21,7 +21,7 @@ What is here:
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
-| `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
+| `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | What both Bluetooth chips share: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
 | `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
@@ -546,8 +546,8 @@ services they ask for.
   - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
   - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
     Bluetooth works without it.
-- **Bluetooth on the BI 40X:** `src/btchip.rs` uses the kernel's stack without BlueZ's daemon, with
-  Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
+- **Bluetooth on the BI 40X:** `src/nxp88w8997.rs`, with Laird's firmware 5.5.59.5, which
+  `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
     Off ends the links properly, then cuts the chip's power.

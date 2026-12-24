@@ -1,12 +1,41 @@
 // SPDX-License-Identifier: MIT
 //! The USB side: the HID gadget on FunctionFS, its control requests and its two endpoints.
 //! Reports from the host go to `handle_output`, as those from Bluetooth hosts.
+//!
+//! On FunctionFS, not the kernel's f_hid: the drivers send cells with SET_REPORT and need an
+//! OUT endpoint, and f_hid (6.6) stalls SET_REPORT when there is one.
 
 use super::*;
 use dumbfw::sys::raw_write;
 
 const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
 const FFS: &str = "/dev/ffs-hid";
+
+impl Shared {
+    /// For the PC on USB; with a slot in use that all are up. Nothing while the bus is suspended:
+    /// the kernel would take the report but might never send it, nor any later.
+    pub(super) fn send_usb_keys(&mut self) {
+        if self.hosts.connected(Target::Usb) && !self.usb_asleep {
+            let _ = fw().braille.send(hid::keys_in(self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare), &self.usb_keys(), cells()));
+            if let Some(keyboard) = &fw().keyboard {
+                let _ = keyboard.send(hid::keyboard_report(&self.usb_keys()));
+                let _ = fw().media.send(hid::media_report(&self.usb_keys()));
+            }
+        }
+    }
+
+    pub(super) fn note_usb_asleep(&mut self, asleep: bool) {
+        if std::mem::replace(&mut self.usb_asleep, asleep) != asleep {
+            say_seldom!("usb: bus {}", if asleep { "suspended" } else { "resumed" });
+            self.send_usb_keys(); // a key released meanwhile
+        }
+    }
+
+    /// The keys as the PC on USB may know them.
+    fn usb_keys(&self) -> [u8; 256] {
+        if self.hosts.active() == Target::Usb { self.pressed } else { [0; 256] }
+    }
+}
 
 fn put(dir: &str, name: &str, value: &str) -> Option<()> {
     let path = format!("{dir}/{name}");
@@ -58,7 +87,7 @@ fn setup_gadget(m: &Model) -> Option<File> {
             return None;
         }
     }
-    let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).ok()?;
+    let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).map_err(|e| say!("cannot open ep0: {e}")).ok()?;
     let descs = hid::ffs_descriptors(fw().report_desc.len(), fw().keyboard.is_some());
     let strs = hid::ffs_strings();
     if raw_write(&ep0, &descs).ok() != Some(descs.len()) || raw_write(&ep0, &strs).ok() != Some(strs.len()) {
@@ -83,27 +112,18 @@ pub(super) enum Event {
     Asleep(bool),
 }
 
-/// From FunctionFS's number for it.
-fn event(kind: u8) -> Option<Event> {
-    match kind {
-        2 => Some(Event::Connected),    // ENABLE
-        3 => Some(Event::Disconnected), // DISABLE
-        5 => Some(Event::Asleep(true)), // SUSPEND
-        6 => Some(Event::Asleep(false)), // RESUME
-        _ => None,
-    }
-}
-
 /// Answers the control requests that are waiting and passes on the rest, all in order.
 pub(super) fn handle_events(ep0: &File, mut on: impl FnMut(Event)) {
-    const SETUP: u8 = 4;
     let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
     let n = raw_read(ep0, &mut buf).unwrap_or(0);
     for ev in buf[..n].chunks_exact(12) {
-        if ev[8] == SETUP {
-            handle_setup(ep0, &ev[..8]);
-        } else if let Some(event) = event(ev[8]) {
-            on(event);
+        match ev[8] {
+            2 => on(Event::Connected),    // ENABLE
+            3 => on(Event::Disconnected), // DISABLE
+            4 => handle_setup(ep0, &ev[..8]),
+            5 => on(Event::Asleep(true)),  // SUSPEND
+            6 => on(Event::Asleep(false)), // RESUME
+            _ => {}
         }
     }
 }
@@ -177,7 +197,6 @@ fn out_thread() {
 
 /// Writes block until the host polls, so they live here and not in the main loop.
 fn in_thread(n: u32, reports: mpsc::Receiver<Vec<u8>>) {
-    // If USB didn't come up, no keys go out that way.
     match open_ep(n) {
         Some(ep) => send_keys(reports, |r| raw_write(&ep, r).ok() == Some(r.len())),
         None => say!("usb: no endpoint {n}"),
@@ -189,7 +208,7 @@ fn in_thread(n: u32, reports: mpsc::Receiver<Vec<u8>>) {
 fn send_keys(reports: mpsc::Receiver<Vec<u8>>, mut write: impl FnMut(&[u8]) -> bool) {
     let (mut last, mut piled_up) = (Vec::new(), false);
     while let Ok(mut r) = reports.recv() {
-        if piled_up {
+        if std::mem::take(&mut piled_up) {
             r = reports.try_iter().last().unwrap_or(r);
         }
         if r != last {
@@ -223,9 +242,45 @@ mod tests {
     }
 
     #[test]
-    fn events_of_functionfs() {
-        assert_eq!([2, 3, 5, 6].map(event), [Event::Connected, Event::Disconnected, Event::Asleep(true), Event::Asleep(false)].map(Some));
-        assert_eq!([0, 1, 4, 7].map(event), [None, None, None, None]); // BIND, UNBIND, SETUP, unknown
+    fn events_and_control_requests() {
+        use std::io::Read;
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let (mut kernel, ep0) = UnixStream::pair().unwrap();
+        let ep0 = File::from(OwnedFd::from(ep0));
+        let mut seen = Vec::new();
+        // BIND, ENABLE, a request for 8 bytes of the keyboard's descriptor, SUSPEND; then the rest.
+        let get_descriptor = [0x81, 0x06, 0, 0x22, 1, 0, 8, 0];
+        for kinds in [&[0u8, 2, 4, 5][..], &[6, 3, 1]] {
+            let events: Vec<u8> = kinds.iter().flat_map(|&kind| [&get_descriptor[..], &[kind, 0, 0, 0]].concat()).collect();
+            kernel.write_all(&events).unwrap();
+            handle_events(&ep0, |event| seen.push(event));
+        }
+        assert_eq!(seen, [Event::Connected, Event::Asleep(true), Event::Asleep(false), Event::Disconnected]);
+        drop(ep0);
+        let mut reply = Vec::new();
+        kernel.read_to_end(&mut reply).unwrap();
+        assert_eq!(reply, hid::KEYBOARD_DESCRIPTOR[..8]);
+    }
+
+    /// The pile ended in what the host had already: nothing is left of it.
+    #[test]
+    fn a_press_after_a_pile_goes_too() {
+        let (sender, reports) = mpsc::channel();
+        [1, 2, 1].into_iter().for_each(|r| sender.send(vec![r]).unwrap());
+        let later = std::thread::spawn(move || {
+            msleep(1500);
+            [3, 1].into_iter().for_each(|r| sender.send(vec![r]).unwrap());
+        });
+        let mut done = Vec::new();
+        send_keys(reports, |r| {
+            done.push(r[0]);
+            if done.len() == 1 {
+                msleep(600);
+            }
+            true
+        });
+        later.join().unwrap();
+        assert_eq!(done, [1, 3, 1]);
     }
 
     #[test]
