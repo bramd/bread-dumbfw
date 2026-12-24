@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Service discovery: tells a Bluetooth host that this is a HID braille display. The records
 //! have what stock's have, so that a host sees the same device under either firmware, and
-//! one more: that it runs on a battery.
+//! two things more: that it runs on a battery, and the Mantis's volume keys.
 
 use crate::hid;
 

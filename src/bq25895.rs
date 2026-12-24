@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The BI 40X's charger, a TI BQ25895 on I2C1 at 0x6a, kept as stock's kernel driver keeps
+//! The BI 40X's charger, a TI BQ25895 on I2C0 at 0x6a, kept as stock's kernel driver keeps
 //! it: the values from stock's device tree, and the input current that the USB-C port's
 //! TUSB320 says the source offers. A reset of the chip (its own, or a battery cut) brings
 //! back its defaults: 4.208 V, and the input limit from its own D+/D- detection, 500 mA at a

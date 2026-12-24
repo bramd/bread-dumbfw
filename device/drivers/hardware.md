@@ -1,7 +1,7 @@
 # Recovery hardware interfaces
 
 The drivers and helpers use upstream Linux and the sources in this directory.
-See [NOTICE.md](../../NOTICE.md) for their licenses. Vendor firmware and device
+See [README.md](README.md) for their licenses. Vendor firmware and device
 trees were used to identify interfaces, not as build inputs.
 
 Recovery boot, keypad, and braille display operation have been tested on NLS

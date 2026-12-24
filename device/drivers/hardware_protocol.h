@@ -27,7 +27,7 @@ static inline int bread_frame(const unsigned char *src, unsigned int length,
     return cells * stride;
 }
 
-/* The key that confirms an upgrade; the firmware reads the rest as scans. */
+/* Dot 8 or Enter: held, the way back to stock where Home is not known. */
 static inline unsigned int bread_confirm_code(unsigned int model,
                                                unsigned int scan)
 {

@@ -28,7 +28,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&dumbfw_gauge_pins>;
 
-		/* Low for an alert, until that is cleared. Not used yet: see `battery` in dumbfw.rs. */
+		/* Low for an alert, until that is cleared. Not used yet: see src/rt9428.rs. */
 		fuel-gauge {
 			label = "fuel gauge";
 			linux,code = <KEY_PROG1>;

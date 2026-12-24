@@ -629,7 +629,7 @@ services they ask for.
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
     read is in it.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
-- **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings: the RT5640
+- **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
   ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
@@ -673,7 +673,7 @@ services they ask for.
 
 Known limits:
 - What is typed while a USB host reads no reports is lost: it then gets only the latest state.
-- Only tested on the BI 40X.
+- Only tested on the BI 40X and a BI 20X, and a little on a Mantis Q40.
 - BRLTTY is not tested on a real Linux host.
 
 ### The firmware's own keys
@@ -690,7 +690,7 @@ under **Home, volume and power** above.
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
+| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick (not yet) |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
@@ -760,7 +760,7 @@ Chosen:
   `let_ram_sleep` in `src/sys.rs` sets this once, at the start. A restart clears it; the
   kernel restores it after deep sleep.
   - Waking takes about 70 to 85 ns, measured on the BI 40X.
-  - Not measured yet: the power it saves, and deep sleep with this setting.
+  - Not measured yet: the power it saves.
   - Leave `CONFIG_CPU_IDLE` off. On its own it puts the memory in power-down around every idle
     period, without a timeout, and then writes by DMA get lost: in 5 minutes of reading the
     image from the eMMC, 22 of 918 reads had up to 16 bytes of zeros. With this setting

@@ -49,7 +49,7 @@ pub const DISPLAY_DEV: &str = "/sys/class/misc/brailledisplay/device/";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
 /// Our gpio-keys node's label (device/dts/): power, volume and OK buttons.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
-/// The fuel gauge's line and, on the BI 40X, those that wake it from deep sleep, the charger's among them (device/dts/).
+/// The lines of the fuel gauge, the charger and, but for the BI 40X, the cable (device/dts/).
 pub const WAKE_NAME: &str = "dumbfw-wake";
 
 static CELLS: AtomicUsize = AtomicUsize::new(20);

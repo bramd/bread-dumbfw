@@ -230,7 +230,7 @@ fn piezo(cue: Cue) -> io::Result<()> {
     result
 }
 
-/// Controls set before playing, from leaven's unlock-sound.sh.
+/// Controls set before playing, from leaven's unlock-sound.sh, but for the volumes.
 fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
     use Value::*;
     match route {
