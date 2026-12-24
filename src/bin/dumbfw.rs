@@ -19,7 +19,7 @@ use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Power, Switch};
-use dumbfw::{cells, clock, emmc, msleep, now, partition, say, say_seldom, sound, suspend, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, say, say_seldom, sound, suspend, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -29,6 +29,10 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 #[path = "dumbfw/bluetooth.rs"]
 mod bluetooth;
+#[path = "dumbfw/install.rs"]
+mod install;
+#[path = "dumbfw/shutdown.rs"]
+mod shutdown;
 #[path = "dumbfw/slots.rs"]
 mod slots;
 #[path = "dumbfw/usb.rs"]
@@ -333,34 +337,6 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
     }
 }
 
-fn usbc_to_stock() {
-    if let Some(chip) = Tusb320::open() {
-        chip.back_to_port_pin();
-    }
-}
-
-/// Before a reboot or power-off. The watchdog is fed between the steps: together they can take
-/// longer than its 30 s.
-fn finish_up() {
-    feed_watchdog();
-    within(2, "USB-C", usbc_to_stock);
-    within(2, "disconnecting", || {
-        bluetooth::stop();
-        msleep(100);
-    });
-    btchip::cut_power();
-    feed_watchdog();
-    if fw().state.lock().unwrap().saving.unsaved() {
-        within(5, "saving the slots", slots::save);
-    }
-    feed_watchdog();
-    if !partition::close(std::time::Duration::from_secs(5)) {
-        say("a partition is still in use after 5 s");
-    }
-    feed_watchdog();
-    msleep(100); // for the chip to lose its power
-}
-
 /// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 30 s later.
 static WATCHDOG: Mutex<Option<File>> = Mutex::new(None);
 
@@ -602,13 +578,6 @@ fn sound_on() -> bool {
     fw().state.lock().unwrap().settings.sound
 }
 
-/// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
-fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
-    if let Some(r) = route.filter(|_| sound_on()) {
-        within(3, "a sound", move || sound::play_now(r, cue));
-    }
-}
-
 /// Runs `work` and waits for it, but no longer than that; returns whether it was done.
 fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) -> bool {
     let (done, finished) = std::sync::mpsc::channel();
@@ -627,153 +596,6 @@ fn within(seconds: u64, what: &str, work: impl FnOnce() + Send + 'static) -> boo
 fn cells_power_off() -> std::io::Result<()> {
     let what = if dumbfw::any_usb_disk() { "1" } else { "2" };
     dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), what)
-}
-
-/// Voltage and charge as the gauge has them, to measure what the sleep took.
-fn gauge_words(gauge: Option<&Rt9428>) -> String {
-    format!("{:04x?}", gauge.map(|g| [g.voltage(), g.charge()].map(|w| w.unwrap_or(0))).unwrap_or_default())
-}
-
-/// Until power, a cable or the clock wakes the reader. The keypad must be closed.
-fn deep_sleep(gauge: Option<&Rt9428>) {
-    feed_watchdog();
-    let no_sleep = || {
-        // Not over and over: each try takes Bluetooth down.
-        let mut st = fw().state.lock().unwrap();
-        st.sleep.deep_again(3600.0, now());
-        st.bluetooth_back();
-    };
-    if !bluetooth::off_for_sleep() {
-        return no_sleep();
-    }
-    // Again, for the 5 V: a stick may have been in when the cells went off.
-    if let Err(e) = cells_power_off() {
-        say!("cells_off failed: {e}");
-    }
-    let seconds = suspend::sleep_for(fw().state.lock().unwrap().sleep.off_in(now()));
-    say!("deep sleep: gauge {}, up to {seconds} s", gauge_words(gauge));
-    feed_watchdog();
-    let slept = suspend::suspend(seconds);
-    feed_watchdog();
-    say!("deep sleep: gauge {}, slept {slept:?}", gauge_words(gauge));
-    if slept.is_err() {
-        return no_sleep();
-    }
-    fw().state.lock().unwrap().sleep.back(now());
-}
-
-/// Asked by a file on the stick: each part of going to sleep by itself, and then a
-/// minute for real. The log is saved before each, to show where the reader hung.
-fn test_deep_sleep(gauge: Option<&Rt9428>) {
-    let save = |title: &str| {
-        for _ in 0..100 {
-            feed_watchdog();
-            if dumbfw::mount_stick() {
-                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
-                sys::umount(STICK);
-                return sys::sync();
-            }
-            msleep(100);
-        }
-        say("deep sleep test: no stick to save the log on");
-    };
-    if !bluetooth::off_for_sleep() {
-        return notice(messages::SLEEP_TEST_FAILED);
-    }
-    for level in suspend::TESTS {
-        announce(&messages::sleep_test(level));
-        save(&format!("before sleep test {level}"));
-        feed_watchdog();
-        let result = suspend::test(level);
-        say!("deep sleep test: {level}: {result:?}");
-        if result.is_err() {
-            save("after the sleep test");
-            return notice(messages::SLEEP_TEST_FAILED);
-        }
-    }
-    announce(messages::SLEEPING);
-    save("before sleeping");
-    fw().state.lock().unwrap().cells_off();
-    say!("deep sleep test: gauge {}", gauge_words(gauge));
-    feed_watchdog();
-    let slept = suspend::suspend(60);
-    feed_watchdog();
-    say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
-    {
-        let mut st = fw().state.lock().unwrap();
-        st.sleep.back(now());
-        st.shown = None;
-    }
-    save("after the sleep test");
-    notice(if slept.is_ok() { messages::SLEEP_TEST_OK } else { messages::SLEEP_TEST_FAILED });
-}
-
-fn power_off(why: &str, route: Option<sound::Route>) {
-    announce(why);
-    // Heard as soon as the hold counts, so the button can be let go.
-    play_and_wait(route, sound::Cue::PowerOff);
-    finish_up();
-    feed_watchdog();
-    let e = sys::power_off();
-    say!("power off failed ({e}), rebooting instead");
-    sys::reboot();
-}
-
-/// Installs or removes the eMMC boot, as asked by a file on the stick, which is deleted
-/// once done so the next stick boot doesn't repeat it.
-fn emmc_job(t: &str, model: &Model) {
-    // shortcut: BI 40X only, until a tester's model has booted this way.
-    if !model.is_bi40x() {
-        say!("emmc: {t} ignored: only tried on the BI 40X");
-        return notice(messages::ONLY_ON_BI40X);
-    }
-    let install = t == emmc::ON_STICK_INSTALL;
-    announce(if install { messages::INSTALLING } else { messages::REMOVING });
-    match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
-        Ok(()) => {
-            let _ = fs::remove_file(format!("{STICK}/{t}"));
-            say!("emmc: {t} done");
-            notice(if install { messages::INSTALLED } else { messages::REMOVED });
-        }
-        Err(e) => {
-            say!("emmc: {t} failed: {e}");
-            notice(if install { messages::INSTALL_FAILED } else { messages::REMOVE_FAILED });
-        }
-    }
-}
-
-/// Home with volume up, held: installs the stick's image on the eMMC, as
-/// `dumbfw-emmc-install` does, and turns the reader off: the next power-on starts it.
-fn upgrade(model: &Model, route: Option<sound::Route>) {
-    say("emmc: upgrade asked");
-    if !model.is_bi40x() {
-        return notice(messages::ONLY_ON_BI40X);
-    }
-    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
-        return notice(messages::NO_STICK);
-    }
-    announce(messages::CHECKING);
-    let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE)).and_then(|_| {
-        announce(messages::UPGRADING);
-        emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::UPGRADE_FAILED))
-    });
-    sys::umount(STICK);
-    sys::sync();
-    match result {
-        Ok(()) => {
-            say("emmc: upgraded");
-            announce(messages::UPGRADED);
-            for _ in 0..3 {
-                feed_watchdog();
-                msleep(1000);
-            }
-            power_off(messages::UPGRADED, route);
-        }
-        Err((e, shown)) => {
-            say!("emmc: upgrade: {e}");
-            notice(shown);
-        }
-    }
 }
 
 fn pick_model(forced: Option<&str>) -> &'static Model {
@@ -822,7 +644,7 @@ fn main() {
     dumbfw::log_to("dumbfw", !is_reader);
     dumbfw::install_panic_hook(|| {
         btchip::cut_power();
-        usbc_to_stock();
+        shutdown::usbc_to_stock();
     });
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
@@ -923,7 +745,7 @@ fn main() {
         sleep_test = Path::new(&asked).exists() && fs::remove_file(&asked).map_err(|e| say!("{SLEEP_TEST}: {e}")).is_ok();
         trace_if_asked();
         if let Some(t) = emmc::trigger(STICK) {
-            emmc_job(t, model);
+            install::emmc_job(t, model);
         }
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
@@ -1146,8 +968,8 @@ fn main() {
         }
         let held = keys.held(&mut Real, now());
         match held {
-            Some(Held::Upgrade) => upgrade(model, route),
-            Some(Held::PowerOff) if is_reader => power_off(messages::POWER_OFF, route),
+            Some(Held::Upgrade) => install::upgrade(model, route),
+            Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::POWER_OFF, route),
             _ => {}
         }
         {
@@ -1203,7 +1025,7 @@ fn main() {
         let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
-            power_off(messages::POWER_OFF, route);
+            shutdown::power_off(messages::POWER_OFF, route);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
@@ -1214,7 +1036,7 @@ fn main() {
         }
         if is_reader && (exit || no_input) {
             announce(messages::REBOOTING);
-            finish_up();
+            shutdown::finish_up();
             sys::sync();
             sys::reboot();
         }
@@ -1326,7 +1148,7 @@ fn main() {
                 // in a row; not while a cable may be charging it.
                 empty_since = if rt9428::is_empty(raw) && last_attach == 0 { empty_since.or(Some(now())) } else { None };
                 if empty_since.is_some_and(|t| now() - t >= EMPTY_AGAIN) {
-                    power_off(messages::BATTERY_EMPTY, route);
+                    shutdown::power_off(messages::BATTERY_EMPTY, route);
                 }
                 // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
                 if let Some(pin) = &charge_off_pin {
@@ -1426,7 +1248,7 @@ fn main() {
                 power_test = None;
                 // All saved: off, so nobody comes back to an empty battery.
                 if saved {
-                    power_off(messages::POWER_TEST_DONE, route);
+                    shutdown::power_off(messages::POWER_TEST_DONE, route);
                 }
                 power_test_state(None);
                 notice(messages::POWER_TEST_DONE);
@@ -1455,9 +1277,9 @@ fn main() {
                 keys.release_all(&mut Real);
                 if test {
                     sleep_test = false;
-                    test_deep_sleep(gauge.as_ref());
+                    shutdown::test_deep_sleep(gauge.as_ref());
                 } else {
-                    deep_sleep(gauge.as_ref());
+                    shutdown::deep_sleep(gauge.as_ref());
                 }
                 next_house = 0.0;
                 continue;
