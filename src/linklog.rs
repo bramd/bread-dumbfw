@@ -2,12 +2,11 @@
 //! connected: what the chip says about links, and what it knows of them when asked.
 //! Everything comes as text for the log; devices are known by their link's handle.
 
+use crate::btsnoop;
 use crate::hci::op::{READ_ADDRESS, READ_BUFFERS as BUFFER_SIZE, READ_FEATURES as LOCAL_FEATURES, READ_LE_HOST as LE_HOST};
 use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, FLOW_SPEC, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, RSSI, WRITE_PAGE_SCAN_ACTIVITY};
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 
 pub enum Note {
@@ -346,7 +345,7 @@ impl Monitor {
                 continue;
             }
             let p = &buf[6..n];
-            record(h16(&buf, 0), self.device, p, at);
+            btsnoop::record(h16(&buf, 0), self.device, p, at);
             match h16(&buf, 0) {
                 // Disconnection Complete: a new link may get this handle.
                 3 if p.len() >= 5 && p[0] == 0x05 && p[2] == 0 => {
@@ -509,174 +508,8 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
     Ok(Some((n as usize, at.max(0) as u64)))
 }
 
-/// Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick. What is
-/// typed or read stays out: data keeps only its headers, except channel signalling, and so do
-/// commands and events not known to be safe. Keys, PINs, passkeys and names are blanked;
-/// device addresses become 01:00:00:00:00:00, 02:….
-struct Trace {
-    data: Vec<u8>,
-    addresses: Vec<[u8; 6]>,
-    full: bool,
-}
-
-static TRACE: Mutex<Trace> = Mutex::new(Trace::new());
-/// `TRACE_MARKER` was on the stick: the monitor socket is opened and every packet traced.
-static TRACING: AtomicBool = AtomicBool::new(false);
-/// On the stick at boot, or when it goes in later: the trace from then on, until switched off.
-pub const TRACE_MARKER: &str = "dumbfw-hci-trace";
-
-pub fn trace_from_now() {
-    TRACING.store(true, Ordering::Relaxed);
-}
-
-pub fn tracing() -> bool {
-    TRACING.load(Ordering::Relaxed)
-}
-const TRACE_MAX: usize = 8 << 20;
-/// btsnoop counts µs from year 0; the time since boot is kept as it is.
-const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;
-/// More devices than this get one shared stand-in address.
-const ADDRESSES_MAX: usize = 200;
-
-fn record(opcode: u16, device: u16, p: &[u8], at: u64) {
-    TRACE.lock().unwrap_or_else(|e| e.into_inner()).add(opcode, device, p, at);
-}
-
-/// Writes the trace so far to `path`, if there is one.
-pub fn write_trace(path: &str) -> io::Result<()> {
-    let t = TRACE.lock().unwrap_or_else(|e| e.into_inner());
-    if t.data.is_empty() {
-        return Ok(());
-    }
-    let mut f = File::create(path)?;
-    f.write_all(&btsnoop_header())?;
-    f.write_all(&t.data)?;
-    f.sync_all()
-}
-
-fn btsnoop_header() -> Vec<u8> {
-    let mut h = b"btsnoop\0".to_vec();
-    h.extend(1u32.to_be_bytes());
-    h.extend(2001u32.to_be_bytes());
-    h
-}
-
-/// Where a device's address is in a command (opcode, length, parameters) or an event
-/// (code, length, parameters).
-fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
-    let at = match opcode {
-        2 if p.len() >= 3 => match h16(p, 0) {
-            0x0405 | 0x0408 | 0x0409 | 0x040a | 0x040b | 0x040c | 0x040d | 0x040e | 0x0419 | 0x041a | 0x0429 | 0x042a | 0x042b | 0x042c | 0x042d | 0x042e | 0x042f | 0x0430 | 0x0433 | 0x0434 | 0x080b | 0x0c0d | 0x0c12 => 3,
-            _ => return None,
-        },
-        3 if p.len() >= 2 => match p[0] {
-            0x04 | 0x16 | 0x17 | 0x18 | 0x20 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x3b | 0x3c | 0x3d => 2,
-            0x07 | 0x12 | 0x36 => 3,
-            0x03 | 0x2c => 5,
-            // Read BD_ADDR: our own.
-            0x0e if p.len() >= 6 && h16(p, 3) == READ_ADDRESS => 6,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    (p.len() >= at + 6).then_some(at)
-}
-
-/// Events kept whole: they carry no address, key or name.
-const SAFE_EVENTS: [u8; 20] = [0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38, 0x09, 0x0a];
-
-impl Trace {
-    const fn new() -> Trace {
-        Trace { data: Vec::new(), addresses: Vec::new(), full: false }
-    }
-
-    /// How much of a packet may be kept, with its secrets blanked.
-    fn scrub(&mut self, opcode: u16, p: &mut [u8]) -> usize {
-        fn blank(p: &mut [u8], from: usize, to: usize) {
-            let n = p.len();
-            p[from.min(n)..to.min(n)].fill(0);
-        }
-        let mut keep = p.len();
-        match opcode {
-            2 if p.len() >= 3 => {
-                let op = h16(p, 0);
-                match op {
-                    0x040b => blank(p, 9, 25),
-                    0x040d => blank(p, 10, 26),
-                    0x042e => blank(p, 9, 13),
-                    // Stored keys, event filters (with addresses), our name and extended
-                    // inquiry response (with the serial number), LE and vendor commands.
-                    0x0c11 | 0x0c05 | 0x0c13 | 0x0c52 => keep = 3,
-                    _ if op >> 10 == 0x08 || op >> 10 == 0x3f => keep = 3,
-                    _ => {}
-                }
-            }
-            3 if p.len() >= 2 => match p[0] {
-                0x07 => keep = keep.min(9),
-                0x18 => blank(p, 8, 24),
-                0x33 => blank(p, 8, 12),
-                0x3b => blank(p, 8, 12),
-                // Our name read back: the answer's header and status only.
-                0x0e if p.len() >= 6 && h16(p, 3) == 0x0c14 => keep = 6,
-                c if SAFE_EVENTS.contains(&c) || address_at(3, p).is_some() => {}
-                _ => keep = 2,
-            },
-            // Data: the ACL and L2CAP headers; signalling whole.
-            4 | 5 if p.len() >= 4 => {
-                let start = (h16(p, 0) >> 12) & 3 != 1;
-                if !(start && p.len() >= 8 && h16(p, 6) == 1) {
-                    keep = keep.min(if start { 8 } else { 4 });
-                }
-            }
-            _ => keep = 0,
-        }
-        if let Some(i) = address_at(opcode, p) {
-            let a: [u8; 6] = p[i..i + 6].try_into().unwrap();
-            if a != [0; 6] && !self.addresses.contains(&a) {
-                if self.addresses.len() < ADDRESSES_MAX {
-                    self.addresses.push(a);
-                } else {
-                    p[i..i + 6].copy_from_slice(&[0xff, 0, 0, 0, 0, 0]);
-                }
-            }
-        }
-        let p = &mut p[..keep];
-        for (n, a) in self.addresses.iter().enumerate() {
-            let mut i = 0;
-            while i + 6 <= p.len() {
-                if &p[i..i + 6] == a {
-                    p[i..i + 6].copy_from_slice(&[n as u8 + 1, 0, 0, 0, 0, 0]);
-                    i += 6;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        keep
-    }
-
-    fn add(&mut self, opcode: u16, device: u16, packet: &[u8], at: u64) {
-        if !(2..=5).contains(&opcode) || packet.is_empty() || self.full {
-            return;
-        }
-        let mut p = packet.to_vec();
-        let keep = self.scrub(opcode, &mut p);
-        p.truncate(keep);
-        if self.data.len() + p.len() + 24 > TRACE_MAX {
-            self.full = true;
-            return;
-        }
-        let flags = (((device as u32) << 16) | opcode as u32).to_be_bytes();
-        let time = (BTSNOOP_EPOCH + at).to_be_bytes();
-        let (whole, kept) = ((packet.len() as u32).to_be_bytes(), (p.len() as u32).to_be_bytes());
-        for part in [&whole[..], &kept[..], &flags[..], &[0; 4][..], &time[..], &p[..]] {
-            self.data.extend_from_slice(part);
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn text(note: Option<Note>) -> String {
@@ -774,7 +607,7 @@ mod tests {
     }
 
     /// An ACL packet on handle 1 with an L2CAP frame for `cid`.
-    fn acl(cid: u16, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn acl(cid: u16, payload: &[u8]) -> Vec<u8> {
         let mut p = vec![1, 0x20];
         p.extend(((payload.len() + 4) as u16).to_le_bytes());
         p.extend((payload.len() as u16).to_le_bytes());
@@ -837,115 +670,5 @@ mod tests {
         m.acl(false, &acl(1, &[0x06, 4, 4, 0, 0x41, 0, 0x40, 0]), &mut notes);
         assert_eq!(notes.last().unwrap().1, "we close hid interrupt");
         assert!(m.channels.is_empty());
-    }
-
-    const ADDRESS: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-    const KEY: [u8; 16] = [0xab; 16];
-
-    fn contains(hay: &[u8], needle: &[u8]) -> bool {
-        hay.windows(needle.len()).any(|w| w == needle)
-    }
-
-    #[test]
-    fn the_trace_keeps_no_address_key_name_or_text() {
-        let mut t = Trace::new();
-        // Link Key Request Reply: address and key.
-        let mut cmd = vec![0x0b, 0x04, 22];
-        cmd.extend(ADDRESS);
-        cmd.extend(KEY);
-        t.add(2, 0, &cmd, 1);
-        // Link Key Notification: address, key, type.
-        let mut ev = vec![0x18, 23];
-        ev.extend(ADDRESS);
-        ev.extend(KEY);
-        ev.push(4);
-        t.add(3, 0, &ev, 2);
-        // Remote Name Request Complete: status, address, name.
-        let mut name = vec![0x07, 255, 0];
-        name.extend(ADDRESS);
-        name.extend(b"Secret phone");
-        t.add(3, 0, &name, 3);
-        // An address in a command complete, learned before.
-        let mut cc = vec![0x0e, 10, 1, 0x0b, 0x04, 0];
-        cc.extend(ADDRESS);
-        t.add(3, 0, &cc, 4);
-        // An unknown event with an address: header only.
-        let mut inquiry = vec![0x02, 15, 1];
-        inquiry.extend([9, 8, 7, 6, 5, 4]);
-        t.add(3, 0, &inquiry, 5);
-        // LE commands: header only.
-        let mut le = vec![0x0d, 0x20, 25];
-        le.extend([0; 6]);
-        le.extend([9, 8, 7, 6, 5, 4]);
-        t.add(2, 0, &le, 6);
-        // Our own name, with the serial number: written, and read back.
-        let mut named = vec![0x13, 0x0c, 248];
-        named.extend(b"Brailliant BI 40X 12345");
-        t.add(2, 0, &named, 6);
-        let mut eir = vec![0x52, 0x0c, 241, 0, 24, 9];
-        eir.extend(b"Brailliant BI 40X 12345");
-        t.add(2, 0, &eir, 6);
-        let mut read = vec![0x0e, 252, 1, 0x14, 0x0c, 0];
-        read.extend(b"Brailliant BI 40X 12345");
-        t.add(3, 0, &read, 6);
-        // Typed text on the interrupt channel: headers only.
-        t.add(5, 0, &acl(0x40, b"\xa1\x01password"), 7);
-        // Signalling whole.
-        t.add(5, 0, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), 8);
-        assert!(!contains(&t.data, &ADDRESS));
-        assert!(!contains(&t.data, &KEY));
-        assert!(!contains(&t.data, b"Secret"));
-        assert!(!contains(&t.data, b"password"));
-        assert!(!contains(&t.data, b"12345"));
-        assert!(!contains(&t.data, &[9, 8, 7, 6, 5, 4]));
-        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
-        assert!(contains(&t.data, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]));
-    }
-
-    #[test]
-    fn ssp_numeric_comparison_passkey_is_blankable() {
-        let mut t = Trace::new();
-        // User Confirmation Request (0x33) and its sibling User Passkey Notification
-        // (0x3b) both carry a 4-byte passkey after the BD_ADDR, at packet bytes 8..12.
-        // 123456, as the fake chip sends it (vm/fakechip.c).
-        let passkey: [u8; 4] = 123_456u32.to_le_bytes();
-        let mut confirm = vec![0x33, 10];
-        confirm.extend(ADDRESS);
-        confirm.extend(passkey);
-        t.add(3, 0, &confirm, 1);
-        let mut notify = vec![0x3b, 10];
-        notify.extend(ADDRESS);
-        notify.extend(passkey);
-        t.add(3, 0, &notify, 2);
-        // Neither event leaves the passkey in the trace, yet both are kept whole
-        // (header and BD_ADDR slot) with the address replaced by the stand-in.
-        assert!(!contains(&t.data, &passkey), "SSP passkey survived scrubbing");
-        assert!(!contains(&t.data, &ADDRESS));
-        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
-    }
-
-    #[test]
-    fn the_trace_is_btsnoop() {
-        assert_eq!(btsnoop_header(), [b"btsnoop\0".as_slice(), &[0, 0, 0, 1], &[0, 0, 0x07, 0xd1]].concat());
-        let mut t = Trace::new();
-        t.add(5, 3, &acl(0x40, &[1, 2, 3, 4]), 1_500_000);
-        // Original length 12, kept 8, flags: index 3, opcode 5, no drops, time.
-        assert_eq!(&t.data[..16], &[0, 0, 0, 12, 0, 0, 0, 8, 0, 3, 0, 5, 0, 0, 0, 0]);
-        assert_eq!(u64::from_be_bytes(t.data[16..24].try_into().unwrap()), BTSNOOP_EPOCH + 1_500_000);
-        assert_eq!(t.data.len(), 24 + 8);
-        // Nothing for other kinds, or nothing at all.
-        t.add(0, 3, &[1, 2, 3], 0);
-        t.add(3, 3, &[], 0);
-        assert_eq!(t.data.len(), 32);
-    }
-
-    #[test]
-    fn the_trace_stops_when_full() {
-        let mut t = Trace::new();
-        let signal = acl(1, &vec![0; 1000]);
-        while !t.full {
-            t.add(5, 0, &signal, 0);
-        }
-        assert!(t.data.len() <= TRACE_MAX);
     }
 }

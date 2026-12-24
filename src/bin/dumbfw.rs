@@ -805,8 +805,8 @@ fn log_to_stick(title: &str) -> bool {
 
 /// The Bluetooth trace, if the stick asks for it. The marker stays: it asks again each time.
 fn trace_if_asked() {
-    if !dumbfw::linklog::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::linklog::TRACE_MARKER)).exists() {
-        dumbfw::linklog::trace_from_now();
+    if !dumbfw::btsnoop::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::btsnoop::MARKER)).exists() {
+        dumbfw::btsnoop::start();
         say("bluetooth: trace asked for by the stick");
     }
 }
@@ -814,7 +814,7 @@ fn trace_if_asked() {
 fn save_stick_log(path: &str, title: &str) {
     dumbfw::save_log(path, title);
     // Every Bluetooth packet of the session, for Wireshark; a new one each time.
-    let _ = dumbfw::linklog::write_trace(&format!("{STICK}/dumbfw-hci.btsnoop"));
+    let _ = dumbfw::btsnoop::write(&format!("{STICK}/dumbfw-hci.btsnoop"));
 }
 
 fn main() {

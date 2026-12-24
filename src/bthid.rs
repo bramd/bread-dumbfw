@@ -9,7 +9,7 @@ use crate::bluez::{self, ev, op, Listener, Mgmt, PSM_SDP};
 use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
 use crate::hosts::{LinkKey, CONNECTIONS};
 use crate::sdp::{self, Services};
-use crate::{linklog, say, say_seldom, sys};
+use crate::{btsnoop, linklog, say, say_seldom, sys};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -910,7 +910,7 @@ impl Session {
     /// The monitor socket, and counting the packets sent, wake this thread for every packet:
     /// only for a trace.
     fn trace(&mut self) {
-        if !self.monitor_tried && linklog::tracing() {
+        if !self.monitor_tried && btsnoop::tracing() {
             self.monitor_tried = true;
             self.monitor = linklog::Monitor::open(self.mgmt.device()).map_err(|e| say!("bluetooth: no monitor: {e}")).ok();
             say!("bluetooth: trace {}", if self.monitor.is_some() { "on" } else { "failed" });
@@ -1082,7 +1082,7 @@ impl Session {
             links.ask_link(*handle, first);
             let sent = self.diagnosis.sent.iter().find(|s| s.0 == *handle).map_or(0, |s| s.1);
             let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(*handle));
-            let counts = if linklog::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
+            let counts = if btsnoop::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
             self.diagnosis.add(self.reader.label(address), format!("link {handle}{counts}"));
         }
         links.ask_chip();
