@@ -24,7 +24,7 @@ pub fn quiet_ds1337() {
     const CONTROL: u8 = 0x0e;
     const NO_OUTPUT: u8 = 0x04; // INTCN; the clock keeps running
     let chip = sys::i2c_open_shared("i2c@f0014000", 0x68);
-    if chip.is_none_or(|chip| sys::i2c_write_byte(&chip, CONTROL, NO_OUTPUT).is_err()) {
+    if chip.is_some_and(|chip| sys::i2c_write_byte(&chip, CONTROL, NO_OUTPUT).is_err()) {
         say("clock: cannot turn its output off");
     }
 }
