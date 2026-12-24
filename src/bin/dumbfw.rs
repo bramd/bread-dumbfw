@@ -31,6 +31,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
+#[path = "dumbfw/slots.rs"]
+mod slots;
 #[path = "dumbfw/usb.rs"]
 mod usb;
 
@@ -39,9 +41,6 @@ const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
 const KEYMAP_QT40: &str = "/etc/dumbfw/keymap-qt40.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
-/// This long after starting, a PC that was there all along doesn't take over from the
-/// remembered slot.
-const STARTING: f64 = 10.0;
 /// On the stick: try deep sleep, once, this long after starting.
 const SLEEP_TEST: &str = "dumbfw-sleep-test";
 const SLEEP_TEST_AFTER: f64 = 20.0;
@@ -82,11 +81,7 @@ struct Shared {
     cues: Vec<sound::Cue>, // for the main loop to play
     pairing_echo: f64,     // while pairing, when its sound comes again
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
-    hosts_due: Option<f64>, // when to save the slots and which one is active
-    hosts_on_disk: Option<String>, // as read at boot or last saved: the same again isn't written; None when unknown
-    hosts_unsaved: bool,    // until the file is being written
-    hosts_failures: u32,    // saves that failed in a row: only the first one shows
-    hosts_unreadable: bool, // the file was there at boot but couldn't be read: never saved over
+    saving: slots::Saving, // of the slots and which one is active
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     message: Option<Message>,
@@ -115,11 +110,7 @@ impl Shared {
             cues: Vec::new(),
             pairing_echo: f64::INFINITY,
             hosts: Hosts::default(),
-            hosts_due: None,
-            hosts_on_disk: Some(Hosts::default().to_text()),
-            hosts_unsaved: false,
-            hosts_failures: 0,
-            hosts_unreadable: false,
+            saving: slots::Saving::default(),
             on_status: false,
             line: 0,
             message: None,
@@ -165,7 +156,7 @@ impl Shared {
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, Message::until);
         let echo = if self.hosts.pairing() { self.pairing_echo } else { f64::INFINITY };
-        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.hosts_due.unwrap_or(f64::INFINITY), retry, message].into_iter().fold(f64::INFINITY, f64::min)
+        [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.saving.due_at(), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
     /// Whether the cells show this status line.
@@ -308,17 +299,6 @@ impl Shared {
         }
     }
 
-    /// Soon, so that going past a few slots writes once. Without Bluetooth there is no choice.
-    fn save_hosts(&mut self) {
-        self.save_hosts_after(2.0);
-    }
-
-    fn save_hosts_after(&mut self, wait: f64) {
-        if self.bluetooth.is_some() && !self.hosts_unreadable {
-            (self.hosts_due, self.hosts_unsaved) = (Some(now() + wait), true);
-        }
-    }
-
     /// Returns whether that ended anything.
     fn stop_pairing(&mut self) -> bool {
         let stopped = self.hosts.stop_pairing();
@@ -355,14 +335,6 @@ impl Shared {
         if let Some(message) = Message::details(status::pages(facts, cells()), now()) {
             self.put_message(message);
         }
-    }
-
-    /// The connection in use and its device.
-    fn connection_notice(&mut self) {
-        let target = self.hosts.active().name();
-        let text = self.hosts.device_name().map_or(target.into(), |device| messages::slot_device(target, device));
-        self.put_message(Message::notice(&text, now()));
-        say!("shown: {target} and its device");
     }
 
     /// The switch right under a routing key.
@@ -738,78 +710,6 @@ impl bthid::Reader for Bluetooth {
     }
 }
 
-/// Goes to a slot or USB: its braille if it is connected, otherwise the status line. Only the
-/// user switches Bluetooth on. `look_after`: seconds before looking for the slot's device.
-fn select(target: Target, look_after: f64) {
-    let mut st = fw().state.lock().unwrap();
-    let slot = target != Target::Usb;
-    if slot && st.bluetooth.is_none() {
-        return st.notice(messages::NO_BLUETOOTH_YET);
-    }
-    if st.hosts.active() != target {
-        // Once settled: going past slots and back writes nothing.
-        st.save_hosts_after(look_after + 2.0);
-    } else {
-        // Chosen again: its device is called again, as after a key.
-        st.presses = st.presses.wrapping_add(1);
-    }
-    st.hosts.select_from(target, now() + look_after);
-    st.show(false);
-    st.connection_notice();
-}
-
-/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
-fn to_usb() {
-    if fw().state.lock().unwrap().hosts.active() != Target::Usb {
-        select(Target::Usb, 0.0);
-    }
-}
-
-fn save_hosts() {
-    let name = {
-        let mut st = fw().state.lock().unwrap();
-        if st.hosts_unreadable {
-            return say("slots: not saved, the file couldn't be read at boot");
-        }
-        // Back where it was, as after going round with the volume keys: no write at all,
-        // which would also replay the journal of a partition stock left unclean.
-        if st.hosts_on_disk.as_ref() == Some(&st.hosts.to_text()) {
-            (st.hosts_unsaved, st.hosts_failures) = (false, 0);
-            return say("slots: unchanged");
-        }
-        st.hosts.active().name()
-    };
-    let mut written = String::new();
-    let saved = hosts::save(settings::PART, || {
-        let mut st = fw().state.lock().unwrap();
-        st.hosts_unsaved = false;
-        written = st.hosts.to_text();
-        written.clone()
-    });
-    match saved {
-        Ok(()) => {
-            say!("slots: saved, {name} active");
-            let mut st = fw().state.lock().unwrap();
-            (st.hosts_on_disk, st.hosts_failures) = (Some(written), 0);
-        }
-        Err(e) => {
-            // Again later, less and less often, and at the latest before a reboot or power-off.
-            // Shown once: a message every time would cover the braille and keep the cells awake.
-            let mut st = fw().state.lock().unwrap();
-            // The new file may already be in place: the read-back or a sync failed after the rename.
-            st.hosts_on_disk = None;
-            st.hosts_failures += 1;
-            let wait = 30.0 * f64::from(1u32 << st.hosts_failures.min(5).saturating_sub(1));
-            say!("slots: not saved: {e}; again in {wait} s");
-            if st.hosts_failures == 1 {
-                st.notice(messages::SLOTS_NOT_SAVED);
-            }
-            st.hosts_unsaved = true;
-            st.hosts_due.get_or_insert(now() + wait);
-        }
-    }
-}
-
 fn usbc_to_stock() {
     if let Some(chip) = Tusb320::open() {
         chip.back_to_port_pin();
@@ -827,8 +727,8 @@ fn finish_up() {
     });
     bluetooth::cut_power();
     feed_watchdog();
-    if fw().state.lock().unwrap().hosts_unsaved {
-        within(5, "saving the slots", save_hosts);
+    if fw().state.lock().unwrap().saving.unsaved() {
+        within(5, "saving the slots", slots::save);
     }
     feed_watchdog();
     if !partition::close(std::time::Duration::from_secs(5)) {
@@ -957,7 +857,7 @@ impl Firmware for Real {
     }
 
     fn select(&mut self, target: Target, settle: bool) {
-        select(target, if settle { messages::NOTICE } else { 0.0 });
+        slots::select(target, if settle { messages::NOTICE } else { 0.0 });
     }
 
     fn step(&mut self, up: bool) -> Target {
@@ -1024,7 +924,7 @@ impl Firmware for Real {
                 return notice(messages::BLUETOOTH_FAILED);
             }
             fw().state.lock().unwrap().settings.bluetooth = false;
-            to_usb();
+            slots::to_usb();
             notice(messages::BLUETOOTH_OFF);
             bluetooth_cue(false);
             save(settings::BLUETOOTH, |s| s.bluetooth);
@@ -1101,18 +1001,6 @@ impl Firmware for Real {
     fn release(&mut self, code: u8) {
         fw().state.lock().unwrap().count_key(code, false);
     }
-}
-
-/// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. With
-/// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
-/// `cable_at_start` is unknown while the cable can't be read.
-fn usb_takes_over(since_ready: f64, cable_at_start: Option<bool>) -> bool {
-    let bluetooth = fw().state.lock().unwrap().settings.bluetooth;
-    may_take_over(since_ready, cable_at_start, bluetooth)
-}
-
-fn may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
-    !bluetooth || cable_at_start == Some(false) || since_ready >= STARTING
 }
 
 /// Besides its name, which is on the status line.
@@ -1532,23 +1420,7 @@ fn main() {
     say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
     if is_reader {
-        let mut st = fw().state.lock().unwrap();
-        match Hosts::load(settings::PART) {
-            Ok(mut hosts) => {
-                st.hosts_on_disk = Some(hosts.to_text());
-                // A slot can't be used with Bluetooth off: USB, as when it goes off later.
-                if !st.settings.bluetooth {
-                    hosts.select(Target::Usb);
-                }
-                say!("slots: {} active", hosts.active().name());
-                st.hosts = hosts;
-            }
-            Err(e) => {
-                say!("slots: not read: {e}; nothing is saved over them until a restart");
-                st.hosts_unreadable = true;
-            }
-        }
-        drop(st);
+        slots::load();
         set_up_bluetooth(model.is_bi40x());
     }
     if have_stick {
@@ -1679,7 +1551,7 @@ fn main() {
                     st.usb_asleep = false;
                     if !st.hosts.connected(Target::Usb) {
                         drop(st); // set_usb takes the lock itself
-                        keys.set_usb(&mut Real, true, usb_takes_over(now() - ready, cable_at_start));
+                        keys.set_usb(&mut Real, true, slots::usb_takes_over(now() - ready, cable_at_start));
                         st = fw().state.lock().unwrap();
                     }
                     st.send_usb_keys(); // a report from before may still have been waiting
@@ -1752,9 +1624,8 @@ fn main() {
                     st.pairing_echo = now() + sound::PAIRING_ECHO;
                 }
             }
-            if st.hosts_due.is_some_and(|t| now() >= t) {
-                st.hosts_due = None;
-                std::thread::spawn(save_hosts);
+            if st.saving.take_due(now()) {
+                std::thread::spawn(slots::save);
             }
             if st.sleep.due(now()) {
                 st.cells_off();
@@ -2062,6 +1933,36 @@ fn main() {
     }
 }
 
+/// The firmware without a reader, for the tests.
+#[cfg(test)]
+mod testing {
+    use super::*;
+    use mpsc::Receiver;
+    use std::sync::MutexGuard;
+
+    /// What goes out over USB: the keyboard's reports and the volume keys'.
+    type Sent = (Receiver<Vec<u8>>, Receiver<Vec<u8>>);
+    static SENT: Mutex<Option<Sent>> = Mutex::new(None);
+
+    pub fn state() -> Shared {
+        Shared::new(Settings::default(), Sleep::new(None, None, 0.0))
+    }
+
+    /// `fw()` in its first state, for one test at a time: as long as it keeps this.
+    pub fn firmware() -> MutexGuard<'static, Option<Sent>> {
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+        let (keyboard, media) = sent.get_or_insert_with(|| {
+            let ((braille, _), (keyboard, keyboard_sent), (media, media_sent)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
+            let _ = FW.set(Fw { state: Mutex::new(state()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
+            (keyboard_sent, media_sent)
+        });
+        keyboard.try_iter().chain(media.try_iter()).for_each(drop);
+        fw().state.clear_poison();
+        *fw().state.lock().unwrap() = state();
+        sent
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2072,10 +1973,9 @@ mod tests {
     fn keyboard_and_braille_reports() {
         const DOT1: u8 = 2;
         const A: u8 = KEYBOARD + 4;
-        let ((braille, _), (keyboard, usb), (media, usb_media)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
-        let fake = || Shared::new(Settings::default(), Sleep::new(None, None, 0.0));
-        let _ = FW.set(Fw { state: Mutex::new(fake()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
-        let mut st = fake();
+        let firmware = testing::firmware();
+        let (usb, usb_media) = firmware.as_ref().unwrap();
+        let mut st = testing::state();
         for (slot, address) in ["one", "two"].into_iter().enumerate() {
             st.hosts.start_pairing(slot, 0.0);
             st.hosts.paired(address, address, LinkKey { value: [0; 16], kind: 0, pin_len: 0 });
@@ -2126,16 +2026,5 @@ mod tests {
         assert!(tells_user(None), "a host leaving by itself");
         assert!(tells_user(work(By::User)), "bluetooth switched by the user");
         assert!(!tells_user(work(By::Firmware)), "deep sleep: the cells stay off, and quiet");
-    }
-
-    #[test]
-    fn usb_take_over() {
-        // Bluetooth on: a PC there from the start waits for the slot's device.
-        assert!(!may_take_over(3.0, Some(true), true));
-        assert!(!may_take_over(3.0, None, true));
-        assert!(may_take_over(11.0, Some(true), true));
-        // Plugged in later, or with Bluetooth off: at once.
-        assert!(may_take_over(3.0, Some(false), true));
-        assert!(may_take_over(3.0, Some(true), false));
     }
 }
