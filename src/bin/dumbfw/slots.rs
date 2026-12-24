@@ -15,7 +15,7 @@ impl Shared {
     }
 
     pub(super) fn save_hosts_after(&mut self, wait: f64) {
-        if self.bluetooth.is_some() {
+        if self.bluetooth.on.is_some() {
             self.saving.after(now(), wait);
         }
     }
@@ -155,7 +155,7 @@ pub(super) fn save() {
 pub(super) fn select(target: Target, look_after: f64) {
     let mut st = fw().state.lock().unwrap();
     let slot = target != Target::Usb;
-    if slot && st.bluetooth.is_none() {
+    if slot && st.bluetooth.on.is_none() {
         return st.notice(messages::NO_BLUETOOTH_YET);
     }
     if st.hosts.active() != target {
@@ -163,7 +163,7 @@ pub(super) fn select(target: Target, look_after: f64) {
         st.save_hosts_after(look_after + 2.0);
     } else {
         // Chosen again: its device is called again, as after a key.
-        st.presses = st.presses.wrapping_add(1);
+        st.bluetooth.presses = st.bluetooth.presses.wrapping_add(1);
     }
     st.hosts.select_from(target, now() + look_after);
     st.show(false);
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!((active(), now_shown()), (Target::Usb, messages::NO_BLUETOOTH_YET.into()));
         state().save_hosts();
         assert!(!state().saving.unsaved());
-        state().bluetooth = Some(true);
+        state().bluetooth.on = Some(true);
         let began = now();
         select(Target::Slot(1), 3.0);
         assert!(state().saving.due_at() >= began + 5.0, "not while going past slots");
@@ -256,9 +256,9 @@ mod tests {
         assert!(state().saving.unsaved());
         // Again: its device is called again, and there is nothing new to save.
         state().saving = Saving::default();
-        let presses = state().presses;
+        let presses = state().bluetooth.presses;
         select(Target::Slot(1), 0.0);
-        assert_eq!(state().presses, presses + 1);
+        assert_eq!(state().bluetooth.presses, presses + 1);
         assert!(!state().saving.unsaved());
         to_usb();
         assert_eq!(active(), Target::Usb);

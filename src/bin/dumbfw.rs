@@ -75,12 +75,7 @@ const MODELS: &[Model] = &[
 struct Shared {
     pressed: [u8; 256], // for the active host: scans held, by the key map's code (two space bars share 10)
     usb_asleep: bool,   // the host suspended the bus
-    key_reports: Vec<(String, Vec<u8>)>, // to send over Bluetooth, with the device's address
-    last_key_reports: Vec<(String, Vec<u8>)>, // the last of those: braille, keyboard, volume keys
-    holding: Option<String>,             // the Bluetooth device that knows of a key held down
-    presses: u32,
     cues: Vec<sound::Cue>, // for the main loop to play
-    pairing_echo: f64,     // while pairing, when its sound comes again
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     saving: slots::Saving, // of the slots and which one is active
     on_status: bool,    // Home: the status line, though connected
@@ -93,9 +88,7 @@ struct Shared {
     wrong_role: bool,               // of the USB-C port
     info: Info,
     settings: Settings,
-    bluetooth: Option<bool>, // whether the chip is on; None without one we know
-    bluetooth_busy: Option<bluetooth::ChipWork>, // what a thread is doing with the chip
-    bluetooth_after_sleep: bool, // it goes on again when the cells wake from deep sleep
+    bluetooth: bluetooth::State,
     sleep: Sleep,
 }
 
@@ -104,12 +97,7 @@ impl Shared {
         Shared {
             pressed: [0; 256],
             usb_asleep: false,
-            key_reports: Vec::new(),
-            last_key_reports: Vec::new(),
-            holding: None,
-            presses: 0,
             cues: Vec::new(),
-            pairing_echo: f64::INFINITY,
             hosts: Hosts::default(),
             saving: slots::Saving::default(),
             on_status: false,
@@ -122,9 +110,7 @@ impl Shared {
             wrong_role: false,
             info: Info { sound: settings.sound, perkins_off: settings.disable_perkins, ..Info::default() },
             settings,
-            bluetooth: None,
-            bluetooth_busy: None,
-            bluetooth_after_sleep: false,
+            bluetooth: bluetooth::State::default(),
             sleep,
         }
     }
@@ -156,7 +142,7 @@ impl Shared {
         // Asleep, the cells aren't written, so no retry either.
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
         let message = self.message.as_ref().map_or(f64::INFINITY, Message::until);
-        let echo = if self.hosts.pairing() { self.pairing_echo } else { f64::INFINITY };
+        let echo = if self.hosts.pairing() { self.bluetooth.pairing_echo } else { f64::INFINITY };
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.saving.due_at(), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
@@ -290,7 +276,7 @@ impl Shared {
             Target::Usb if self.wrong_role => Link::WrongRole,
             Target::Usb => Link::None,
         };
-        self.info.bluetooth = self.hosts.bluetooth(self.bluetooth == Some(true));
+        self.info.bluetooth = self.hosts.bluetooth(self.bluetooth.on == Some(true));
         let cells = match &self.message {
             Some(message) => dumbfw::text_cells(message.text()),
             None if self.host_view() => self.hosts.cells(),
@@ -373,7 +359,7 @@ fn power_test_state(wanted: Option<&power_test::Wanted>) {
     } else if st.sleep.turn_off(now()) {
         st.cells_off();
     }
-    if st.bluetooth.is_some_and(|on| on != bt) {
+    if st.bluetooth.on.is_some_and(|on| on != bt) {
         bluetooth::with_chip(&mut st, messages::BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
             bluetooth::switch(bt);
         });
@@ -496,7 +482,7 @@ struct Real;
 impl Firmware for Real {
     fn key_down(&mut self, calls: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        st.presses = st.presses.wrapping_add(calls as u32);
+        st.bluetooth.presses = st.bluetooth.presses.wrapping_add(calls as u32);
         (st.sleep.asleep(), st.activity())
     }
 
@@ -533,7 +519,7 @@ impl Firmware for Real {
     fn step(&mut self, up: bool) -> Target {
         let st = fw().state.lock().unwrap();
         // Without Bluetooth only USB is there.
-        if st.bluetooth.is_none() { Target::Usb } else { st.hosts.step(up) }
+        if st.bluetooth.on.is_none() { Target::Usb } else { st.hosts.step(up) }
     }
 
     fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
@@ -589,7 +575,7 @@ impl Firmware for Real {
             Switch::Connection => drop(std::thread::spawn(bluetooth::show_connection)), // the chip may take a while
             Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
             Switch::Bluetooth => {
-                let on = fw().state.lock().unwrap().bluetooth == Some(true);
+                let on = fw().state.lock().unwrap().bluetooth.on == Some(true);
                 self.set_bluetooth(!on);
             }
             Switch::Sound => self.set_sound(!sound_on()),
@@ -1204,9 +1190,9 @@ fn main() {
             }
             if st.hosts.pairing() {
                 st.activity();
-                if now() >= st.pairing_echo {
+                if now() >= st.bluetooth.pairing_echo {
                     st.cues.push(sound::Cue::PairingEcho);
-                    st.pairing_echo = now() + sound::PAIRING_ECHO;
+                    st.bluetooth.pairing_echo = now() + sound::PAIRING_ECHO;
                 }
             }
             if st.saving.take_due(now()) {
@@ -1430,7 +1416,7 @@ fn main() {
         let state = {
             let st = fw().state.lock().unwrap();
             let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
-            (st.sleep.asleep(), st.bluetooth, bt_host, st.hosts.pairing(), last_attach, last_power)
+            (st.sleep.asleep(), st.bluetooth.on, bt_host, st.hosts.pairing(), last_attach, last_power)
         };
         let state_changed = last_state.replace(state) != Some(state);
         if let Some(gauge) = gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
@@ -1489,7 +1475,7 @@ fn main() {
         if is_reader && power_now == Some(false) {
             let (due, busy) = {
                 let st = fw().state.lock().unwrap();
-                (st.sleep.deep_due(now()), st.bluetooth_busy.is_some())
+                (st.sleep.deep_due(now()), st.bluetooth.busy.is_some())
             };
             let test = sleep_test && last_attach != 2 && now() - ready >= SLEEP_TEST_AFTER;
             if !busy && (test || due && last_attach == 0 && !dumbfw::any_usb_disk()) {
@@ -1581,7 +1567,7 @@ mod tests {
         let (usb, usb_media) = firmware.as_ref().unwrap();
         let mut st = testing::state();
         testing::pair_two(&mut st);
-        let sent = |st: &mut Shared| std::mem::take(&mut st.key_reports).into_iter().map(|(to, r)| (to, r[0], r[1..].iter().any(|&b| b != 0))).collect::<Vec<_>>();
+        let sent = |st: &mut Shared| std::mem::take(&mut st.bluetooth.key_reports).into_iter().map(|(to, r)| (to, r[0], r[1..].iter().any(|&b| b != 0))).collect::<Vec<_>>();
         let expect = |to: &str, id, down| (to.to_string(), id, down);
         // The first time all, so that the device knows of each what is down.
         st.count_key(A, true);
@@ -1617,6 +1603,6 @@ mod tests {
         assert_eq!(usb.try_iter().map(|r| [r[2], r[3]]).collect::<Vec<_>>(), [[5, 0], [4, 5], [4, 0], [0, 0]]);
         st.count_key(250, true);
         assert_eq!(usb_media.try_iter().last().unwrap(), [REP_MEDIA, 4]);
-        assert!(st.key_reports.is_empty());
+        assert!(st.bluetooth.key_reports.is_empty());
     }
 }
