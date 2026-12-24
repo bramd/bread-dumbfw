@@ -252,14 +252,14 @@ fn speaker_on(route: Route) -> &'static [(&'static str, Value)] {
             ("Speaker Channel Switch", On),
             ("Speaker L Playback Switch", On),
             ("Speaker R Playback Switch", On),
-            ("Speaker Playback Volume", Int(30)), // -1.5 dB, as in stock's sound profile
+            ("Speaker Playback Volume", Int(24)), // -10.5 dB
             ("Class D SPK Ratio Control", Item("2.33x")),
         ],
         _ => &[
             ("Headphone Switch", Off),
             ("DAC Right Source MUX", Item("DAI Input Right")),
             ("Mixout Right DAC Right Switch", On),
-            ("Lineout Volume", Int(48)), // 0 dB, as after a reset
+            ("Lineout Volume", Int(32)), // -16 dB
             ("Lineout Switch", On),
         ],
     }
