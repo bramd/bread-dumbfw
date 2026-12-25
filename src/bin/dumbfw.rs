@@ -688,9 +688,7 @@ fn main() {
         notice(messages::LOG_SAVED);
     }
 
-    // BRLTTY resets the device right after finding it, so beep only once the USB
-    // state has held for half a second.
-    let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
+    let mut usb_link = usb::Link::default();
     let mut charger_cue = battery::ChargerCue::default();
     // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
     // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
@@ -771,11 +769,11 @@ fn main() {
                         st = fw().state.lock().unwrap();
                     }
                     st.send_usb_keys(); // a report from before may still have been waiting
-                    (usb_up, usb_changed) = (true, now());
+                    usb_link.set(true, now());
                 }
                 usb::Event::Disconnected => {
                     say("usb disconnected");
-                    (usb_up, usb_changed) = (false, now());
+                    usb_link.set(false, now());
                 }
                 usb::Event::Asleep(asleep) => fw().state.lock().unwrap().note_usb_asleep(asleep),
             });
@@ -829,12 +827,11 @@ fn main() {
             bthid::wake();
         }
         let connected = fw().state.lock().unwrap().hosts.connected(Target::Usb);
-        if connected && !usb_up && now() - usb_changed >= 0.5 {
+        if connected && usb_link.gone(now()) {
             keys.set_usb(&mut Real, false, false);
         }
-        if usb_up != beeped_up && now() - usb_changed >= 0.5 {
-            beeped_up = usb_up;
-            beep(if usb_up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected });
+        if let Some(cue) = usb_link.cue(now()) {
+            beep(cue);
         }
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
         cues.into_iter().for_each(&beep);
@@ -860,8 +857,8 @@ fn main() {
         // On an interrupt or when a step is due, and each minute to be safe.
         let look = is_reader && (minute || cable.is_due(cable_changed, charger_changed, now() >= next_house));
         // The cable is gone, so no settling time: beep now.
-        if look && cable.look(&battery) && cable.attached == 0 && usb_up {
-            (usb_up, usb_changed) = (false, 0.0);
+        if look && cable.look(&battery) && cable.attached == 0 && usb_link.up {
+            usb_link.set(false, 0.0);
             keys.set_usb(&mut Real, false, false);
         }
         // On the beat: input devices that came late, the idle log.
@@ -884,12 +881,12 @@ fn main() {
         if chips && battery.step((cable.attached, cable.offer), minute, charger_changed) {
             shutdown::power_off(messages::BATTERY_EMPTY, route);
         }
-        let cue = charger_cue.step(now(), battery.power_at_once(), usb_up);
+        let cue = charger_cue.step(now(), battery.power_at_once(), usb_link.up);
         if let Some(cue) = cue {
             notice(if cue == sound::Cue::ChargerIn { messages::CHARGER_CONNECTED } else { messages::CHARGER_DISCONNECTED });
             beep(cue);
         }
-        settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
+        settling = (connected && !usb_link.up) || usb_link.waiting() || charger_cue.waiting();
         let step_over = tests.sample(|| battery.voltage());
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
         // voltage. Each minute and when the state changes, or one per step while the power test

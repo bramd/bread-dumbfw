@@ -220,9 +220,84 @@ fn send_keys(reports: mpsc::Receiver<Vec<u8>>, mut write: impl FnMut(&[u8]) -> b
     }
 }
 
+/// Whether a host has the display over USB. BRLTTY resets the device right after finding it, so
+/// the cues, and what a lost host does, wait until a change has held for half a second.
+#[derive(Default)]
+pub(super) struct Link {
+    pub(super) up: bool,
+    /// As last told with a cue.
+    told: bool,
+    changed: f64,
+}
+
+impl Link {
+    /// Counts from `since`.
+    pub(super) fn set(&mut self, up: bool, since: f64) {
+        (self.up, self.changed) = (up, since);
+    }
+
+    fn held(&self, now: f64) -> bool {
+        now - self.changed >= 0.5
+    }
+
+    pub(super) fn gone(&self, now: f64) -> bool {
+        !self.up && self.held(now)
+    }
+
+    pub(super) fn cue(&mut self, now: f64) -> Option<sound::Cue> {
+        if !self.waiting() || !self.held(now) {
+            return None;
+        }
+        self.told = self.up;
+        Some(if self.up { sound::Cue::UsbConnected } else { sound::Cue::UsbDisconnected })
+    }
+
+    /// Whether a change waits to be told.
+    pub(super) fn waiting(&self) -> bool {
+        self.up != self.told
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_counts_after_half_a_second() {
+        let mut link = Link::default();
+        assert!(link.cue(10.0).is_none() && !link.waiting());
+        link.set(true, 10.0);
+        assert!(link.waiting() && link.cue(10.4).is_none());
+        assert!(matches!(link.cue(10.5), Some(sound::Cue::UsbConnected)));
+        assert!(!link.waiting() && link.cue(11.0).is_none() && !link.gone(20.0));
+        link.set(false, 20.0);
+        assert!(!link.gone(20.4) && link.gone(20.5));
+        assert!(matches!(link.cue(20.5), Some(sound::Cue::UsbDisconnected)));
+    }
+
+    #[test]
+    fn a_reset_in_between_is_not_heard() {
+        let mut link = Link::default();
+        // One before the first cue starts the half second again.
+        link.set(true, 9.7);
+        link.set(false, 9.9);
+        link.set(true, 10.0);
+        assert!(link.cue(10.3).is_none() && link.cue(10.5).is_some());
+        link.set(false, 11.0);
+        assert!(link.cue(11.3).is_none() && !link.gone(11.3));
+        link.set(true, 11.4);
+        assert!(!link.waiting() && link.cue(12.0).is_none());
+    }
+
+    #[test]
+    fn an_unplugged_cable_counts_at_once() {
+        let mut link = Link::default();
+        link.set(true, 10.0);
+        link.cue(10.5);
+        link.set(true, 10.6);
+        link.set(false, 0.0);
+        assert!(link.gone(10.7) && matches!(link.cue(10.7), Some(sound::Cue::UsbDisconnected)));
+    }
 
     /// What is written of these reports, all there from the start; the first write goes wrong
     /// or takes long.
