@@ -33,8 +33,8 @@ const VIBRATE: &str = "gpio set 59; sleep 0.125; gpio clear 59";
 /// - Bootargs as stock's bootToProd, so the restart marker binds and Home still reaches
 ///   stock; `dumbfwdir=` tells us which folder booted.
 /// - Boots that never reach our main loop (which resets dumbfwtries) count: two of the active
-///   folder, then two of the one before it (`dumbfwold`), then stock. A failed load falls
-///   through to the next.
+///   folder, then the one before it (`dumbfwold`) up to four in all, then stock. A failed
+///   load falls through to the next.
 /// - U-Boot itself saves the switch to `dumbfwold`, so it sticks even when the firmware there
 ///   predates folders per image and only resets the tries.
 /// - `dumbfwold` always names a folder, if need be the active one, so its tries never load
@@ -344,12 +344,12 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 /// What a good boot from `booted` writes: the tries back to 0, this firmware's own
-/// variables, and that folder as the active one. Also a line for the log if U-Boot fell back
-/// to it after two failed tries.
+/// variables, and that folder as the active one. Also a line for the log if tries before it
+/// failed.
 fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>) {
     let mut lines = script_changes(env);
     let tries: u32 = env("dumbfwtries").and_then(|t| t.parse().ok()).unwrap_or(0);
-    let mut news = (tries > 2).then(|| format!("emmc: two boots failed, now on {booted}"));
+    let mut news = (tries > 1).then(|| format!("emmc: failed tries before this one: {}; now on {booted}", tries - 1));
     let dir = env("dumbfwdir");
     if dir.as_deref() != Some(booted) {
         // None: an install from before folders per image.
@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
         assert_eq!(news, None);
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "2")]));
-        assert_eq!(boot_lines(&env, "dumbfw-22222222").1, None, "its second try");
+        assert_eq!(boot_lines(&env, "dumbfw-22222222").1.as_deref(), Some("emmc: failed tries before this one: 1; now on dumbfw-22222222"));
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwtries", "0")]));
         assert!(boot_lines(&env, "dumbfw-22222222").0.is_empty(), "nothing to write: no write");
     }
@@ -619,7 +619,7 @@ mod tests {
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
         let (lines, news) = boot_lines(&env, "dumbfw-11111111");
         assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
-        assert_eq!(news.as_deref(), Some("emmc: two boots failed, now on dumbfw-11111111"));
+        assert_eq!(news.as_deref(), Some("emmc: failed tries before this one: 2; now on dumbfw-11111111"));
     }
 
     #[test]

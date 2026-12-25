@@ -826,9 +826,9 @@ then on:
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.
-- **If dumbfw fails to start** twice in a row, the image before it is started (twice at
-  most), then stock. A missing or unreadable image also falls through. U-Boot saves the
-  switch to the older image itself, so that one stays in use; the log says so.
+- **If dumbfw fails to start** twice in a row, the image before it is started, then stock:
+  four tries in all. A missing or unreadable image takes one try. U-Boot saves the switch
+  to the older image itself, so that one stays in use; the log counts the failed tries.
 - **Uninstalling:** `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`,
   removes the variables and deletes the image folders.
 
