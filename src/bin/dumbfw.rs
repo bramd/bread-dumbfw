@@ -32,6 +32,8 @@ mod battery;
 mod bluetooth;
 #[path = "dumbfw/cable.rs"]
 mod cable;
+#[path = "dumbfw/input.rs"]
+mod input;
 #[path = "dumbfw/install.rs"]
 mod install;
 #[path = "dumbfw/measure.rs"]
@@ -44,12 +46,6 @@ mod slots;
 mod stick;
 #[path = "dumbfw/usb.rs"]
 mod usb;
-
-const KEYMAP_BI40: &str = "/etc/dumbfw/keymap-bi40.txt";
-const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
-const KEYMAP_QT40: &str = "/etc/dumbfw/keymap-qt40.txt";
-/// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
-const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
 
 struct Model {
     eeprom: &'static str, // the name in model.rs
@@ -615,12 +611,7 @@ fn main() {
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
     let model = pick_model(arg("--model").as_deref());
-    let built_in = match model.eeprom {
-        "_HWBI20" => KEYMAP_BI20,
-        "_APHQT40" | "_HWQT40" => KEYMAP_QT40,
-        _ => KEYMAP_BI40,
-    };
-    let mut keymap_path = arg("--keymap").unwrap_or_else(|| built_in.into());
+    let mut keymap = arg("--keymap");
 
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
     // while the stick is mounted: 1.9-4.3 s after init starts in the boot-time tests.
@@ -635,18 +626,10 @@ fn main() {
         if !have_stick {
             say("no stick with the leaven marker: built-in key map, no log saved");
         } else if Path::new(&stick_map).exists() {
-            keymap_path = stick_map;
+            keymap = Some(stick_map);
         }
     }
-    let mut keys = Keys::default();
-    match fs::read_to_string(&keymap_path) {
-        Ok(text) => {
-            let (map, n) = hid::parse_keymap(&text);
-            keys.map[..KEYPAD_SCANS].copy_from_slice(&map);
-            say!("keymap {keymap_path}: {n} keys");
-        }
-        Err(_) => say!("no keymap at {keymap_path}: keys are not reported"),
-    }
+    let (mut keys, home_known) = input::load_keys(model, keymap);
     let settings = if is_reader { settings::load() } else { Settings::default() };
     // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
     let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
@@ -664,19 +647,6 @@ fn main() {
         let mut st = fw().state.lock().unwrap();
         (st.info.model, st.info.short) = (name, model.short);
     }
-    // The Mantis Q40's Home is the OK button (PE24), not a keypad key.
-    let ok_is_home = model.product == "APH Mantis Q40";
-    // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
-    // back to stock. The built-in key maps are only right for the BI 40X and the BI 20X.
-    let home_known = ok_is_home || keys.map.contains(&HOME_CODE) && (keymap_path != built_in || ["_HWBI40", "_HWBI20"].contains(&model.eeprom));
-    if !home_known {
-        say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
-    }
-    // shortcut: OK does nothing, unless it is Home.
-    let ok = if ok_is_home { HOME_CODE } else { 0 };
-    for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
-        keys.map[scan] = code;
-    }
     let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = route.map(sound::start);
@@ -685,8 +655,7 @@ fn main() {
             let _ = b.send(cue);
         }
     };
-    let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
-    say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
+    let mut input = input::Input::open(home_known);
     let mut tests = measure::Tests::default();
     if have_stick {
         tests.ask_deep_sleep(STICK);
@@ -719,7 +688,6 @@ fn main() {
         notice(messages::LOG_SAVED);
     }
 
-    let mut keypad: Option<File> = None;
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
@@ -732,7 +700,6 @@ fn main() {
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
     let mut last_state = None;
-    let (mut confirm_down, mut confirm_since) = (false, 0.0);
     let watchdog = sys::open_watchdog();
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
     *WATCHDOG.lock().unwrap() = watchdog;
@@ -755,8 +722,8 @@ fn main() {
         }
         let mut p = [
             libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: fd(&keypad), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: fd(&input.keypad), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: fd(&input.buttons), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: cable.irq().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&battery.irq), events: libc::POLLIN, revents: 0 },
@@ -764,7 +731,7 @@ fn main() {
         ];
         // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
-        let busy = cable.polled() || confirm_down || settling;
+        let busy = cable.polled() || input.confirming() || settling;
         let (state_due, ticks) = {
             let st = fw().state.lock().unwrap();
             (st.due(), st.ticks())
@@ -814,43 +781,8 @@ fn main() {
             });
         }
         // Before the keypad: a button let go must not count as held along with a later key.
-        if p[2].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-            buttons = None;
-            keys.forget_buttons();
-        }
-        if p[2].revents & libc::POLLIN != 0 {
-            for ev in buttons.as_mut().map(|b| dumbfw::read_events(b).unwrap_or_default()).unwrap_or_default() {
-                if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
-                    keys.forget_buttons();
-                }
-                let scan = BUTTONS.iter().find(|b| b.0 == ev.code && keys.map[b.1] != 0).map(|b| b.1);
-                if let Some(scan) = scan.filter(|_| ev.kind == EV_KEY && ev.value != 2) {
-                    if ev.value == 1 {
-                        say!("button {}", sys::key_name(ev.code));
-                    }
-                    keys.handle_scan(&mut Real, scan, ev.value != 0, ev.time);
-                }
-            }
-        }
-        if p[1].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
-            keypad = None;
-            keys.release_all(&mut Real);
-            confirm_down = false;
-        }
-        if p[1].revents & libc::POLLIN != 0 {
-            for ev in keypad.as_mut().map(|k| dumbfw::read_events(k).unwrap_or_default()).unwrap_or_default() {
-                match (ev.kind, ev.code) {
-                    (EV_MSC, MSC_SCAN) => keys.handle_scan(&mut Real, (ev.value & 0x7f) as usize, ev.value & 0x80 != 0, ev.time),
-                    (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => (confirm_down, confirm_since) = (ev.value != 0, ev.time),
-                    (EV_SYN, SYN_DROPPED) => {
-                        say("keypad events lost");
-                        keys.release_all(&mut Real);
-                        confirm_down = false;
-                    }
-                    _ => {}
-                }
-            }
-        }
+        input.read_buttons(&mut keys, &mut Real, p[2].revents);
+        input.read_keypad(&mut keys, &mut Real, p[1].revents);
         let held = keys.held(&mut Real, now());
         match held {
             Some(Held::Upgrade) => install::upgrade(model, route),
@@ -907,13 +839,13 @@ fn main() {
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
         cues.into_iter().for_each(&beep);
         // Exit: to stock. Without a known Home, dot 8 or Enter.
-        let exit = held == Some(Held::Exit) || (!home_known && confirm_down && now() - confirm_since >= 5.0);
+        let exit = held == Some(Held::Exit) || input.confirmed(now());
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
             shutdown::power_off(messages::POWER_OFF, route);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
-        let no_input = keypad.is_none() && buttons.is_none() && now() >= 20.0;
+        let no_input = input.none() && now() >= 20.0;
         if no_input && is_reader {
             say("no keypad or buttons 20 s after boot");
             announce(messages::NO_KEYS);
@@ -936,18 +868,7 @@ fn main() {
         let house = now() >= next_house;
         if house {
             next_house = dumbfw::next_beat(now(), HOUSEKEEPING);
-            if keypad.is_none() {
-                keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
-                if keypad.is_some() {
-                    say("keypad opened");
-                }
-            }
-            if buttons.is_none() {
-                buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
-                if buttons.is_some() {
-                    say("buttons opened");
-                }
-            }
+            input.open_missing();
             idle.step(now());
             later_stick.beat();
         }
@@ -1013,7 +934,7 @@ fn main() {
             let test = tests.deep_sleep_due(cable.attached, now());
             if !busy && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
                 // Closed, or the kernel keeps asking it for keys; opened again right after.
-                keypad = None;
+                input.keypad = None;
                 keys.release_all(&mut Real);
                 if test {
                     tests.deep_sleep(battery.gauge.as_ref());
