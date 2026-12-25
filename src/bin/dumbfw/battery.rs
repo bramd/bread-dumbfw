@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT
+//! The battery and its charger: when it charges, when it is empty, and what the status line
+//! and the rest of the firmware know of them.
+
+use super::*;
+use dumbfw::rt9428;
+
+/// An empty battery is read again this much later, and the reader switches off if it still is.
+const EMPTY_AGAIN: f64 = 10.0;
+
+pub(super) struct Battery {
+    pub(super) gauge: Option<Rt9428>,
+    charger: Option<ChargerChip>,
+    /// The charger's interrupt.
+    pub(super) irq: Option<File>,
+    /// Low enables charging. Unset, the pin's reset pull-up keeps the charger off.
+    off_pin: Option<sys::GpioOut>,
+    charge_on: bool,
+    percent: Option<u8>,
+    empty: Empty,
+    charge_state: Option<u8>,
+    /// External power at the last read; None while the charger can't be read.
+    pub(super) power: Option<bool>,
+    /// The last that could be read.
+    pub(super) last_power: Option<bool>,
+}
+
+/// Since when the battery is empty.
+#[derive(Default)]
+struct Empty(Option<f64>);
+
+impl Empty {
+    /// Whether it still is after `EMPTY_AGAIN`. Unreadable is not empty, or the next read
+    /// would come at once.
+    fn read(&mut self, empty: bool, now: f64) -> bool {
+        self.0 = empty.then(|| self.0.unwrap_or(now));
+        self.0.is_some_and(|t| now - t >= EMPTY_AGAIN)
+    }
+
+    fn due(&self) -> f64 {
+        self.0.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN)
+    }
+}
+
+/// Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
+fn may_charge(percent: u8, charge_on: bool) -> bool {
+    percent < 95 || percent < 100 && charge_on
+}
+
+impl Battery {
+    /// Nothing outside a reader.
+    pub(super) fn open(is_reader: bool, bi40x: bool) -> Battery {
+        let gauge = if is_reader { Rt9428::open() } else { None };
+        let charger = if is_reader { ChargerChip::open(bi40x) } else { None };
+        let off_pin = if is_reader { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
+        if is_reader && off_pin.is_none() {
+            say("cannot drive PA2: the battery won't charge");
+        }
+        Battery { gauge, charger, irq: None, off_pin, charge_on: false, percent: None, empty: Empty::default(), charge_state: None, power: None, last_power: None }
+    }
+
+    /// The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
+    /// charging is done or a fault comes. That line also wakes it from deep sleep, so the
+    /// kernel has it as a key of the wake-up device. On other models that has the lines of the
+    /// cable and the charger.
+    pub(super) fn listen(&mut self) {
+        self.irq = self.charger.as_ref().and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
+        say(if self.irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
+    }
+
+    /// Whether the interrupt was about the charger.
+    pub(super) fn interrupt(&mut self) -> bool {
+        match self.irq.as_mut().map(dumbfw::read_events) {
+            Some(Ok(events)) => events.iter().any(|e| e.kind == EV_KEY && matches!(e.code, sys::KEY_CONNECT | sys::KEY_BATTERY | sys::KEY_PROG2)),
+            // Then each minute, as without it.
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::WouldBlock => {
+                say!("charger: interrupt lost: {e}");
+                self.irq = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// When `step` has something to do, besides each minute and on the interrupts.
+    pub(super) fn due(&self) -> f64 {
+        self.charger.as_ref().map_or(f64::INFINITY, |c| c.due()).min(self.empty.due())
+    }
+
+    /// Reads both chips, with what is known of the cable: attached, and what it offers.
+    /// Returns whether the battery is empty: the reader must go off.
+    pub(super) fn step(&mut self, (attached, offer): (i32, Option<u8>), minute: bool, interrupt: bool) -> bool {
+        let raw = self.gauge.as_ref().and_then(Rt9428::charge);
+        let percent = raw.map(rt9428::percent);
+        if let Some(p) = percent.filter(|_| self.percent != percent) {
+            say!("battery {p}%");
+            self.percent = percent;
+        }
+        // Stop cleanly before the battery's own protection cuts power, after two reads in a
+        // row; not while a cable may be charging it.
+        if self.empty.read(raw.is_some_and(rt9428::is_empty) && attached == 0, now()) {
+            return true;
+        }
+        if let (Some(pin), Some(p)) = (&self.off_pin, percent) {
+            let want = may_charge(p, self.charge_on);
+            if want != self.charge_on && pin.set(!want) {
+                self.charge_on = want;
+                say!("charging {} at {p}%", if want { "enabled" } else { "disabled" });
+            }
+        }
+        if let Some(chip) = &mut self.charger {
+            for line in chip.step(now(), (attached, offer), minute, interrupt) {
+                say(&line);
+            }
+        }
+        let charge = self.charger.as_ref().and_then(ChargerChip::charge);
+        self.power = charge.map(|c| c.power);
+        // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
+        if let Some(power) = self.power {
+            if self.last_power.replace(power).is_some_and(|p| p != power) {
+                say!("external power {}", if power { "on" } else { "off" });
+                fw().state.lock().unwrap().activity();
+            }
+        }
+        let state = charge.map(|c| c.state);
+        if state != self.charge_state {
+            const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
+            // After a fault the BQ24075 blinks its line, twice a second.
+            say_seldom!("charger: {}", state.map_or("unreadable", |s| TEXT[s as usize]));
+            self.charge_state = state;
+        }
+        let mut st = fw().state.lock().unwrap();
+        st.info.battery = percent;
+        st.info.power = match charge {
+            Some(Charge { state: 1 | 2, .. }) => Power::Charging,
+            Some(Charge { power: true, .. }) => Power::Idle,
+            _ => Power::None,
+        };
+        if st.info.power == Power::Charging {
+            st.sleep.charging(now());
+        }
+        false
+    }
+
+    /// Not without the interrupt: the power is then known up to a minute late.
+    pub(super) fn power_at_once(&self) -> Option<bool> {
+        self.power.filter(|_| self.irq.is_some())
+    }
+
+    /// Read now: the last time can be a minute ago.
+    pub(super) fn has_power(&self) -> bool {
+        self.charger.as_ref().and_then(ChargerChip::charge).is_some_and(|c| c.power)
+    }
+
+    /// What the charger knows of the cable, as `Tusb320::read` has it.
+    pub(super) fn attached(&self) -> i32 {
+        self.charger.as_ref().map_or(-1, ChargerChip::attached)
+    }
+
+    pub(super) fn voltage(&self) -> Option<u16> {
+        self.gauge.as_ref().and_then(Rt9428::voltage)
+    }
+
+    pub(super) fn facts(&self) -> Vec<String> {
+        status::battery_facts(self.gauge.as_ref().and_then(Rt9428::charge).map(rt9428::percent), self.voltage())
+    }
+
+    pub(super) fn charger_facts(&self) -> Vec<String> {
+        let full = self.off_pin.is_some() && !self.charge_on;
+        self.charger.as_ref().map_or_else(|| charging::charge_facts(None, false), |c| c.facts(full))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charges_to_100_and_again_below_95() {
+        let mut on = false;
+        let charged = [96, 95, 94, 95, 99, 100, 99, 95, 94].map(|percent| {
+            on = may_charge(percent, on);
+            on
+        });
+        assert_eq!(charged, [false, false, true, true, true, false, false, false, true]);
+    }
+
+    #[test]
+    fn empty_only_when_it_still_is_10_s_later() {
+        let mut empty = Empty::default();
+        assert_eq!(empty.due(), f64::INFINITY);
+        assert!(!empty.read(true, 100.0));
+        assert_eq!(empty.due(), 110.0);
+        // A read in between, for something else.
+        assert!(!empty.read(true, 105.0) && empty.read(true, 110.0));
+        // A cable, or a failed read: from the start.
+        assert!(!empty.read(false, 111.0));
+        assert_eq!(empty.due(), f64::INFINITY);
+        assert!(!empty.read(true, 112.0) && !empty.read(true, 121.0) && empty.read(true, 122.0));
+    }
+
+    #[test]
+    fn without_chips_nothing_is_known() {
+        let _firmware = testing::firmware();
+        testing::state().info.battery = Some(50);
+        let mut battery = Battery::open(false, true);
+        assert!(!battery.step((0, None), true, false));
+        assert_eq!((battery.power, battery.attached(), battery.due()), (None, -1, f64::INFINITY));
+        assert_eq!(testing::state().info.battery, None);
+    }
+}

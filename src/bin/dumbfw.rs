@@ -10,7 +10,7 @@ use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTE
 use dumbfw::btchip;
 use dumbfw::bthid;
 use dumbfw::charging::{self, Charge, ChargerChip};
-use dumbfw::rt9428::{self, Rt9428};
+use dumbfw::rt9428::Rt9428;
 use dumbfw::tusb320::{self, Tusb320};
 use dumbfw::hosts::{self, Hosts, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
@@ -27,6 +27,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
+#[path = "dumbfw/battery.rs"]
+mod battery;
 #[path = "dumbfw/bluetooth.rs"]
 mod bluetooth;
 #[path = "dumbfw/install.rs"]
@@ -46,8 +48,6 @@ const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPA
 /// On the stick: try deep sleep, once, this long after starting.
 const SLEEP_TEST: &str = "dumbfw-sleep-test";
 const SLEEP_TEST_AFTER: f64 = 20.0;
-/// An empty battery is read again this much later, and the reader switches off if it still is.
-const EMPTY_AGAIN: f64 = 10.0;
 
 struct Model {
     eeprom: &'static str, // the name in model.rs
@@ -760,20 +760,10 @@ fn main() {
     if tusb.as_ref().is_some_and(Tusb320::take_back) {
         say("USB-C: Rd and Rp were off, left so by a crash: on again");
     }
-    let gauge = if is_reader { Rt9428::open() } else { None };
-    let (mut last_battery, mut empty_since) = (None, None);
     if is_reader && model.is_bi40x() {
         suspend::quiet_ds1337();
     }
-    let mut charger = if is_reader { ChargerChip::open(model.is_bi40x()) } else { None };
-    // Low enables charging. Unset, the pin's reset pull-up keeps the charger off.
-    let charge_off_pin = if is_reader { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
-    if is_reader && charge_off_pin.is_none() {
-        say("cannot drive PA2: the battery won't charge");
-    }
-    let (mut charge_on, mut last_charge_state, mut last_power) = (false, None, None);
-    // External power at the last read; None while the charger can't be read.
-    let mut power_now = None;
+    let mut battery = battery::Battery::open(is_reader, model.is_bi40x());
     if is_reader && model.is_bi40x() && tusb.is_none() {
         say("USB-C controller: absent");
     }
@@ -831,12 +821,7 @@ fn main() {
     if tusb.is_some() {
         say(if poll_usbc { "USB-C: read on every pass" } else { "USB-C: read on its interrupt" });
     }
-    // The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
-    // charging is done or a fault comes. That line also wakes it from deep sleep, so the
-    // kernel has it as a key of the wake-up device. On other models that has the lines of the
-    // cable and the charger.
-    let mut charger_irq = charger.as_ref().and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
-    say(if charger_irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
+    battery.listen();
     // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
     // the beat. Once at the start too, for one that came during boot.
     let uevents = if is_reader { sys::Uevents::open() } else { None };
@@ -858,7 +843,7 @@ fn main() {
             libc::pollfd { fd: fd(&buttons), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: usbc_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: charger_irq.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: fd(&battery.irq), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: uevents.as_ref().map_or(-1, |u| u.as_raw_fd()), events: libc::POLLIN, revents: 0 },
         ];
         // Until the next thing to do; a quarter of a second while timers or USB need
@@ -869,13 +854,12 @@ fn main() {
             (st.due(), st.ticks())
         };
         let usbc_due = device_only.as_ref().map_or(f64::INFINITY, |d| d.due());
-        let charger_due = charger.as_ref().map_or(f64::INFINITY, |c| c.due());
+        let battery_due = battery.due();
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
         // Only while ahead: a cable can hold it off, and then any pass looks again.
-        let empty_again = empty_since.map_or(f64::INFINITY, |t| t + EMPTY_AGAIN);
         let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
         let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, charger_due, sleep_test_due, empty_again, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), usbc_due, battery_due, sleep_test_due, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -887,18 +871,7 @@ fn main() {
         if let Some(line) = usbc_irq.as_ref().filter(|_| usbc_changed) {
             line.take();
         }
-        let mut charger_changed = false;
-        if p[5].revents != 0 {
-            match charger_irq.as_mut().map(dumbfw::read_events) {
-                Some(Ok(events)) => charger_changed = events.iter().any(|e| e.kind == sys::EV_KEY && matches!(e.code, sys::KEY_CONNECT | sys::KEY_BATTERY | sys::KEY_PROG2)),
-                // Then each minute, as without it.
-                Some(Err(e)) if e.kind() != std::io::ErrorKind::WouldBlock => {
-                    say!("charger: interrupt lost: {e}");
-                    (charger_irq, charger_changed) = (None, true);
-                }
-                _ => {}
-            }
-        }
+        let charger_changed = p[5].revents != 0 && battery.interrupt();
         if p[6].revents & libc::POLLIN != 0 {
             stick_check |= uevents.as_ref().is_some_and(|u| u.take_block());
         }
@@ -999,8 +972,8 @@ fn main() {
         if let Some(what) = asked {
             say!("shown: details: {what:?}");
             let facts = match what {
-                Switch::Battery => status::battery_facts(gauge.as_ref().and_then(Rt9428::charge).map(rt9428::percent), gauge.as_ref().and_then(Rt9428::voltage)),
-                Switch::Charger => charger.as_ref().map_or_else(|| charging::charge_facts(None, false), |c| c.facts(charge_off_pin.is_some() && !charge_on)),
+                Switch::Battery => battery.facts(),
+                Switch::Charger => battery.charger_facts(),
                 _ => model_facts(),
             };
             fw().state.lock().unwrap().details(&facts);
@@ -1044,7 +1017,7 @@ fn main() {
         if is_reader && (poll_usbc || usbc_changed || tusb.is_none() && charger_changed || minute || now() >= usbc_due || (usbc_retry && now() >= next_house)) {
             let (mut a, offer) = match &tusb {
                 Some(chip) => chip.read(usbc_irq.is_some(), usbc_known),
-                None => (charger.as_ref().map_or(-1, |c| c.attached()), None),
+                None => (battery.attached(), None),
             };
             // One failed read is not a cable change, and would hold off deep sleep and the
             // empty battery until the next read.
@@ -1108,9 +1081,8 @@ fn main() {
                 trace_if_asked();
                 let marker = format!("{STICK}/dumbfw-power-test");
                 let wanted = Path::new(&marker).exists();
-                // On a charger there is no drain to measure; its last read can be a minute old,
-                // so it is read here. Deleting the marker makes the test run once.
-                let start_test = wanted && !charger.as_ref().and_then(|c| c.charge()).is_some_and(|c| c.power) && fs::remove_file(&marker).is_ok();
+                // On a charger there is no drain to measure. Deleting the marker makes the test run once.
+                let start_test = wanted && !battery.has_power() && fs::remove_file(&marker).is_ok();
                 sys::umount(STICK);
                 sys::sync();
                 log_saved = true;
@@ -1131,68 +1103,11 @@ fn main() {
         let shows = fw().state.lock().unwrap().shows(0);
         let appeared = shows && !first_line_shown;
         first_line_shown = shows;
-        let chips = minute || appeared || usbc_changed || charger_changed || now() >= charger_due || now() >= empty_again;
-        if chips {
-            let raw = gauge.as_ref().and_then(Rt9428::charge);
-            let charge = raw.map(rt9428::percent);
-            // Unreadable: not empty either, or this pass would come again at once.
-            if charge.is_none() {
-                empty_since = None;
-            }
-            if let (Some(b), Some(raw)) = (charge, raw) {
-                if last_battery != Some(b) {
-                    say!("battery {b}%");
-                    last_battery = Some(b);
-                }
-                // Stop cleanly before the battery's own protection cuts power, after two reads
-                // in a row; not while a cable may be charging it.
-                empty_since = if rt9428::is_empty(raw) && last_attach == 0 { empty_since.or(Some(now())) } else { None };
-                if empty_since.is_some_and(|t| now() - t >= EMPTY_AGAIN) {
-                    shutdown::power_off(messages::BATTERY_EMPTY, route);
-                }
-                // Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
-                if let Some(pin) = &charge_off_pin {
-                    let want = if b >= 100 { false } else if b < 95 { true } else { charge_on };
-                    if want != charge_on && pin.set(!want) {
-                        charge_on = want;
-                        say!("charging {} at {b}%", if want { "enabled" } else { "disabled" });
-                    }
-                }
-            }
-            if let Some(chip) = &mut charger {
-                for line in chip.step(now(), (last_attach, usbc_offer), minute, charger_changed) {
-                    say(&line);
-                }
-            }
-            let charger_now = charger.as_ref().and_then(|c| c.charge());
-            power_now = charger_now.map(|c| c.power);
-            // Plugging in or unplugging a charger wakes the cells; an unreadable chip doesn't.
-            if let Some(Charge { power, .. }) = charger_now {
-                if last_power.replace(power).is_some_and(|p| p != power) {
-                    say!("external power {}", if power { "on" } else { "off" });
-                    fw().state.lock().unwrap().activity();
-                }
-            }
-            let cs = charger_now.map(|c| c.state);
-            if cs != last_charge_state {
-                const TEXT: [&str; 4] = ["not charging", "pre-charge", "fast charging", "charge done"];
-                // After a fault the BQ24075 blinks its line, twice a second.
-                say_seldom!("charger: {}", cs.map_or("unreadable", |c| TEXT[c as usize]));
-                last_charge_state = cs;
-            }
-            let mut st = fw().state.lock().unwrap();
-            st.info.battery = charge;
-            st.info.power = match charger_now {
-                Some(Charge { state: 1 | 2, .. }) => Power::Charging,
-                Some(Charge { power: true, .. }) => Power::Idle,
-                _ => Power::None,
-            };
-            if st.info.power == Power::Charging {
-                st.sleep.charging(now());
-            }
+        let chips = minute || appeared || usbc_changed || charger_changed || now() >= battery_due;
+        if chips && battery.step((last_attach, usbc_offer), minute, charger_changed) {
+            shutdown::power_off(messages::BATTERY_EMPTY, route);
         }
-        // Not without the interrupt: the power is then known up to a minute late.
-        let cue = charger_cue.step(now(), power_now.filter(|_| charger_irq.is_some()), usb_up);
+        let cue = charger_cue.step(now(), battery.power_at_once(), usb_up);
         if let Some(cue) = cue {
             notice(if cue == sound::Cue::ChargerIn { messages::CHARGER_CONNECTED } else { messages::CHARGER_DISCONNECTED });
             beep(cue);
@@ -1200,7 +1115,7 @@ fn main() {
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
         let step_over = power_test.as_ref().is_some_and(|t| t.over(now()));
         if let Some(t) = power_test.as_mut().filter(|t| t.sample_due(now())) {
-            t.sample(now(), gauge.as_ref().and_then(Rt9428::voltage));
+            t.sample(now(), battery.voltage());
         }
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
         // voltage. Each minute and when the state changes, or one per step while the power test
@@ -1209,10 +1124,10 @@ fn main() {
         let state = {
             let st = fw().state.lock().unwrap();
             let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
-            (st.sleep.asleep(), st.bluetooth.on, bt_host, st.hosts.pairing(), last_attach, last_power)
+            (st.sleep.asleep(), st.bluetooth.on, bt_host, st.hosts.pairing(), last_attach, battery.last_power)
         };
         let state_changed = last_state.replace(state) != Some(state);
-        if let Some(gauge) = gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
+        if let Some(gauge) = battery.gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
             let (asleep, bt, bt_host, pairing, attach, power) = state;
             let label = power_test.as_ref().map_or("off", |t| t.label());
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
@@ -1227,7 +1142,7 @@ fn main() {
         }
         if let Some(t) = power_test.as_mut().filter(|_| step_over) {
             if let Some((_, name, on)) = t.load() {
-                say!("volts load={name} on={on} power={last_power:?} 02={}", t.volts());
+                say!("volts load={name} on={on} power={:?} 02={}", battery.last_power, t.volts());
             }
             if let Some(stop) = cpu_load.take() {
                 stop.store(true, Ordering::Relaxed);
@@ -1265,7 +1180,7 @@ fn main() {
         }
         // Looked at on every pass, as a cable, a stick and Bluetooth each wake the loop. Not
         // with a cable: the PC would lose the reader, and the battery doesn't drain.
-        if is_reader && power_now == Some(false) {
+        if is_reader && battery.power == Some(false) {
             let (due, busy) = {
                 let st = fw().state.lock().unwrap();
                 (st.sleep.deep_due(now()), st.bluetooth.busy.is_some())
@@ -1277,9 +1192,9 @@ fn main() {
                 keys.release_all(&mut Real);
                 if test {
                     sleep_test = false;
-                    shutdown::test_deep_sleep(gauge.as_ref());
+                    shutdown::test_deep_sleep(battery.gauge.as_ref());
                 } else {
-                    shutdown::deep_sleep(gauge.as_ref());
+                    shutdown::deep_sleep(battery.gauge.as_ref());
                 }
                 next_house = 0.0;
                 continue;
