@@ -825,7 +825,6 @@ impl Session {
     /// A link to one of our devices. A handle comes back for a new link: the old entry is stale.
     fn know_link(&mut self, handle: u16, address: &str) {
         self.known_links.retain(|l| l.0 != handle && l.1 != address);
-        self.known_links.truncate(CONNECTIONS * 2);
         self.known_links.push((handle, address.into()));
     }
 
@@ -884,6 +883,7 @@ impl Session {
                     }
                 }
                 linklog::Note::Gone { handle, reason } => {
+                    self.diagnosis.link_ended(handle);
                     match self.known_links.iter().position(|l| l.0 == handle) {
                         Some(i) => {
                             let (_, address) = self.known_links.remove(i);

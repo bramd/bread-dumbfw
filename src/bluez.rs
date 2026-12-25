@@ -214,10 +214,8 @@ impl Mgmt {
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.read(left)? {
-                Some((ev::COMMAND_COMPLETE | ev::COMMAND_STATUS, data)) => {
-                    if data.len() >= 3 && half(&data, 0) == opcode {
-                        return if data[2] == 0 { Ok(data[3..].to_vec()) } else { Err(refusal(data[2])) };
-                    }
+                Some((ev::COMMAND_COMPLETE | ev::COMMAND_STATUS, data)) if data.len() >= 3 && half(&data, 0) == opcode => {
+                    return if data[2] == 0 { Ok(data[3..].to_vec()) } else { Err(refusal(data[2])) };
                 }
                 Some(event) => self.events.push_back(event),
                 None if left.is_zero() => return Err("no answer from the kernel".into()),
@@ -583,6 +581,8 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixDatagram;
 
     #[test]
     fn refusals() {
@@ -646,5 +646,40 @@ mod tests {
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
+    }
+
+    fn pair() -> (File, UnixDatagram) {
+        let (ours, theirs) = UnixDatagram::pair().unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        (File::from(OwnedFd::from(ours)), theirs)
+    }
+
+    fn sent(theirs: &UnixDatagram) -> Vec<u8> {
+        let mut p = [0; 64];
+        let n = theirs.recv(&mut p).unwrap();
+        p[..n].to_vec()
+    }
+
+    #[test]
+    fn commands_and_events() {
+        let (socket, theirs) = pair();
+        let mut mgmt = Mgmt { socket, device: 1, events: VecDeque::new() };
+        let tell = |code: u16, device: u16, data: &[u8]| {
+            let mut p: Vec<u8> = [code, device, data.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
+            p.extend(data);
+            theirs.send(&p).unwrap();
+        };
+        tell(ev::CONNECTED, 1, &[7]);
+        tell(ev::COMMAND_COMPLETE, 2, &[5, 0, 0, 9]); // another chip's
+        tell(ev::COMMAND_COMPLETE, 1, &[0x14, 0, 2]); // of a disconnect before
+        tell(ev::COMMAND_COMPLETE, 1, &[5, 0, 0, 1, 2]);
+        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Ok(vec![1, 2]));
+        assert_eq!(sent(&theirs), [5, 0, 1, 0, 1, 0, 1]);
+        assert!(mgmt.has_events());
+        assert_eq!(mgmt.event(Duration::ZERO), Ok(Some((ev::CONNECTED, vec![7]))));
+        assert_eq!(mgmt.event(Duration::ZERO), Ok(Some((ev::COMMAND_COMPLETE, vec![0x14, 0, 2]))));
+        assert_eq!(mgmt.event(Duration::ZERO), Ok(None));
+        tell(ev::COMMAND_STATUS, 1, &[5, 0, 0x0b]);
+        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Err("management status 0b".into()));
     }
 }

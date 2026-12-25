@@ -49,7 +49,8 @@ pub(super) fn switch(on: bool) -> bool {
         None => Err("no chip".into()),
     };
     let ok = result.map_err(|e| say!("bluetooth: {}: {e}", if on { "start" } else { "stop" })).is_ok();
-    if ok {
+    if ok || !on {
+        // A stop that fails has ended the service too.
         let mut st = fw().state.lock().unwrap();
         st.bluetooth.on = Some(on);
         if !on {
@@ -139,17 +140,22 @@ pub(super) fn set(on: bool) {
         if on {
             message(busy, 60.0);
         }
-        if !switch(on) {
+        let worked = switch(on);
+        if on && !worked {
             return notice(messages::BLUETOOTH_FAILED);
         }
         fw().state.lock().unwrap().settings.bluetooth = on;
         if !on {
             slots::to_usb();
         }
-        notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
-        // Not at the start or around deep sleep.
-        fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
-        wake_main();
+        if worked {
+            notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
+            // Not at the start or around deep sleep.
+            fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
+            wake_main();
+        } else {
+            notice(messages::BLUETOOTH_FAILED);
+        }
         save(settings::BLUETOOTH, |s| s.bluetooth);
     });
 }
@@ -595,5 +601,28 @@ mod tests {
         }
         wait_for_chip();
         assert_eq!(now_shown(), messages::BLUETOOTH_FAILED);
+    }
+
+    #[test]
+    fn switching_off_fails() {
+        let _firmware = firmware();
+        with_two_devices();
+        state().settings.bluetooth = true;
+        set(false); // there is no chip
+        wait_for_chip();
+        let st = state();
+        assert_eq!((st.bluetooth.on, st.settings.bluetooth, st.hosts.active()), (Some(false), false, Target::Usb));
+        drop(st);
+        assert!(cues().is_empty());
+    }
+
+    #[test]
+    fn a_stop_that_fails_counts_as_off() {
+        let _firmware = firmware();
+        with_two_devices();
+        Bluetooth.connected("one", true);
+        assert!(!switch(false)); // there is no chip
+        assert_eq!(state().bluetooth.on, Some(false));
+        assert!(!state().hosts.connected(Target::Slot(0)));
     }
 }

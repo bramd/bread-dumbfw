@@ -408,7 +408,7 @@ impl Hosts {
             match (key, Target::from_name(key)) {
                 ("key", _) if is_address(address) => hosts.keys.extend(LinkKey::from_text(name).map(|k| (address.to_string(), k))),
                 ("active", _) => hosts.active = Target::from_name(value).unwrap_or(Target::Usb),
-                (_, Some(Target::Slot(s))) if is_address(address) => hosts.devices[s] = Some(Device::new(address, name)),
+                (_, Some(Target::Slot(s))) if is_address(address) && hosts.slot_of(address).is_none() => hosts.devices[s] = Some(Device::new(address, name)),
                 _ => {}
             }
         }
@@ -813,16 +813,19 @@ mod tests {
 
     #[test]
     fn file() {
-        let mut h = with_devices(&[0, 4]);
-        h.devices[4] = Some(Device::new(A, ""));
+        let mut h = with_devices(&[0]);
+        h.devices[4] = Some(Device::new(B, ""));
         h.select(Slot(4));
         assert_eq!(h.device_name(), Some("unnamed"));
         let text = h.to_text();
-        assert!(text.ends_with(&format!("\nactive bt5\nbt1 {A} My PC\nbt5 {A}\n")));
+        assert!(text.ends_with(&format!("\nactive bt5\nbt1 {A} My PC\nbt5 {B}\n")));
         let back = Hosts::from_text(&text);
         assert_eq!((back.active, &back.devices), (h.active, &h.devices));
         let odd = Hosts::from_text("active bt9\nbt1 hello\nusb 00:00:5E:00:53:01\nbt2\n\u{0}");
         assert_eq!((odd.active, odd.devices), (Usb, Default::default()));
         assert_eq!(Hosts::from_text("").active, Usb);
+        // A device is in one slot.
+        let twice = Hosts::from_text(&format!("bt1 {A} PC\nbt2 {A} PC"));
+        assert!(twice.devices[0].is_some() && twice.devices[1].is_none());
     }
 }

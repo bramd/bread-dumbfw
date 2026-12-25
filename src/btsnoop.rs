@@ -49,6 +49,7 @@ pub fn write(path: &str) -> io::Result<()> {
     let mut f = File::create(path)?;
     f.write_all(&header())?;
     f.write_all(&t.data)?;
+    drop(t); // Bluetooth goes on meanwhile
     f.sync_all()
 }
 
@@ -59,20 +60,22 @@ fn header() -> Vec<u8> {
     h
 }
 
+/// Commands that start with a device's address. A Command Complete that repeats it has it after the status.
+fn has_address(op: u16) -> bool {
+    matches!(op, 0x0405 | 0x0408..=0x040e | 0x0419 | 0x041a | 0x0429..=0x0430 | 0x0433 | 0x0434 | 0x080b | 0x0c0d | 0x0c12)
+}
+
 /// Where a device's address is in a command (opcode, length, parameters) or an event
 /// (code, length, parameters).
 fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
     let at = match opcode {
-        2 if p.len() >= 3 => match h16(p, 0) {
-            0x0405 | 0x0408 | 0x0409 | 0x040a | 0x040b | 0x040c | 0x040d | 0x040e | 0x0419 | 0x041a | 0x0429 | 0x042a | 0x042b | 0x042c | 0x042d | 0x042e | 0x042f | 0x0430 | 0x0433 | 0x0434 | 0x080b | 0x0c0d | 0x0c12 => 3,
-            _ => return None,
-        },
+        2 if p.len() >= 3 && has_address(h16(p, 0)) => 3,
         3 if p.len() >= 2 => match p[0] {
             0x04 | 0x16 | 0x17 | 0x18 | 0x20 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x3b | 0x3c | 0x3d => 2,
             0x07 | 0x12 | 0x36 => 3,
             0x03 | 0x2c => 5,
-            // Read BD_ADDR: our own.
-            0x0e if p.len() >= 6 && h16(p, 3) == READ_ADDRESS => 6,
+            // Command Complete: our own, or the one the command had.
+            0x0e if p.len() >= 6 && (h16(p, 3) == READ_ADDRESS || has_address(h16(p, 3))) => 6,
             _ => return None,
         },
         _ => return None,
@@ -312,5 +315,31 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(file.starts_with(&header()));
         assert!(file.ends_with(&[0x05, 4, 0, 1, 0, 0x13]));
+    }
+
+    #[test]
+    fn each_packet_hides_its_own_address_and_key() {
+        // What comes before the address, between address and secret, and the secret's length.
+        let packets: [(u16, &[u8], &[u8], usize); 13] = [
+            (2, &[0x0b, 0x04, 22], &[], 16),
+            (2, &[0x0d, 0x04, 23], &[16], 16),
+            (2, &[0x2e, 0x04, 10], &[], 4),
+            (3, &[0x18, 22], &[], 16),
+            (3, &[0x33, 10], &[], 4),
+            (3, &[0x3b, 10], &[], 4),
+            (3, &[0x04, 6], &[], 0),
+            (3, &[0x07, 7, 0], &[], 0),
+            (3, &[0x12, 7, 0], &[], 0),
+            (3, &[0x36, 7, 0], &[], 0),
+            (3, &[0x03, 9, 0, 1, 0], &[], 0),
+            (3, &[0x0e, 10, 1, 0x09, 0x10, 0], &[], 0),
+            (3, &[0x0e, 10, 1, 0x0b, 0x04, 0], &[], 0),
+        ];
+        for (opcode, before, between, secret) in packets {
+            let mut t = Trace::new();
+            t.add(opcode, 0, &[before, &ADDRESS, between, &KEY[..secret]].concat(), 0);
+            let hidden = [before, &[1, 0, 0, 0, 0, 0], between, &[0; 16][..secret]].concat();
+            assert_eq!(t.data[24..], hidden, "{before:x?}");
+        }
     }
 }

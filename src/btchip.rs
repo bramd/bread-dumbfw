@@ -37,7 +37,14 @@ pub(crate) fn set_power(on: bool) -> Result<(), String> {
     if on && CUT.load(Ordering::SeqCst) {
         return Err("the power is cut for a reboot".into());
     }
-    if POWER.get().is_some_and(|p| p.set(on)) { Ok(()) } else { Err("cannot switch the power".into()) }
+    if !POWER.get().is_some_and(|p| p.set(on)) {
+        return Err("cannot switch the power".into());
+    }
+    if on && CUT.load(Ordering::SeqCst) {
+        cut_power(); // it came just before we switched on
+        return Err("the power is cut for a reboot".into());
+    }
+    Ok(())
 }
 
 /// Starts, and once more if that fails. After each failure `undo`.

@@ -84,9 +84,9 @@ impl Diagnosis {
         self.add(CHIP.into(), text);
     }
 
-    /// An answer about a link, unless asked for the cells (`bluez::signal`) and not for the log.
+    /// An answer about a link: the kernel and the cells (`bluez::signal`) ask too, not for the log.
     pub fn add_link(&mut self, who: String, text: String) {
-        if self.asked.is_some() || !is_signal(&text) {
+        if self.asked.is_some() {
             self.add(who, text);
         }
     }
@@ -133,6 +133,11 @@ impl Diagnosis {
         }
     }
 
+    /// Not by `due`: packets are sent before a link counts as up.
+    pub fn link_ended(&mut self, handle: u16) {
+        self.sent.retain(|s| s.0 != handle);
+    }
+
     pub fn sent(&self, handle: u16) -> u32 {
         self.sent.iter().find(|s| s.0 == handle).map_or(0, |s| s.1)
     }
@@ -161,10 +166,6 @@ fn steady(parts: &[String]) -> String {
 /// A note about a link's power mode: these come and go all the time.
 fn is_mode(text: &str) -> bool {
     ["awake", "asleep", "on hold"].iter().any(|m| text.starts_with(m))
-}
-
-fn is_signal(text: &str) -> bool {
-    ["rssi ", "quality ", "hops on "].iter().any(|s| text.starts_with(s))
 }
 
 /// CPU time of the whole firmware, in ticks of 10 ms.
@@ -247,11 +248,14 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_asked_for_the_cells_stays_out() {
+    fn only_answers_to_our_questions_count() {
         let (mut d, now) = (Diagnosis::default(), Instant::now());
         d.add_link("bt1".into(), "rssi -90".into());
-        d.add_link("bt1".into(), "can do [ff]".into());
-        assert_eq!(round(&mut d, now, "bt1", &["rssi -40"]), ["bt1: can do [ff], rssi -40"]);
+        d.add_link("bt2".into(), "key 16 bytes".into());
+        assert_eq!(round(&mut d, now, "bt1", &["rssi -40"]), ["bt1: rssi -40"]);
+        // Too late.
+        d.add_link("bt1".into(), "it leads".into());
+        assert!(round(&mut d, now, "bt1", &["rssi -40"]).is_empty());
     }
 
     #[test]
@@ -263,6 +267,11 @@ mod tests {
         d.due(now, &up(&[(2, "bt2")]));
         assert!(d.first(1));
         assert!(d.is_news(1, "asleep") && !d.is_news(2, "asleep"));
+        d.count_sent(2, 3);
+        d.due(now, &up(&[(1, "bt1")]));
+        assert_eq!(d.sent(2), 3, "not up yet");
+        d.link_ended(2);
+        assert_eq!(d.sent(2), 0);
     }
 
     #[test]
