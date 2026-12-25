@@ -97,7 +97,7 @@ fn mounted<T>(ro: bool, work: impl FnOnce() -> Result<T, String>) -> Result<T, S
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | if ro { libc::MS_RDONLY } else { 0 };
     sys::mount(PART, MNT, "vfat", flags, "").map_err(|e| format!("mount {PART}: {e}"))?;
     let done = work();
-    sys::umount(MNT);
+    let _ = sys::unmount(MNT);
     done
 }
 

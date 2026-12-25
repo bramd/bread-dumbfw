@@ -5,35 +5,34 @@
 use crate::{cells, messages, model, msleep, now, read_cells, read_file, run, say, show, sys, write_file, DISPLAY_DEV};
 use std::path::Path;
 
-/// Same contract as leaven's clear-bootinprod: only 0 or 1 is expected, and the
-/// value is read back after writing.
-fn set_bootinprod(value: &str, run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
+/// Only 0 or 1 is expected, as in leaven's clear-bootinprod.
+fn clear_bootinprod(run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
     let get = ["/usr/sbin/fw_printenv", "-n", "bootinprod"];
-    let Some(cur) = run(&get) else {
+    let Some(current) = run(&get) else {
         say("fw_printenv bootinprod failed");
         return false;
     };
-    if cur != "0" && cur != "1" {
-        say!("unexpected bootinprod={cur}; left unchanged");
-        return false;
-    }
-    if cur == value {
+    if current == "0" {
         return true;
     }
-    if run(&["/usr/sbin/fw_setenv", "bootinprod", value]).is_none() {
-        say!("fw_setenv bootinprod {value} failed");
+    if current != "1" {
+        say!("unexpected bootinprod={current}; left unchanged");
+        return false;
+    }
+    if run(&["/usr/sbin/fw_setenv", "bootinprod", "0"]).is_none() {
+        say("fw_setenv bootinprod 0 failed");
         return false;
     }
     sys::sync();
-    if run(&get).as_deref() != Some(value) {
-        say!("bootinprod did not change to {value}");
+    if run(&get).as_deref() != Some("0") {
+        say("bootinprod did not change to 0");
         return false;
     }
     true
 }
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
-/// power-on boots stock. Failures are logged; the caller carries on.
+/// power-on boots stock. The caller carries on after a failure.
 pub fn reader_init() {
     let nosuid_nodev = libc::MS_NOSUID | libc::MS_NODEV;
     let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", 0, "");
@@ -62,11 +61,7 @@ pub fn reader_init() {
     }
     read_cells();
     show(messages::STARTING);
-    say!(
-        "cells on (type {}, {} cells)",
-        cell_type.unwrap_or(""),
-        cells()
-    );
+    say!("{} cells, type {}", cells(), cell_type.unwrap_or("unknown"));
 
     for _ in 0..1000 {
         if Path::new("/dev/mmcblk0").exists() {
@@ -74,7 +69,7 @@ pub fn reader_init() {
         }
         msleep(10);
     }
-    if !set_bootinprod("0", &mut run) {
+    if !clear_bootinprod(&mut run) {
         show("err env");
         say("bootinprod NOT cleared: the next power-on may boot the stick again");
         msleep(3000);
@@ -94,14 +89,12 @@ pub fn boot_stats() -> String {
 
 fn load_text(stat: &str, disks: &str) -> String {
     let mut parts = Vec::new();
-    // user nice system idle iowait irq softirq, in hundredths of a second
+    // user nice system idle iowait irq softirq steal, in hundredths of a second
     let cpu: Vec<u64> = stat.lines().next().unwrap_or("").split_whitespace().skip(1).filter_map(|v| v.parse().ok()).collect();
     if let [user, nice, system, idle, iowait, rest @ ..] = &cpu[..] {
         let busy = user + nice + system + rest.iter().take(3).sum::<u64>();
-        let total = busy + idle + iowait;
-        if let (Some(busy), Some(waiting)) = ((busy * 100).checked_div(total), (iowait * 100).checked_div(total)) {
-            parts.push(format!("cpu busy {busy}%, waiting for disks {waiting}%"));
-        }
+        let total = (busy + idle + iowait).max(1);
+        parts.push(format!("cpu busy {}%, waiting for disks {}%", busy * 100 / total, iowait * 100 / total));
     }
     for line in disks.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -142,7 +135,7 @@ mod tests {
     /// The bootloader's variable: whether it was as wanted in the end, its value, and how often it was written.
     fn after_setting(value: Option<&str>, takes: bool) -> (bool, Option<String>, usize) {
         let (mut value, mut writes) = (value.map(String::from), 0);
-        let ok = set_bootinprod("0", &mut |argv| match argv {
+        let ok = clear_bootinprod(&mut |argv| match argv {
             ["/usr/sbin/fw_printenv", "-n", "bootinprod"] => value.clone(),
             ["/usr/sbin/fw_setenv", "bootinprod", new] => {
                 writes += 1;
@@ -168,8 +161,8 @@ mod tests {
 
     #[test]
     fn load() {
-        let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 100 0 50 800 50 0 0 0 0 0\n";
-        let disks = "   8       0 sda 40 0 2048 300 0 0 0 0 0 310 300\n 179 0 mmcblk0 10 0 64 20 2 0 8 4 0 25 24 0 0 0 0\n 179 1 mmcblk0p1 10 0 64 20 0 0 0 0 0 20 20\n   7 0 loop0 0 0 0 0 0 0 0 0 0 0 0\n";
+        let stat = "cpu  60 30 20 800 50 10 20 10 500 0\ncpu0 60 30 20 800 50 10 20 10 500 0\n";
+        let disks = "   8       0 sda 40 0 2048 300 0 0 0 0 0 310 300\n   8 1 sda1 40 0 2048 300 0 0 0 0 0 310 300\n   8 16 sdb 0 0 0 0 0 0 0 0 0 0 0\n 179 0 mmcblk0 10 0 64 20 2 0 8 4 0 25 24 0 0 0 0\n 179 1 mmcblk0p1 10 0 64 20 0 0 0 0 0 20 20\n   7 0 loop0 10 0 64 20 0 0 0 0 0 20 20\n";
         assert_eq!(
             load_text(stat, disks),
             "cpu busy 15%, waiting for disks 5%; sda read 1024 kB in 300 ms, wrote 0 kB in 0 ms, busy 310 ms; mmcblk0 read 32 kB in 20 ms, wrote 4 kB in 4 ms, busy 25 ms"

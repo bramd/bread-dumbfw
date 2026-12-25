@@ -12,21 +12,21 @@ mod cc;
 pub mod charging;
 pub mod clock;
 pub mod emmc;
-pub mod hci;
+mod hci;
 pub mod hid;
 pub mod hosts;
 pub mod idle;
 pub mod keys;
-pub mod linklog;
+mod linklog;
 mod log;
 pub mod messages;
 pub mod model;
-pub mod nxp88w8997;
+mod nxp88w8997;
 mod rtl8723ds;
 pub mod partition;
 pub mod power_test;
 pub mod rt9428;
-pub mod sdp;
+mod sdp;
 pub mod settings;
 pub mod sleep;
 pub mod sound;
@@ -34,12 +34,12 @@ mod startup;
 pub mod status;
 pub mod sys;
 pub mod tusb320;
-pub mod uart;
+mod uart;
 mod usb3751;
 pub mod wakeups;
 
 pub use braille::{cells, read_cells, show, text_cells, DISPLAY_DEV};
-pub use log::{after, last_lines, log_text, log_to, save_log, say, say_seldom};
+pub use log::{log_text, log_to, save_log, say, say_seldom};
 pub use startup::{boot_stats, install_panic_hook, reader_init, stop_here};
 
 use std::fs::{File, OpenOptions};
@@ -50,7 +50,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const STICK: &str = "/mnt";
-pub const MARKER: &str = "boottoprod.cca106dead404bcdbfa2092c5c89ffda";
+const MARKER: &str = "boottoprod.cca106dead404bcdbfa2092c5c89ffda";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
 /// Our gpio-keys node's label (device/dts/): power, volume and OK buttons.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
@@ -92,7 +92,7 @@ pub fn read_file(path: &str) -> Option<String> {
 }
 
 /// Runs a helper and captures its stdout; `None` unless it exits with status 0.
-pub fn run(argv: &[&str]) -> Option<String> {
+pub(crate) fn run(argv: &[&str]) -> Option<String> {
     let out = Command::new(argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
@@ -109,15 +109,15 @@ pub fn run(argv: &[&str]) -> Option<String> {
 pub fn mount_stick() -> bool {
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
     for d in 'a'..='h' {
-        for part in [1, 2, 3, 4, 0] {
-            let node = if part == 0 { format!("/dev/sd{d}") } else { format!("/dev/sd{d}{part}") };
+        for part in ["1", "2", "3", "4", ""] {
+            let node = format!("/dev/sd{d}{part}");
             if !Path::new(&node).exists() || sys::mount(&node, STICK, "vfat", flags, "").is_err() {
                 continue;
             }
             if Path::new(&format!("{STICK}/{MARKER}")).exists() {
                 return true;
             }
-            sys::umount(STICK);
+            let _ = sys::unmount(STICK);
         }
     }
     false
@@ -132,7 +132,6 @@ fn input_event_number(devices: &str, name: &str) -> Option<u32> {
     let wanted = format!("N: Name=\"{name}\"");
     let block = devices.split("\n\n").find(|b| b.lines().any(|l| l == wanted))?;
     let handlers = block.lines().find_map(|l| l.strip_prefix("H: Handlers="))?;
-    // The reader's kernel has no kbd handler, so the list can be just "event0".
     handlers.split_whitespace().find_map(|h| h.strip_prefix("event")?.parse().ok())
 }
 

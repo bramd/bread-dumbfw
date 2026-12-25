@@ -31,7 +31,7 @@ fn read_locked<T>(part: &str, read: impl FnOnce(&str) -> T) -> Result<T, String>
     // errors=continue: the partition's own setting could be to panic.
     sys::mount(part, MNT, "ext4", FLAGS | libc::MS_RDONLY, "noload,errors=continue").map_err(err("mount"))?;
     let result = read(MNT);
-    sys::umount(MNT);
+    let _ = sys::unmount(MNT);
     Ok(result)
 }
 

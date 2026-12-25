@@ -5,30 +5,33 @@
 use crate::{append_file, now, sys};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-static LOG_STDERR: AtomicBool = AtomicBool::new(false);
-static LOG: Mutex<(&str, String)> = Mutex::new(("dumbfw", String::new()));
-const LOG_MAX: usize = 1024 * 1024; // lines past this are lost: days of gauge and wake-up lines
-
-pub fn log_to(tag: &'static str, also_stderr: bool) {
-    LOG.lock().unwrap().0 = tag;
-    LOG_STDERR.store(also_stderr, Ordering::Relaxed);
+struct Log {
+    tag: &'static str,
+    to_stderr: bool,
+    text: String,
 }
 
-/// Goes to a buffer saved on the stick, and to the kernel log for a serial console.
+static LOG: Mutex<Log> = Mutex::new(Log { tag: "dumbfw", to_stderr: false, text: String::new() });
+const LOG_MAX: usize = 1024 * 1024; // lines past this are lost: days of gauge and wake-up lines
+
+pub fn log_to(tag: &'static str, to_stderr: bool) {
+    let mut log = LOG.lock().unwrap();
+    (log.tag, log.to_stderr) = (tag, to_stderr);
+}
+
 pub fn say(line: &str) {
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let entry = format!("[{:8.3}] {line}\n", now());
-    if log.1.len() + entry.len() < LOG_MAX {
-        log.1.push_str(&entry);
+    if log.text.len() + entry.len() < LOG_MAX {
+        log.text.push_str(&entry);
     }
     if let Ok(mut k) = OpenOptions::new().write(true).open("/dev/kmsg") {
-        let _ = k.write_all(format!("{}: {line}\n", log.0).as_bytes());
+        let _ = k.write_all(format!("{}: {line}\n", log.tag).as_bytes());
     }
-    if LOG_STDERR.load(Ordering::Relaxed) {
-        eprintln!("{}: {line}", log.0);
+    if log.to_stderr {
+        eprintln!("{}: {line}", log.tag);
     }
 }
 
@@ -48,7 +51,6 @@ impl Seldom {
     /// What to log now that `line` came.
     fn next(&mut self, line: &str, now: f64) -> Vec<String> {
         let mut out = Vec::new();
-        // A kind is kept for a minute after it was said; then how often it came meanwhile.
         self.0.retain(|(l, said, more)| {
             let keep = now - said < SELDOM_EVERY;
             if !keep && *more > 0 {
@@ -79,20 +81,20 @@ macro_rules! say_seldom {
 }
 
 pub fn log_text() -> String {
-    LOG.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    LOG.lock().unwrap_or_else(|e| e.into_inner()).text.clone()
 }
 
 /// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
 /// goes stale. The last lines saved find the place again; stamps alone don't, as the
 /// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
-pub fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
+fn after<'a>(all: &'a str, anchor: &str) -> &'a str {
     match all.rfind(anchor) {
         Some(at) if !anchor.is_empty() => &all[at + anchor.len()..],
         _ => all,
     }
 }
 
-pub fn last_lines(text: &str, n: usize) -> &str {
+fn last_lines(text: &str, n: usize) -> &str {
     let start = text.trim_end_matches('\n').rmatch_indices('\n').nth(n - 1).map_or(0, |(i, _)| i + 1);
     &text[start..]
 }

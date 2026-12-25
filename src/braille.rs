@@ -19,7 +19,7 @@ pub fn read_cells() {
     }
 }
 
-/// North American Computer Braille, as far as our texts need it; capitals get dot 7.
+/// North American Computer Braille: all of ASCII, and what else is likely in a device's name.
 /// Unicode braille stands for itself. Bit 0 is dot 1.
 fn nabcc(c: char) -> u8 {
     const LETTERS: [u8; 26] = [
@@ -33,11 +33,9 @@ fn nabcc(c: char) -> u8 {
         'A'..='Z' => LETTERS[c as usize - 'A' as usize] | 0x40,
         '0'..='9' => DIGITS[c as usize - '0' as usize],
         ' '..='~' => SIGNS.iter().find(|s| s.0 == c).map_or(0, |s| s.1),
-        // For names of devices.
         '‘' | '’' => nabcc('\''),
         '“' | '”' => nabcc('"'),
         '–' | '—' => nabcc('-'),
-        '\u{a0}' => 0,
         _ => match LATIN.iter().find(|l| l.1.contains(c)) {
             Some((plain, _)) => nabcc(*plain),
             None => 0x3f,
@@ -67,14 +65,10 @@ pub fn text_cells(text: &str) -> [u8; 40] {
     dots
 }
 
-pub fn show(text: &str) -> bool {
-    let n = cells().min(40);
-    let dots = text_cells(text);
-    OpenOptions::new()
-        .write(true)
-        .open("/dev/brailledisplay")
-        .and_then(|mut f| f.write_all(&dots[..n]))
-        .is_ok()
+pub fn show(text: &str) {
+    if let Ok(mut f) = OpenOptions::new().write(true).open("/dev/brailledisplay") {
+        let _ = f.write_all(&text_cells(text)[..cells()]);
+    }
 }
 
 #[cfg(test)]
@@ -87,10 +81,14 @@ mod tests {
         assert_eq!(cells[..9], [0x2d, 0x6d, 0x29, 0x31, 0x24, 0x8e, 0x71, 0, 0xff]);
         assert!(cells[9..].iter().all(|&c| c == 0));
         assert_eq!(text_cells("Zoë’s (2)")[..9], text_cells("Zoe's (2)")[..9]);
-        // Each sign of ASCII has its own cell.
-        let mut all: Vec<u8> = (' '..='~').map(nabcc).collect();
-        all.sort();
-        all.dedup();
-        assert_eq!(all.len(), 95);
+        assert_eq!(text_cells("Ñ–“é”"), text_cells("N-\"e\""));
+        assert_eq!(text_cells(&"й".repeat(41)), [0x3f; 40]);
+        // Braille ASCII: the character of each pattern of dots 1 to 6, in order.
+        let ascii = r##" a1b'k2l`cif/msp"e3h9o6r~djg>ntq,*5<-u8v.%{$+x!&;:4|0z7(_?w}#y)="##;
+        assert!(ascii.chars().map(nabcc).eq(0..64));
+        // Capitals and @[\]^ are the character 32 further on, with dot 7.
+        for c in '@'..='^' {
+            assert_eq!(nabcc(c), nabcc((c as u8 + 32) as char) | 0x40);
+        }
     }
 }

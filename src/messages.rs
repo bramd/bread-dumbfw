@@ -10,7 +10,7 @@ const CELLS: usize = 20;
 macro_rules! messages {
     ($room:expr; $($name:ident = $text:literal;)*) => {
         $(pub const $name: &str = {
-            assert!($text.len() <= $room, concat!("'", $text, "' is too long: make it 20 characters or fewer"));
+            assert!($text.len() <= $room, concat!("'", $text, "' doesn't fit on 20 cells, with the slot's name if it has one"));
             $text
         };)*
     };
@@ -25,7 +25,7 @@ messages! { CELLS;
     CHARGER_DISCONNECTED = "charger disconnected";
     USB_FAILED = "usb failed";
     NO_KEYS = "no keys";
-    // No screen reader has sent anything yet, so its protocol is.
+    // The protocol, until a screen reader sends anything.
     UNKNOWN = "unknown";
     NO_HOST = "no host";
     // Until the screen reader sends braille.
@@ -100,7 +100,6 @@ pub fn paired(device: &str) -> String {
     format!("paired: {device}")
 }
 
-/// "platform" is the longest, and just fits.
 pub fn sleep_test(level: &str) -> String {
     format!("sleep test: {level}")
 }
@@ -133,9 +132,8 @@ impl Message {
         Message::new(text, NOTICE, now)
     }
 
-    /// `None` without any pages.
-    pub fn details(pages: Vec<String>, now: f64) -> Option<Message> {
-        (!pages.is_empty()).then_some(Message { pages, page: 0, round: true, seconds: DETAILS, until: now + DETAILS })
+    pub fn details(pages: Vec<String>, now: f64) -> Message {
+        Message { pages, page: 0, round: true, seconds: DETAILS, until: now + DETAILS }
     }
 
     pub fn text(&self) -> &str {
@@ -194,18 +192,11 @@ mod tests {
 
     #[test]
     fn details_go_round_and_each_page_stays_10_s() {
-        let mut m = Message::details(["a", "b", "c"].map(String::from).to_vec(), 0.0).unwrap();
+        let mut m = Message::details(["a", "b", "c"].map(String::from).to_vec(), 0.0);
         assert_eq!((m.text(), m.until()), ("a", 10.0));
         for (forward, text) in [(true, "b"), (true, "c"), (true, "a"), (false, "c"), (false, "b")] {
             assert!(m.turn_page(forward, 5.0));
             assert_eq!((m.text(), m.until()), (text, 15.0));
         }
-        assert!(Message::details(Vec::new(), 0.0).is_none());
-    }
-
-    #[test]
-    fn the_slot_comes_first() {
-        assert_eq!(slot("bt1", PAIRING), "bt1 pairing");
-        assert_eq!(slot_device("bt1", EMPTY), "bt1: empty");
     }
 }

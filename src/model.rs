@@ -23,8 +23,7 @@ pub fn record() -> Option<Vec<u8>> {
 /// The model's name, or `None` if the record is damaged or unknown.
 pub fn name(record: &[u8]) -> Option<&'static str> {
     let record = record.get(..72)?;
-    let number = |at: usize| Some(u32::from_le_bytes(record.get(at..at + 4)?.try_into().ok()?));
-    if number(0)? != 0xbeadcafe || number(60)? != checksum(&record[..60]) || record[4] != 0 {
+    if record[..4] != 0xbeadcafe_u32.to_le_bytes() || record[60..64] != checksum(&record[..60]).to_le_bytes() || record[4] != 0 {
         return None;
     }
     let (name, cells) = MODELS.get(usize::from(record[7]).checked_sub(1)?)?;
@@ -35,7 +34,7 @@ pub fn name(record: &[u8]) -> Option<&'static str> {
 /// anything unclear is `None`.
 pub fn cell_type(record: &[u8], cmdline: &str) -> Option<&'static str> {
     name(record)?;
-    match record.get(68)? {
+    match record[68] {
         0 => Some("KGS_HV513"),
         1 => Some("KGS_HV509"),
         // Never filled in, as on a Mantis: what the bootloader chose.
@@ -62,13 +61,17 @@ fn checksum(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
+    fn with_checksum(mut record: Vec<u8>) -> Vec<u8> {
+        let sum = checksum(&record[..60]);
+        record[60..64].copy_from_slice(&sum.to_le_bytes());
+        record
+    }
+
     fn made(model: u8, cells: u8, cell_type: u8) -> Vec<u8> {
         let mut record = vec![0; 128];
         record[..8].copy_from_slice(&[0xfe, 0xca, 0xad, 0xbe, 0, cells, 0, model]);
-        let sum = checksum(&record[..60]);
-        record[60..64].copy_from_slice(&sum.to_le_bytes());
         record[68] = cell_type;
-        record
+        with_checksum(record)
     }
 
     #[test]
@@ -84,10 +87,16 @@ mod tests {
         assert_eq!(name(&made(0, 20, 0)), None);
         assert_eq!(name(&made(8, 20, 0)), None);
         assert_eq!(name(&made(6, 40, 0)[..71]), None);
-        for at in [0, 4, 30, 63] {
+        for at in [30, 63] {
             let mut damaged = made(6, 40, 0);
             damaged[at] ^= 1;
             assert_eq!(name(&damaged), None, "byte {at}");
+        }
+        // The magic and the format count too, also when the checksum is right.
+        for at in [0, 4] {
+            let mut other = made(6, 40, 0);
+            other[at] ^= 1;
+            assert_eq!(name(&with_checksum(other)), None, "byte {at}");
         }
     }
 

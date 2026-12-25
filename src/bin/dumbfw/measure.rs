@@ -333,4 +333,9 @@ mod tests {
         assert!(!tests.sample(|| Some(0xc250)));
         assert_eq!(tests.power.unwrap().volts(), "c250");
     }
+
+    #[test]
+    fn each_level_of_the_sleep_test_fits_on_20_cells() {
+        assert!(TEST_LEVELS.iter().all(|level| messages::sleep_test(level).len() <= 20));
+    }
 }

@@ -2,7 +2,7 @@
 //! The kernel's Bluetooth stack without BlueZ's daemon: its management socket
 //! (include/net/bluetooth/mgmt.h) and L2CAP sockets.
 
-use crate::sys::ioctl;
+use crate::sys::{check, ioctl};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -79,10 +79,6 @@ pub fn name_in(mut data: &[u8]) -> Option<String> {
         data = &rest[len..];
     }
     None
-}
-
-fn check(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
 fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {

@@ -16,7 +16,7 @@ pub(super) fn wait() -> bool {
 }
 
 pub(super) fn unmount() {
-    sys::umount(STICK);
+    let _ = sys::unmount(STICK);
     sys::sync();
 }
 

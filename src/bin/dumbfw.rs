@@ -108,7 +108,7 @@ impl Shared {
             display_failed: false,
             display_retry: (0.0, 1.0),
             wrong_role: false,
-            info: Info { sound: settings.sound, perkins_off: settings.disable_perkins, ..Info::default() },
+            info: Info::default(),
             settings,
             bluetooth: bluetooth::State::default(),
             sleep,
@@ -215,9 +215,7 @@ impl Shared {
 
     /// Facts about the reader.
     fn details(&mut self, facts: &[String]) {
-        if let Some(message) = Message::details(status::pages(facts, cells()), now()) {
-            self.put_message(message);
-        }
+        self.put_message(Message::details(status::pages(facts, cells()), now()));
     }
 
     /// The switch right under a routing key.
@@ -232,7 +230,6 @@ impl Shared {
     fn status_key(&mut self, code: u8) -> bool {
         let Some(forward) = thumb_forward(code) else { return false };
         self.line = (self.line + if forward { 1 } else { status::LINES - 1 }) % status::LINES;
-        self.message = None;
         true
     }
 
@@ -248,6 +245,7 @@ impl Shared {
             Target::Usb => Link::None,
         };
         self.info.bluetooth = self.hosts.bluetooth(self.bluetooth.on == Some(true));
+        (self.info.sound, self.info.perkins_off) = (self.settings.sound, self.settings.disable_perkins);
         let cells = match &self.message {
             Some(message) => dumbfw::text_cells(message.text()),
             None if self.host_view() => self.hosts.cells(),
@@ -350,17 +348,13 @@ fn feed_watchdog() {
 /// The host sent a report in a protocol. Its keys go out in that one from now on. Reading a
 /// report doesn't count: a host may read all of them, whatever it speaks.
 fn heard(from: Target, protocol: Protocol) {
-    let changed = fw().state.lock().unwrap().hosts.heard(from, protocol);
-    if changed {
-        say!("{}: the host speaks the {} protocol", from.name(), protocol.name());
-        // Keys that are down go again, in this protocol.
-        let mut st = fw().state.lock().unwrap();
-        if from == Target::Usb {
-            st.send_usb_keys();
-        } else {
-            st.send_bluetooth_keys();
-        }
+    let mut st = fw().state.lock().unwrap();
+    if !st.hosts.heard(from, protocol) {
+        return;
     }
+    say!("{}: the host speaks the {} protocol", from.name(), protocol.name());
+    // Keys that are down go again, in this protocol.
+    if from == Target::Usb { st.send_usb_keys() } else { st.send_bluetooth_keys() }
 }
 
 fn handle_output(from: Target, feature: bool, r: &[u8]) {
@@ -368,7 +362,7 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         heard(from, protocol);
     }
     let n = cells();
-    let cells = match (feature, r) {
+    let (offset, data) = match (feature, r) {
         (false, [REP_CELLS, _, offset, count, data @ ..]) => {
             let offset = *offset as usize;
             if offset >= n {
@@ -379,7 +373,7 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
         }
         (false, [REP_STANDARD, data @ ..]) => (0, &data[..data.len().min(n)]),
         (true, [REP_STANDARD, identifier @ ..]) => {
-            // Only for the log: what the host does doesn't depend on which screen reader it is.
+            // Only for the log.
             return say!("{}: {}", from.name(), hid::screen_reader(identifier));
         }
         (_, [REP_KEEP_AWAKE, ..] | []) => return,
@@ -389,7 +383,7 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
     if from == Target::Usb {
         st.note_usb_asleep(false); // in case the resume event was missed
     }
-    let new = st.hosts.write(from, cells.0, cells.1);
+    let new = st.hosts.write(from, offset, data);
     if st.host_view() && st.hosts.active() == from {
         if new {
             st.activity();
@@ -471,24 +465,19 @@ impl Firmware for Real {
     }
 
     fn set_sound(&mut self, on: bool) {
-        let text = {
-            let mut st = fw().state.lock().unwrap();
-            (st.settings.sound, st.info.sound) = (on, on);
-            st.cues.push(sound::Cue::SoundOn); // silent when it is off now
-            st.settings.sound_text()
-        };
-        notice(text);
+        let mut st = fw().state.lock().unwrap();
+        st.settings.sound = on;
+        st.cues.push(sound::Cue::SoundOn); // silent when it is off now
+        let text = st.settings.sound_text();
+        st.notice(text);
         std::thread::spawn(|| save(settings::SOUND, |s| s.sound));
     }
 
     fn toggle_perkins(&mut self) {
-        let text = {
-            let mut st = fw().state.lock().unwrap();
-            st.settings.disable_perkins ^= true;
-            st.info.perkins_off = st.settings.disable_perkins;
-            st.settings.perkins_text()
-        };
-        notice(text);
+        let mut st = fw().state.lock().unwrap();
+        st.settings.disable_perkins ^= true;
+        let text = st.settings.perkins_text();
+        st.notice(text);
         std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
     }
 
@@ -618,7 +607,8 @@ fn main() {
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
     // while the stick is mounted: 1.9-4.3 s after init starts in the boot-time tests.
     let mut have_stick = false;
-    let from_emmc = is_reader && emmc::booted_from_emmc(&fs::read_to_string("/proc/cmdline").unwrap_or_default());
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let from_emmc = is_reader && emmc::booted_from_emmc(&cmdline);
     if from_emmc {
         // shortcut: from eMMC the built-in key map is used; a stick's map would need copying at install.
         say("booted from eMMC: no stick wait");
@@ -634,10 +624,12 @@ fn main() {
     let (mut keys, home_known) = input::load_keys(model, keymap);
     let settings = if is_reader { settings::load() } else { Settings::default() };
     // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
-    let sleep_after = arg("--sleep").and_then(|s| s.parse().ok()).unwrap_or(settings.sleep_minutes as f64 * 60.0);
-    let off_after = arg("--off").and_then(|s| s.parse().ok()).unwrap_or(settings.off_minutes as f64 * 60.0);
-    let timeout = |t: f64| (t > 0.0).then_some(t);
-    let shared = Shared::new(settings, Sleep::new(timeout(sleep_after), timeout(off_after), now()));
+    let after = |name, minutes: u32| {
+        let seconds = arg(name).and_then(|s| s.parse().ok()).unwrap_or(f64::from(minutes) * 60.0);
+        (seconds > 0.0).then_some(seconds)
+    };
+    let sleep = Sleep::new(after("--sleep", settings.sleep_minutes), after("--off", settings.off_minutes), now());
+    let shared = Shared::new(settings, sleep);
     let (braille, braille_reports) = mpsc::channel();
     let (keyboard, keyboard_reports) = mpsc::channel();
     let (media, media_reports) = mpsc::channel();
@@ -691,9 +683,6 @@ fn main() {
 
     let mut usb_link = usb::Link::default();
     let mut charger_cue = battery::ChargerCue::default();
-    // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
-    // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
-    // since boot, so the CPU wakes once for both and the Bluetooth thread.
     let (mut next_minute, mut next_house, mut next_tick) = (0.0, 0.0, 0.0);
     let mut wakeups = Wakeups::default();
     // Once more when Bluetooth has started too.
@@ -704,7 +693,7 @@ fn main() {
     *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     if from_emmc {
-        std::thread::spawn(|| emmc::boot_succeeded(&fs::read_to_string("/proc/cmdline").unwrap_or_default()));
+        std::thread::spawn(move || emmc::boot_succeeded(&cmdline));
     }
     let mut idle = dumbfw::idle::Idle::new(now());
     let mut last_wanted = None;
@@ -761,15 +750,15 @@ fn main() {
             usb::handle_events(&ep0, |event| match event {
                 usb::Event::Connected => {
                     say("usb connected");
-                    let mut st = fw().state.lock().unwrap();
-                    st.usb_asleep = false;
-                    if !st.hosts.connected(Target::Usb) {
-                        let bluetooth = st.settings.bluetooth;
-                        drop(st); // set_usb takes the lock itself
+                    let (known, bluetooth) = {
+                        let mut st = fw().state.lock().unwrap();
+                        st.usb_asleep = false;
+                        (st.hosts.connected(Target::Usb), st.settings.bluetooth)
+                    };
+                    if !known {
                         keys.set_usb(&mut Real, true, slots::usb_may_take_over(now() - ready, cable.at_start, bluetooth));
-                        st = fw().state.lock().unwrap();
                     }
-                    st.send_usb_keys(); // a report from before may still have been waiting
+                    fw().state.lock().unwrap().send_usb_keys(); // a report from before may still have been waiting
                     usb_link.set(true, now());
                 }
                 usb::Event::Disconnected => {
@@ -836,7 +825,7 @@ fn main() {
         }
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
         cues.into_iter().for_each(&beep);
-        // Exit: to stock. Without a known Home, dot 8.
+        // Exit: to stock.
         let exit = held == Some(Held::Exit) || input.confirmed(now());
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
@@ -855,15 +844,14 @@ fn main() {
             sys::sync();
             sys::reboot();
         }
+        let house = now() >= next_house;
         // On an interrupt or when a step is due, and each minute to be safe.
-        let look = is_reader && (minute || cable.is_due(cable_changed, charger_changed, now() >= next_house));
+        let look = is_reader && (minute || cable.is_due(cable_changed, charger_changed, house));
         // The cable is gone, so no settling time: beep now.
         if look && cable.look(&battery) && cable.attached == 0 && usb_link.up {
             usb_link.set(false, 0.0);
             keys.set_usb(&mut Real, false, false);
         }
-        // On the beat: input devices that came late, the idle log.
-        let house = now() >= next_house;
         if house {
             next_house = dumbfw::next_beat(now(), HOUSEKEEPING);
             input.open_missing();
@@ -1061,5 +1049,53 @@ mod tests {
         for (name, _) in dumbfw::model::MODELS {
             assert_eq!(pick_model(Some(name)).eeprom, name);
         }
+    }
+
+    #[test]
+    fn braille_is_cut_to_the_cells() {
+        let _firmware = testing::firmware();
+        let n = cells();
+        let after = |feature, report: &[u8]| {
+            handle_output(Target::Usb, feature, report);
+            testing::state().hosts.cells()
+        };
+        let mut want = [0; 40];
+        (want[n - 2], want[n - 1]) = (1, 2);
+        assert_eq!(after(false, &[REP_CELLS, 0, n as u8 - 2, 5, 1, 2, 3, 4, 5]), want);
+        want[0] = 7;
+        assert_eq!(after(false, &[REP_CELLS, 0, 0, 9, 7]), want, "fewer than it says");
+        for report in [&[REP_CELLS, 0, n as u8, 1, 9][..], &[REP_CELLS, 0, 255, 255, 9], &[REP_CELLS, 0], &[]] {
+            assert_eq!(after(false, report), want);
+        }
+        assert_eq!(after(true, &[REP_STANDARD; 17]), want, "an identifier");
+        want[..n].fill(REP_STANDARD);
+        want[n..].fill(0);
+        assert_eq!(after(false, &[REP_STANDARD; 60]), want);
+    }
+
+    /// A key goes to what the cells show: a message, the host or the status.
+    #[test]
+    fn keys_act_on_what_is_shown() {
+        const DOT1: u8 = 2;
+        const NEXT: u8 = 20;
+        let first = *ROUTING_KEYS.start();
+        let _firmware = testing::firmware();
+        testing::state().hosts.set_connected(Target::Usb, true);
+        let press = |code| match Real.press(code) {
+            Press::Taken(true) => "changed",
+            Press::Taken(false) => "taken",
+            Press::Switch(Switch::Battery) => "battery",
+            Press::Switch(_) => "another switch",
+            Press::ToHost => "host",
+        };
+        message("a message", f64::INFINITY);
+        handle_output(Target::Usb, false, &[REP_CELLS, 0, 0, 1, 9]);
+        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("a message")));
+        assert_eq!([press(DOT1), press(first), press(DOT1)], ["taken", "changed", "host"]);
+        Real.release(DOT1);
+        Real.show(true);
+        assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
+        assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
+        assert_eq!(testing::state().pressed, [0; 256]);
     }
 }
