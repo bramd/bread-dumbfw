@@ -529,6 +529,11 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
 pub(crate) mod tests {
     use super::*;
 
+    /// On a test's own socket.
+    pub fn link_log(socket: File) -> LinkLog {
+        LinkLog { socket, dead: false }
+    }
+
     fn text(note: Option<Note>) -> String {
         match note {
             Some(Note::Link { text, .. } | Note::Chip { text, .. } | Note::Device { text, .. } | Note::Made { text, .. }) => text,

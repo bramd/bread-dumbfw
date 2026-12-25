@@ -551,10 +551,19 @@ impl Listener {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixDatagram;
+
+    /// On a test's own socket, for device 0.
+    pub fn mgmt(socket: File) -> Mgmt {
+        Mgmt { socket, device: 0, events: VecDeque::new() }
+    }
+
+    pub fn listener(socket: File) -> Listener {
+        Listener(socket)
+    }
 
     #[test]
     fn refusals() {

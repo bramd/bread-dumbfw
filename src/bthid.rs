@@ -20,6 +20,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod diagnosis;
+#[cfg(test)]
+mod session_tests;
 
 /// When a key calls the active slot's device: at once, but no sooner than the first wait
 /// after the last call, so typing doesn't keep the chip paging.
@@ -336,7 +338,8 @@ struct Session {
     accept_pause: Instant,
     /// What the kernel has.
     keys: Vec<(String, LinkKey)>,
-    pairing: bool,
+    /// None after a switch that failed, wholly or half.
+    pairing: Option<bool>,
     /// The active slot's device.
     target: Option<String>,
     /// Devices being reached, the target's first.
@@ -457,7 +460,7 @@ impl Session {
             known_links: Vec::new(),
             accept_pause: Instant::now(),
             keys: wanted.keys,
-            pairing: false,
+            pairing: Some(false),
             target: None,
             calls: Vec::new(),
             presses: wanted.presses,
@@ -518,7 +521,7 @@ impl Session {
         while !self.clients.is_empty() {
             self.remove(0);
         }
-        if self.pairing {
+        if self.pairing != Some(false) {
             self.command("not visible", op::SET_DISCOVERABLE, &[0, 0, 0]);
         }
     }
@@ -589,7 +592,7 @@ impl Session {
         let now = Instant::now();
         // Only once the chip takes calls again: it can't be visible otherwise. Switched only
         // when both steps worked, else tried again.
-        if wanted.pairing != self.pairing && !(wanted.pairing && self.unreachable) && now >= self.switch_again {
+        if Some(wanted.pairing) != self.pairing && !(wanted.pairing && self.unreachable) && now >= self.switch_again {
             let on = wanted.pairing as u8;
             let bondable = self.command(if on == 1 { "pairing" } else { "not pairing" }, op::SET_BONDABLE, &[on]);
             let visible = self.command(if on == 1 { "visible" } else { "not visible" }, op::SET_DISCOVERABLE, &[on, 0, 0]);
@@ -597,9 +600,9 @@ impl Session {
             // device only once, for about 5 s, and failed to pair at every 2.56 s. Off again,
             // the kernel puts back our every 1.28 s.
             self.command(if on == 1 { "fast connectable" } else { "not fast connectable" }, op::SET_FAST_CONNECTABLE, &[on]);
-            if bondable && visible {
-                self.pairing = wanted.pairing;
-                say!("bluetooth: {}", if self.pairing { "visible" } else { "no longer visible" });
+            self.pairing = (bondable && visible).then_some(wanted.pairing);
+            if let Some(on) = self.pairing {
+                say!("bluetooth: {}", if on { "visible" } else { "no longer visible" });
             } else {
                 self.switch_again = now + SWITCH_AGAIN;
             }
@@ -1030,7 +1033,7 @@ impl Session {
             ev::NEW_LINK_KEY => {
                 let Some(key) = data.get(8..26) else { return };
                 let key = LinkKey { kind: key[0], value: key[1..17].try_into().unwrap(), pin_len: key[17] };
-                if !self.pairing || !usable(&key) {
+                if self.pairing != Some(true) || !usable(&key) {
                     // Anyone can ask for a channel, and the kernel then makes a key by itself.
                     say_seldom!("bluetooth: {} made a key while not pairing, or a debug key: refused", self.reader.label(&address));
                     return self.refuse_key(&address);
@@ -1039,6 +1042,7 @@ impl Session {
                 if data[0] == 1 && self.reader.paired(&address, &name, key) {
                     say!("bluetooth: {} paired, key {}", self.reader.label(&address), bluez::key_kind(key.kind));
                     self.shunned.retain(|s| s.0 != address);
+                    self.refused_at.retain(|r| r.0 != address);
                     let calls = Calls::at_once(&address, Instant::now() + AFTER_PAIRING);
                     self.target = Some(address);
                     self.call(calls);
@@ -1049,7 +1053,7 @@ impl Session {
                 }
             }
             ev::CONFIRM_REQUEST => {
-                self.command("confirm", if self.pairing { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer);
+                self.command("confirm", if self.pairing == Some(true) { op::CONFIRM } else { op::CONFIRM_REFUSE }, peer);
             }
             ev::PIN_REQUEST => {
                 self.command("pin", op::PIN_REFUSE, peer);
@@ -1076,9 +1080,10 @@ impl Session {
             })
         };
         let asker = next(&self.sdp);
-        // A device opens the control channel first: looked at last, it is there too.
+        // A device opens the control channel first: looked at last, it is there too, perhaps
+        // after those of others.
         let interrupt = next(&self.interrupt);
-        let control = next(&self.control);
+        let controls: Vec<_> = std::iter::from_fn(|| next(&self.control)).collect();
         if failed {
             self.accept_pause = Instant::now() + ACCEPT_PAUSE;
         }
@@ -1095,7 +1100,7 @@ impl Session {
                 self.askers.push(Asker { channel, address, last: Instant::now(), out: Outbox::default() });
             }
         }
-        if let Some((control, address)) = control {
+        for (control, address) in controls {
             // Asked again, as it may have paired just now.
             if self.admits(&address) {
                 // It knows best whether an older connection still works. That one goes
