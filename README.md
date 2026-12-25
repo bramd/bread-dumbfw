@@ -640,8 +640,9 @@ services they ask for.
 - **Watchdog:** the kernel's softdog, as the bootloader locks the SoC's own off (WDT_MR is
   write-once).
 - **Charging:** on every model PA2 low enables it; unset, its pull-up keeps the charger off.
-  dumbfw stops at 100%, as stock does on the BI 40X, and charges again below 95% (stock's
-  restart point is unknown).
+  dumbfw stops at 100% once the charger is done too, and charges again below 95%. Stock
+  stops at 100% on the BI 40X (where it starts again is unknown), but the gauge is ahead
+  then: stopped with 550 mA still going in, it fell to 94% in 17 minutes.
 - **Charger of the BI 40X:** the BQ25895 is kept as stock's kernel driver keeps it: its
   I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them.
   - The input limit is what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it.

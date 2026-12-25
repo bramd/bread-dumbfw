@@ -43,9 +43,15 @@ impl Empty {
     }
 }
 
-/// Like stock, stop at 100%; start again below 95% so it doesn't cycle at the top.
-fn may_charge(percent: u8, charge_on: bool) -> bool {
-    percent < 95 || percent < 100 && charge_on
+/// By `Charge::state`. A charger that can't be read isn't trusted to go on at 100%.
+fn is_charging(state: Option<u8>) -> bool {
+    matches!(state, Some(1 | 2))
+}
+
+/// Until 100% and the charger is done, then again below 95%. Charging raises the voltage, so
+/// the gauge says 100% too soon: stopped then, it soon falls below 95%.
+fn may_charge(percent: u8, charge_on: bool, charging: bool) -> bool {
+    percent < 95 || charge_on && (percent < 100 || charging)
 }
 
 impl Battery {
@@ -103,7 +109,7 @@ impl Battery {
             return true;
         }
         if let (Some(pin), Some(p)) = (&self.off_pin, percent) {
-            let want = may_charge(p, self.charge_on);
+            let want = may_charge(p, self.charge_on, is_charging(self.charge_state));
             if want != self.charge_on && pin.set(!want) {
                 self.charge_on = want;
                 say!("charging {} at {p}%", if want { "enabled" } else { "disabled" });
@@ -215,13 +221,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn charges_to_100_and_again_below_95() {
+    fn charges_until_100_and_done_and_again_below_95() {
         let mut on = false;
-        let charged = [96, 95, 94, 95, 99, 100, 99, 95, 94].map(|percent| {
-            on = may_charge(percent, on);
+        let mut step = |percent, charging| {
+            on = may_charge(percent, on, charging);
             on
-        });
-        assert_eq!(charged, [false, false, true, true, true, false, false, false, true]);
+        };
+        // Not from the start: only once below 95%.
+        assert_eq!([96, 95, 94].map(|p| step(p, false)), [false, false, true]);
+        // 100% too soon, then the charger is done.
+        assert_eq!([95, 99, 100, 100].map(|p| step(p, true)), [true; 4]);
+        assert!(!step(100, false));
+        assert_eq!([99, 95, 94].map(|p| step(p, false)), [false, false, true]);
+    }
+
+    #[test]
+    fn charging_goes_on_below_100_when_the_charger_pauses() {
+        // Unplugged, or done before the gauge says so.
+        assert!(may_charge(99, true, false));
+        // A charger still busy for a moment after it was switched off doesn't start it again.
+        assert!(!may_charge(100, false, true) && !may_charge(95, false, true));
+    }
+
+    #[test]
+    fn only_a_charger_that_says_so_goes_on_at_100() {
+        for (state, goes_on) in [(None, false), (Some(0), false), (Some(1), true), (Some(2), true), (Some(3), false)] {
+            assert_eq!(may_charge(100, true, is_charging(state)), goes_on, "{state:?}");
+        }
     }
 
     #[test]
