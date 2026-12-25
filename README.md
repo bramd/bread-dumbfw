@@ -17,17 +17,18 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `input.rs` (the keypad and buttons), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `cable.rs` (the USB-C port), `shutdown.rs` (deep sleep and switching off), `stick.rs` (the USB stick and the log on it), `install.rs` (the eMMC, from the stick), `measure.rs` (the power and deep sleep tests) | `cargo test`; in QEMU; deep sleep only on a reader |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
-| `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | What both Bluetooth chips share: power and kernel stack; and starting the BI 40X's chip (`src/nxp88w8997/`: its SDIO side, firmware and WiFi) and the other models' | `cargo test` for trying again and the power cut, and with a simulated boot loader that makes errors; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
+| `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
-| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | Charging, whichever chips the model has: the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; the BI 40X's in QEMU; BI 40X; BI 20X |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters | Checked while building |
-| `src/lib.rs`, `src/log.rs`, `src/startup.rs`, `src/braille.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the log, starting as PID 1, text as braille, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
+| `src/hid.rs` | The HID protocol bytes | `cargo test`: they equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
+| The rest of `src/` | Shared helpers, keys, status lines, sound, logging: the top of each file says what it is | `cargo test` |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
 | `device/` | Builds the reader images: the kernel's config, the device trees and the RAM disk | Builds; DTB checked |
 | `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](https://github.com/LibreBraille/leaven), with dumbfw's changes | Builds; BI 40X |
@@ -106,6 +107,7 @@ everything in CI, without privileges or KVM.
   - Deep sleep comes only with the cells and Bluetooth off, and not with a stick or a charger in.
     Keys and Bluetooth work after it. A sleep that fails isn't tried again for an hour, and the
     reader still switches off in time.
+  - A PC that is there from the start takes over from a remembered slot that isn't connected.
   - The charger gets stock's values, also after a reset, and the input limit that the USB-C
     source offers. A chip that doesn't answer for a while does no harm. Charging stops when full,
     a PC isn't taken for a charger, and an empty battery switches the reader off.
@@ -137,8 +139,8 @@ one at or below the address. Use the file built with that image; it is never ins
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
    On a Mantis, Enter takes the place of dot 8, and only some of its keyboard's keys are asked for.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
-   Dot 8, or no key for 20 s, ends the run; the key map is then `dumbfw-keymap-partial.txt`, which the
-   firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
+   Dot 8, or no key for 20 s, ends the run; the key map is then `dumbfw-keymap-partial.txt`,
+   which the firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
 4. `other keys then wait`: press any key not asked for yet, including power and
    volume (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
@@ -523,11 +525,9 @@ the same stick.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
     Off ends the links properly, then cuts the chip's power.
-  - Measured on the reader (2026-12-10): 20 of 20 starts good, also after only 10 ms without
-    power, and 1000 of 1000 large packets back undamaged at 3,000,000 baud. Bluetooth goes on
-    without the SDIO side.
-  - Stock's own firmware (5.5.41.5) starts the same way. NXP's, Bluetooth only, also works, but
-    takes 23 s over the serial port.
+  - Measured (2026-12-10): 20 of 20 starts good, and 1000 of 1000 large packets back undamaged
+    at 3,000,000 baud. NXP's Bluetooth-only firmware works too, but takes 23 s to load over the
+    serial port.
   - The firmware's WiFi half is sent to deep sleep, with the command Laird's driver sends when
     WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
@@ -890,8 +890,8 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
-`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`, `vm/fake_power.c`):
-GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
-trees started as leaven's; see `device/drivers/README.md`. The built dumbfw
-image also has Laird's and Realtek's Bluetooth firmware, with their licences next to it.
-NXP's may not allow distributing it.
+`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`,
+`vm/fake_power.c`): GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
+trees started as leaven's; see `device/drivers/README.md`. The built dumbfw image also has
+Laird's and Realtek's Bluetooth firmware, with their licences next to it. NXP's may not allow
+distributing it.
