@@ -168,7 +168,7 @@ pub trait Firmware {
     /// The next or previous connection, for the volume keys.
     fn step(&mut self, up: bool) -> Target;
     /// A PC came or left: whether USB is the active connection, and whether it takes over.
-    fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool);
+    fn usb_connected(&mut self, connected: bool) -> (bool, bool);
     fn pair(&mut self, slot: usize);
     fn empty_slot(&mut self);
     fn set_bluetooth(&mut self, on: bool);
@@ -234,8 +234,8 @@ impl Keys {
     }
 
     /// A PC came or left. It takes over from a slot without a connection.
-    pub fn set_usb(&mut self, fw: &mut dyn Firmware, connected: bool, may_take_over: bool) {
-        let (active, take_over) = fw.usb_connected(connected, may_take_over);
+    pub fn set_usb(&mut self, fw: &mut dyn Firmware, connected: bool) {
+        let (active, take_over) = fw.usb_connected(connected);
         if take_over {
             self.select(fw, Target::Usb);
         } else if active {
@@ -511,7 +511,7 @@ mod tests {
         fn step(&mut self, _: bool) -> Target {
             Target::Usb
         }
-        fn usb_connected(&mut self, _: bool, _: bool) -> (bool, bool) {
+        fn usb_connected(&mut self, _: bool) -> (bool, bool) {
             self.usb
         }
         fn pair(&mut self, slot: usize) {
@@ -1171,7 +1171,7 @@ mod tests {
         for (usb, does) in [((true, false), "show false"), ((false, true), "select usb false"), ((false, false), "")] {
             let (mut k, mut fw) = (keys(), Fake { usb, ..Fake::default() });
             key(&mut k, &mut fw, COMMAND1, true, 0.0);
-            k.set_usb(&mut fw, true, true);
+            k.set_usb(&mut fw, true);
             let changed = !does.is_empty();
             assert_eq!((k.view_changed, fw.host.is_empty()), (changed, changed));
             assert_eq!(fw.did, if changed { vec![does, "release all"] } else { vec![] });

@@ -8,6 +8,7 @@
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
 # 7. Switching off after a while without activity, with a PC connected.
+#    That PC, there from the start, takes over from a remembered slot.
 # 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
 # 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
 # 10. Deep sleep, and what wakes it or holds it off.
@@ -277,9 +278,15 @@ if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 
 autooff)
 echo "== switching off by itself"
+make_tree
+printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\n' >"$tree/userprofile/dumbfw-slots.txt"
+make_profile
 make_stick
-(vm autooff) | tee "$log" || true
-want 'dumbfw: usb connected' "$log"
+(vm autooff $with_profile) | tee "$log" || true
+# The PC there from the start takes over from the remembered slot, as its device isn't connected.
+want 'dumbfw: slots: bt2 active' "$log"
+want 'dumbfw: bluetooth: on after' "$log"
+want 'dumbfw: slots: saved, usb active' "$log"
 want 'dumbfw: shown: power off' "$log"
 asleep=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: cells: asleep.*/\1/p' "$log" | tail -1)
 off=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: no activity since.*/\1/p' "$log" | head -1)

@@ -284,10 +284,10 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - A device from another slot can connect by itself and then takes over, but not from
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
-   - A PC that is plugged in takes over if the slot in use isn't connected.
+   - A PC that is plugged in takes over if the slot in use isn't connected, also when it was
+     plugged in at the start.
    - The connection in use is remembered when the reader restarts, unless Bluetooth is off
-     or stock's airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
-     take over from it in the first 10 s.
+     or stock's airplane mode on: then it starts on USB.
 
    On the 20-cell models, the key on PE24 does nothing for now.
 5. **Press power** to turn the cells off, and again to turn them on. In

@@ -4,9 +4,6 @@
 
 use super::*;
 
-/// Seconds; see `usb_may_take_over`.
-const STARTING: f64 = 10.0;
-
 impl Shared {
     /// Soon, so that going past a few slots writes once.
     pub(super) fn save_hosts(&mut self) {
@@ -173,13 +170,6 @@ pub(super) fn to_usb() {
     }
 }
 
-/// Whether a PC that connects takes over from a Bluetooth slot that isn't connected. With
-/// Bluetooth on, one plugged in at the start first gives the slot's device 10 s.
-/// `cable_at_start` is unknown while the cable can't be read.
-pub(super) fn usb_may_take_over(since_ready: f64, cable_at_start: Option<bool>, bluetooth: bool) -> bool {
-    !bluetooth || cable_at_start == Some(false) || since_ready >= STARTING
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,16 +247,5 @@ mod tests {
         assert!(!state().saving.unsaved());
         to_usb();
         assert_eq!(active(), Target::Usb);
-    }
-
-    #[test]
-    fn usb_take_over() {
-        // Bluetooth on: a PC there from the start waits for the slot's device.
-        assert!(!usb_may_take_over(9.9, Some(true), true));
-        assert!(!usb_may_take_over(9.9, None, true));
-        assert!(usb_may_take_over(10.0, Some(true), true));
-        // Plugged in later, or with Bluetooth off: at once.
-        assert!(usb_may_take_over(3.0, Some(false), true));
-        assert!(usb_may_take_over(3.0, Some(true), false));
     }
 }

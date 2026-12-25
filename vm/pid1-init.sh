@@ -22,6 +22,7 @@ echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
     $(grep -o dead /proc/cmdline) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
+[ ! -b /dev/vda ] || ln -s vda /dev/mmcblk0p6
 # The power hardware (fake_power.c): the USB-C controller's interrupt, and what keeps the
 # charger off. The host only takes the reader when the test says so.
 hardware=$(grep -oE 'deep-sleep|charging' /proc/cmdline) && {
@@ -33,7 +34,6 @@ hardware=$(grep -oE 'deep-sleep|charging' /proc/cmdline) && {
     for bus in /sys/bus/usb/devices/usb*; do
         ! grep -q Dummy $bus/product || echo 0 >$bus/authorized_default
     done
-    [ ! -b /dev/vda ] || ln -s vda /dev/mmcblk0p6
     /usr/bin/hwtest $hardware &
     while ! grep -q dumbfw-wake /proc/bus/input/devices; do sleep 1; done
     exec /usr/sbin/dumbfw --sleep 5 --off 7200
@@ -51,7 +51,6 @@ if grep -q autooff /proc/cmdline; then
     exec /usr/sbin/dumbfw --sleep 15 --off 20
 fi
 mode=$(grep -oE 'switches|failures|saving|slots|hang' /proc/cmdline) && {
-    ln -s vda /dev/mmcblk0p6
     /usr/bin/hidtest --hold-exit --$mode &
     exec /usr/sbin/dumbfw
 }
@@ -61,6 +60,6 @@ mode=$(grep -oE 'switches|failures|saving|slots|hang' /proc/cmdline) && {
 # With a profile disk, its settings have the braille keyboard off,
 # Bluetooth on and the time 7174 s from UTC.
 perkins=
-[ ! -b /dev/vda ] || { ln -s vda /dev/mmcblk0p6; perkins=--perkins-off; }
+[ ! -b /dev/vda ] || perkins=--perkins-off
 /usr/bin/hidtest --hold-exit $perkins &
 exec /usr/sbin/dumbfw

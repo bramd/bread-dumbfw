@@ -441,10 +441,10 @@ impl Firmware for Real {
         if st.bluetooth.on.is_none() { Target::Usb } else { st.hosts.step(up) }
     }
 
-    fn usb_connected(&mut self, connected: bool, may_take_over: bool) -> (bool, bool) {
+    fn usb_connected(&mut self, connected: bool) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
         st.hosts.set_connected(Target::Usb, connected);
-        (st.hosts.active() == Target::Usb, connected && may_take_over && st.hosts.usb_may_take_over())
+        (st.hosts.active() == Target::Usb, connected && st.hosts.usb_may_take_over())
     }
 
     fn pair(&mut self, slot: usize) {
@@ -673,9 +673,8 @@ fn main() {
     fw().state.lock().unwrap().message = None;
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
-    let ready = now();
     // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
-    tests.ready(ready, arg("--power-test").and_then(|s| s.parse().ok()));
+    tests.ready(now(), arg("--power-test").and_then(|s| s.parse().ok()));
     if is_reader {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
@@ -753,13 +752,13 @@ fn main() {
             match event {
                 usb::Event::Connected => {
                     say("usb connected");
-                    let (known, bluetooth) = {
+                    let known = {
                         let mut st = fw().state.lock().unwrap();
                         st.usb_asleep = false;
-                        (st.hosts.connected(Target::Usb), st.settings.bluetooth)
+                        st.hosts.connected(Target::Usb)
                     };
                     if !known {
-                        keys.set_usb(&mut Real, true, slots::usb_may_take_over(now() - ready, cable.at_start, bluetooth));
+                        keys.set_usb(&mut Real, true);
                     }
                     fw().state.lock().unwrap().send_usb_keys(); // a report from before may still have been waiting
                     usb_link.set(true, now());
@@ -821,7 +820,7 @@ fn main() {
         }
         let connected = fw().state.lock().unwrap().hosts.connected(Target::Usb);
         if connected && usb_link.gone(now()) {
-            keys.set_usb(&mut Real, false, false);
+            keys.set_usb(&mut Real, false);
         }
         if let Some(cue) = usb_link.cue(now()) {
             beep(cue);
@@ -853,7 +852,7 @@ fn main() {
         // The cable is gone, so no settling time: beep now.
         if look && cable.look(&battery) && cable.attached == 0 && usb_link.up {
             usb_link.set(false, 0.0);
-            keys.set_usb(&mut Real, false, false);
+            keys.set_usb(&mut Real, false);
         }
         if house {
             next_house = dumbfw::next_beat(now(), HOUSEKEEPING);

@@ -12,8 +12,6 @@ pub(super) struct Cable {
     pub(super) attached: i32,
     /// What it offers, for the charger.
     pub(super) offer: Option<u8>,
-    /// Whether we were a device when it was first read.
-    pub(super) at_start: Option<bool>,
     /// A read failed and the old state holds: read again on the beat.
     again: bool,
 }
@@ -35,7 +33,7 @@ impl Cable {
         if has_port && port.is_none() {
             say("USB-C controller: absent");
         }
-        Cable { port, attached: UNKNOWN, offer: None, at_start: None, again: false }
+        Cable { port, attached: UNKNOWN, offer: None, again: false }
     }
 
     pub(super) fn listen(&mut self) {
@@ -96,9 +94,6 @@ impl Cable {
         if self.again || attached == self.attached {
             return false;
         }
-        if self.attached == UNKNOWN && attached >= 0 {
-            self.at_start = Some(attached == 2);
-        }
         self.attached = attached;
         true
     }
@@ -123,7 +118,7 @@ mod tests {
     fn a_failed_read_is_no_change() {
         let mut cable = Cable::open(false);
         assert!(cable.take((2, Some(0x10))));
-        assert_eq!((cable.attached, cable.offer, cable.at_start), (2, Some(0x10), Some(true)));
+        assert_eq!((cable.attached, cable.offer), (2, Some(0x10)));
         assert!(!cable.is_due(false, false, true));
         // Again on the beat, without the old offer.
         assert!(!cable.take((-1, None)));
@@ -131,7 +126,7 @@ mod tests {
         assert!(cable.is_due(false, false, true) && !cable.is_due(false, false, false));
         assert!(!cable.take((2, Some(0x10))) && !cable.is_due(false, false, true));
         assert!(cable.take((0, None)));
-        assert_eq!((cable.attached, cable.at_start), (0, Some(true)));
+        assert_eq!(cable.attached, 0);
     }
 
     #[test]
@@ -140,7 +135,6 @@ mod tests {
         assert!(cable.take((-1, None)) && !cable.take((-1, None)));
         assert!(!cable.is_due(false, false, true));
         assert!(cable.take((0, None)));
-        assert_eq!(cable.at_start, None);
     }
 
     #[test]
@@ -148,12 +142,5 @@ mod tests {
         let cable = Cable::open(false);
         assert!(cable.is_due(false, true, false) && cable.is_due(true, false, false));
         assert!(!cable.polled() && cable.due() == f64::INFINITY);
-    }
-
-    #[test]
-    fn a_cable_that_came_later_was_not_there_at_the_start() {
-        let mut cable = Cable::open(false);
-        assert!(cable.take((0, None)) && cable.take((2, None)));
-        assert_eq!(cable.at_start, Some(false));
     }
 }
