@@ -19,7 +19,7 @@ use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Power, Switch};
-use dumbfw::{cells, clock, emmc, msleep, now, say, say_seldom, sound, suspend, STICK};
+use dumbfw::{cells, clock, emmc, msleep, now, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
@@ -758,7 +758,7 @@ fn main() {
     };
     let mut cable = cable::Cable::open(is_reader && model.is_bi40x());
     if is_reader && model.is_bi40x() {
-        suspend::quiet_ds1337();
+        shutdown::quiet_ds1337();
     }
     let mut battery = battery::Battery::open(is_reader, model.is_bi40x());
     fw().state.lock().unwrap().message = None;

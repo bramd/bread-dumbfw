@@ -17,14 +17,13 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `cable.rs` (the USB-C port), `shutdown.rs` (deep sleep and switching off), `install.rs` (the eMMC, from the stick) | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `cable.rs` (the USB-C port), `shutdown.rs` (deep sleep and switching off), `install.rs` (the eMMC, from the stick) | `cargo test`; in QEMU; deep sleep only on a reader |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/testers/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | What both Bluetooth chips share: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
-| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
@@ -499,7 +498,7 @@ services they ask for.
     200 V off, the sequence it already uses at shutdown. The next write turns them on.
   - It also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
-- **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
+- **Deep sleep:** `src/bin/dumbfw/shutdown.rs` uses the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
   - Power, a charger or a cable wakes it (`device/dts/`), and so does the SoC's clock, at
     least every hour, to check the battery and the time to switch off. That clock needn't

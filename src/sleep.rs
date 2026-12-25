@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! When the cells go to sleep. That is only the cells and their voltage: everything else goes
 //! on and drains the battery almost as fast. So without a cable the reader then goes into deep
-//! sleep (suspend.rs), and after longer it switches off, whatever is connected.
+//! sleep (bin/dumbfw/shutdown.rs), and after longer it switches off, whatever is connected.
 
 /// Seconds from cells off to deep sleep: stock's.
 const DEEP_AFTER: f64 = 180.0;
