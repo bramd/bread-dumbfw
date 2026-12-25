@@ -10,13 +10,15 @@
 # 7. Switching off after a while without activity, with a PC connected.
 # 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
 # 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
+# 10. Deep sleep, and what wakes it or holds it off.
+# 11. The charger, the USB-C port and an empty battery.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts, autooff, power or hang; without one, all in turn. Each case has a folder of its own, so they can run
-# side by side.
+# powercuts, autooff, power, hang, deep-sleep or charging; without one, all in turn. Each case
+# has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts autooff power hang; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots failures powercuts autooff power hang deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -282,6 +284,28 @@ want 'dumbfw: shown: power off' "$log"
 asleep=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: cells: asleep.*/\1/p' "$log" | tail -1)
 off=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: no activity since.*/\1/p' "$log" | head -1)
 [ -n "$asleep" ] && [ -n "$off" ] && [ $((off - asleep)) -ge 19 ] && [ $((off - asleep)) -le 22 ] || bad "off at $off s, asleep at $asleep s"
+;;
+
+deep-sleep|charging)
+echo "== $CASE"
+make_tree
+make_profile
+make_stick
+(vm "$CASE fake_power.on=1" $with_profile) | tee "$log" || true
+mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
+want 'DUMBFW-TEST RESULT: PASS' "$log"
+if grep -E 'BAD|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
+want 'dumbfw: shown: (power off|battery empty)' "$log"
+want 'reboot: ' "$log"
+if [ $CASE = deep-sleep ]; then
+    want 'deep sleep: gauge .*slept Ok' "$saved"
+    # The kernel sleeps only without the cells and the Bluetooth chip, which stays off between
+    # the first two.
+    tr -d '\r' <"$log" | awk '/^\[.*cells: asleep/ {cells = 0} /^\[.*cells: awake/ {cells = 1}
+        /^fakechip: power on/ {chip = 1; starts++} /^fakechip: power off/ {chip = 0}
+        /^\[.*fake-power: deep sleep/ {n++; if (cells || chip || n == 2 && starts) wrong++; starts = 0}
+        END {exit !(n == 4 && !wrong)}' || bad "not four times asleep with all off"
+fi
 ;;
 *) echo "unknown case $CASE"; exit 2 ;;
 esac

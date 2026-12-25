@@ -13,7 +13,7 @@ mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
 sim=/sys/kernel/config/gpio-sim/reader
-for label in fffff400.gpio fffffa00.gpio; do
+for label in fffff200.gpio fffff400.gpio fffffa00.gpio; do
     mkdir -p "$sim/$label"
     echo 32 >"$sim/$label/num_lines"
     echo $label >"$sim/$label/label"
@@ -22,6 +22,22 @@ echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
     $(grep -o dead /proc/cmdline) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
+# The power hardware (fake_power.c): the USB-C controller's interrupt, and what keeps the
+# charger off. The host only takes the reader when the test says so.
+hardware=$(grep -oE 'deep-sleep|charging' /proc/cmdline) && {
+    chips=/sys/devices/platform/$(cat $sim/dev_name)
+    ln -s "$chips/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio15/pull" /usbc-line
+    ln -s "$chips/$(cat $sim/fffff200.gpio/chip_name)/sim_gpio2/value" /charge-off
+    echo pull-up >"$chips/$(cat $sim/fffff200.gpio/chip_name)/sim_gpio2/pull"
+    echo pull-up >/usbc-line
+    for bus in /sys/bus/usb/devices/usb*; do
+        ! grep -q Dummy $bus/product || echo 0 >$bus/authorized_default
+    done
+    [ ! -b /dev/vda ] || ln -s vda /dev/mmcblk0p6
+    /usr/bin/hwtest $hardware &
+    while ! grep -q dumbfw-wake /proc/bus/input/devices; do sleep 1; done
+    exec /usr/sbin/dumbfw --sleep 5 --off 7200
+}
 # The power test on its own: no host, and it ends by switching off.
 if grep -q -- --power-test /proc/cmdline; then
     /usr/bin/hidtest --keys-only &

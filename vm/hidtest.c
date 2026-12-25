@@ -4,103 +4,13 @@
  *   uinput keypad -> dumbfw -> USB -> BRLTTY -> BrlAPI driver key codes
  * Prints one line per check and "DUMBFW-TEST RESULT: PASS" or "FAIL". */
 #define _GNU_SOURCE
+#include "testing.h"
 #include <brlapi.h>
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <linux/input.h>
-#include <linux/uinput.h>
 #include <linux/usbdevice_fs.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
 
-#define CELLS 40
-static int failures, uinput = -1;
-
-static void check(int ok, const char *what, const char *detail)
-{
-    printf("TEST %-34s %s %s\n", what, ok ? "PASS" : "FAIL", detail ? detail : "");
-    fflush(stdout);
-    failures += !ok;
-}
-
-static void sleep_ms(long ms)
-{
-    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
-    nanosleep(&t, NULL);
-}
-
-/* Same interface as the patched keypad driver: MSC_SCAN carries the controller's
- * raw event byte, bit 7 set while pressed. */
-static int make_keypad(void)
-{
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-    if (fd < 0)
-        return -1;
-    ioctl(fd, UI_SET_EVBIT, EV_MSC);
-    ioctl(fd, UI_SET_MSCBIT, MSC_SCAN);
-    ioctl(fd, UI_SET_EVBIT, EV_KEY);
-    ioctl(fd, UI_SET_KEYBIT, KEY_UNKNOWN);
-    ioctl(fd, UI_SET_KEYBIT, KEY_BRL_DOT8);
-    struct uinput_setup setup = {.id = {.bustype = BUS_I2C}, .name = "stm32hw-keypad"};
-    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-/* The reader's gpio-keys node (device/dts/), found by its label. */
-static int make_buttons(void)
-{
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-    if (fd < 0)
-        return -1;
-    ioctl(fd, UI_SET_EVBIT, EV_KEY);
-    ioctl(fd, UI_SET_KEYBIT, KEY_POWER);
-    ioctl(fd, UI_SET_KEYBIT, KEY_VOLUMEUP);
-    ioctl(fd, UI_SET_KEYBIT, KEY_VOLUMEDOWN);
-    struct uinput_setup setup = {.id = {.bustype = BUS_HOST}, .name = "dumbfw-buttons"};
-    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-static void emit(int type, int code, int value)
-{
-    struct input_event ev = {.type = type, .code = code, .value = value};
-    if (write(uinput, &ev, sizeof ev) != sizeof ev)
-        perror("uinput write");
-}
-
-static void scan(unsigned int code, int down)
-{
-    emit(EV_MSC, MSC_SCAN, code | (down ? 0x80 : 0));
-    emit(EV_SYN, SYN_REPORT, 0);
-}
-
-static int display_matches(const unsigned char *want, long timeout_ms)
-{
-    for (long waited = 0; waited <= timeout_ms; waited += 50) {
-        unsigned char got[CELLS];
-        int fd = open("/dev/brailledisplay", O_RDONLY);
-        ssize_t n = fd < 0 ? -1 : read(fd, got, sizeof got);
-        if (fd >= 0)
-            close(fd);
-        if (n == CELLS && !memcmp(got, want, CELLS))
-            return 1;
-        sleep_ms(50);
-    }
-    return 0;
-}
+#define READER "1c71" /* the reader's USB vendor */
 
 /* Cells from Unicode braille and spaces, so the firmware's own table gets checked. */
 static void braille(unsigned char *cells, const char *text)
@@ -127,19 +37,6 @@ static int shows(const char *text, long timeout_ms)
 static void check_shows(const char *text, const char *what)
 {
     check(shows(text, 3000), what, NULL);
-}
-
-/* A message in letters, digits and spaces. */
-static void check_says(const char *text, long timeout_ms)
-{
-    static const unsigned char letters[] = {
-        0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d,
-        0x1d, 0x15, 0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35};
-    static const unsigned char digits[] = {0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14};
-    unsigned char want[CELLS] = {0};
-    for (int i = 0; text[i]; i++)
-        want[i] = text[i] == ' ' ? 0 : isdigit(text[i]) ? digits[text[i] - '0'] : letters[text[i] - 'a'];
-    check(display_matches(want, timeout_ms), text, "(message)");
 }
 
 /* The clock line for the VM's hardware clock, give or take a second. */
@@ -199,18 +96,6 @@ static void key_test(const char *name, unsigned int code, int group, int number)
     check(got && !p && g == group && n == number, label, NULL);
 }
 
-static int cells_off(void)
-{
-    int off = -1;
-    FILE *f = fopen("/sys/class/misc/brailledisplay/device/cells_off", "r");
-    if (f) {
-        if (fscanf(f, "%d", &off) != 1)
-            off = -1;
-        fclose(f);
-    }
-    return off == 1;
-}
-
 /* The firmware runs with --sleep 20. */
 static int falls_asleep(void)
 {
@@ -222,37 +107,12 @@ static int falls_asleep(void)
     return 0;
 }
 
-static void tap(unsigned int code, long ms)
-{
-    scan(code, 1);
-    sleep_ms(ms);
-    scan(code, 0);
-}
-
-/* Takes the reader's USB configuration away or gives it back, as a host does. */
-static void set_authorized(int on)
-{
-    char cmd[200];
-    snprintf(cmd, sizeof cmd,
-             "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || echo %d >$d/authorized; done", on);
-    if (system(cmd))
-        printf("set_authorized %d failed\n", on);
-}
-
 static void firmware(const char *signal)
 {
     char cmd[64];
     snprintf(cmd, sizeof cmd, "killall -%s dumbfw", signal);
     if (system(cmd))
         printf("%s failed\n", cmd);
-}
-
-/* A button pressed (1) or released (0). */
-static void button_is(int buttons, int key, int down)
-{
-    struct input_event ev[] = {{.type = EV_KEY, .code = key, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
-    if (write(buttons, ev, sizeof ev) != sizeof ev)
-        perror("buttons write");
 }
 
 /* What happens to keys while the firmware is too busy to read them. */
@@ -358,7 +218,6 @@ static void sleep_test(int buttons, const char *line1)
 #define BATTERY_KEY 79
 #define CONNECTION_KEY 86
 #define BLUETOOTH_KEY 92
-#define SOUND_KEY 97
 #define KEYBOARD_KEY 102
 #define CHARGER_KEY 107
 
@@ -526,34 +385,10 @@ static void home_command(int n, long ms)
     scan(123, 0);
 }
 
-/* Waits until the firmware's log, from where it was read last, has `text`. */
-static int logs(int log, const char *text, long timeout_ms)
-{
-    char line[1024];
-    for (long waited = 0; waited <= timeout_ms; waited += 20) {
-        ssize_t n;
-        while ((n = read(log, line, sizeof line - 1)) >= 0 || errno == EPIPE) {
-            line[n < 0 ? 0 : n] = 0;
-            if (strstr(line, text))
-                return 1;
-        }
-        sleep_ms(20);
-    }
-    return 0;
-}
-
 /* A setting is saved: until then the firmware refuses to switch Bluetooth again. */
 static int saved(int log)
 {
     return logs(log, "settings: saved BluetoothEnabled", 10000);
-}
-
-/* The kernel's log from now on. */
-static int log_from_now(void)
-{
-    int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
-    lseek(log, 0, SEEK_END);
-    return log;
 }
 
 static void volume_up_is(int buttons, int down)
@@ -1338,10 +1173,10 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
 
-    set_authorized(0);
+    set_authorized(READER, 0);
     sleep_ms(1500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "slot 1: usb leaves");
-    set_authorized(1);
+    set_authorized(READER, 1);
     check_says("usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "usb took over from an idle slot");
@@ -1353,9 +1188,9 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "command 4 held: pairing");
     scan(54, 0);
     scan(123, 0);
-    set_authorized(0);
+    set_authorized(READER, 0);
     sleep_ms(1500);
-    set_authorized(1);
+    set_authorized(READER, 1);
     sleep_ms(1500);
     check_shows(SLOT(BT4, "⡷⢾", "⣮⣵"), "pairing goes on");
     tap(KEYBOARD_KEY, 50);
@@ -1780,7 +1615,7 @@ reader_keys:;
             sleep_ms(100);
         check(cells_off(), "sleep: before disconnecting", NULL);
     }
-    set_authorized(0);
+    set_authorized(READER, 0);
     check_shows(perkins_off ? SLOT("⣀⣀⣀", "⡇⣀", "⣮⣵") : SLOT("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
     if (sleep_on)
         check(falls_asleep(), "sleep: before connecting", NULL);
@@ -1790,7 +1625,7 @@ reader_keys:;
         tap(61, 50);
     }
     sleep_ms(500);
-    set_authorized(1);
+    set_authorized(READER, 1);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");
 done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

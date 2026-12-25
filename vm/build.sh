@@ -13,17 +13,20 @@ linux=$(fetch_source linux "$WORK/linux-vm" "$WORK/vm-kernel")
 fix_hci_uart "$linux"
 fake=$linux/drivers/misc/dumbfw-fake
 mkdir -p "$fake"
-cp "$HERE/fake_display.c" "$HERE/fake_sdio.h" "$TOP/device/radio/radio.c" "$fake/"
-printf 'obj-y += fake_display.o radio.o\nCFLAGS_radio.o := -DRADIO_FAKE\n' >"$fake/Makefile"
+cp "$HERE/fake_display.c" "$HERE/fake_power.c" "$HERE/fake_sdio.h" "$TOP/device/radio/radio.c" "$fake/"
+printf 'obj-y += fake_display.o fake_power.o radio.o\nCFLAGS_radio.o := -DRADIO_FAKE\n' >"$fake/Makefile"
 grep -q dumbfw-fake "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-fake/' >>"$linux/drivers/misc/Makefile"
 # dummy_hcd only offers interrupt endpoints as ep5in/ep10in; the hw driver wants IN 1
 # and OUT 2. Let its ep1in and ep2out take interrupt transfers too (VM only).
 sed -i '/EP_INFO("ep1in-bulk",/{n;s/USB_EP_CAPS_TYPE_BULK,/TYPE_BULK_OR_INT,/}; /EP_INFO("ep2out-bulk",/{n;s/USB_EP_CAPS_TYPE_BULK,/TYPE_BULK_OR_INT,/}' \
     "$linux/drivers/usb/gadget/udc/dummy_hcd.c"
 grep -A1 'EP_INFO("ep1in-bulk"' "$linux/drivers/usb/gadget/udc/dummy_hcd.c" | grep -q TYPE_BULK_OR_INT
+# Nor does it take requests again after a soft disconnect.
+sed -i '/^static int dummy_udc_start/,/^}/ s/dum->driver = driver;$/& dum->ints_enabled = 1;/' "$linux/drivers/usb/gadget/udc/dummy_hcd.c"
+grep -q 'driver = driver; dum->ints_enabled = 1;' "$linux/drivers/usb/gadget/udc/dummy_hcd.c"
 kmake="make -C $linux O=$WORK/vm-kernel ARCH=arm CROSS_COMPILE=$CROSS"
 KCONFIG_ALLCONFIG=$HERE/vm.config $kmake allnoconfig >/dev/null
-for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS USB_HID HID_GENERIC INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031 GPIO_SIM GPIO_CDEV BT_HCIUART_H4 THUMB2_KERNEL NVMEM_SYSFS; do
+for option in ARCH_VIRT USB_XHCI_PCI USB_STORAGE USB_DUMMY_HCD USB_CONFIGFS_F_FS USB_HID HID_GENERIC INPUT_UINPUT SERIAL_AMBA_PL011_CONSOLE FUTEX UNIX SND_VIRTIO I6300ESB_WDT VIRTIO_BLK EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_PL031 GPIO_SIM GPIO_CDEV BT_HCIUART_H4 I2C_CHARDEV SUSPEND THUMB2_KERNEL NVMEM_SYSFS; do
     grep -q "^CONFIG_$option=y" "$WORK/vm-kernel/.config" || { echo "VM kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 $kmake -j"$JOBS" zImage >/dev/null
@@ -37,6 +40,7 @@ ${CROSS}gcc $CFLAGS -I"$A/usr/include" -o "$WORK/hidtest" "$HERE/hidtest.c" \
     -L"$A/usr/lib/arm-linux-gnueabihf" -Wl,-rpath-link="$A/usr/lib/arm-linux-gnueabihf" -lbrlapi
 
 ${CROSS}gcc $CFLAGS -static -o "$WORK/fakechip" "$HERE/fakechip.c"
+${CROSS}gcc $CFLAGS -static -o "$WORK/hwtest" "$HERE/hwtest.c"
 
 R=$WORK/vm-rootfs
 rm -rf "$R"
@@ -48,7 +52,7 @@ cp "$A/usr/bin/brltty" "$R/usr/bin/"
 cp "$A/usr/lib/brltty/libbrlttybhw.so" "$R/usr/lib/brltty/"
 cp -r "$A/etc/brltty" "$R/etc/"
 cp "$WORK/dumbfw-arm" "$R/usr/sbin/dumbfw"
-cp "$WORK/hidtest" "$WORK/fakechip" "$R/usr/bin/"
+cp "$WORK/hidtest" "$WORK/hwtest" "$WORK/fakechip" "$R/usr/bin/"
 cp "$HERE/keymap.txt" "$R/etc/dumbfw/vm-keymap.txt"
 # The reader default (BI 40X): the PID 1 scenario must get its map from the stick.
 cp "$TOP/device/keymap-bi40.txt" "$TOP/device/keymap-qt40.txt" "$R/etc/dumbfw/"

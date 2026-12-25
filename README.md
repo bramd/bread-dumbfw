@@ -103,6 +103,12 @@ everything in CI, without privileges or KVM.
     setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
+  - Deep sleep comes only with the cells and Bluetooth off, and not with a stick or a charger in.
+    Keys and Bluetooth work after it. A sleep that fails isn't tried again for an hour, and the
+    reader still switches off in time.
+  - The charger gets stock's values, also after a reset, and the input limit that the USB-C
+    source offers. A chip that doesn't answer for a while does no harm. Charging stops when full,
+    a PC isn't taken for a charger, and an empty battery switches the reader off.
   - Not covered: the reader's SDIO controller, serial port, pins and clock, and the radio.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
@@ -110,6 +116,8 @@ The VM swaps the reader's hardware for test doubles behind the same interfaces:
   Like the real driver it refuses writes until the model is set. It also has a BI 40X's EEPROM.
 - `vm/fakechip.c` is the BI 40X's Bluetooth chip on its serial port, with the two simulated
   devices, and `vm/fake_sdio.h` its SDIO side, behind the real `/dev/radio` driver.
+- `vm/fake_power.c` is its gauge, charger, USB-C controller and clocks, and a deep sleep that
+  takes no time. `vm/hwtest.c` plugs in chargers and lets hours pass.
 - A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
@@ -882,7 +890,7 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
-`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`):
+`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`, `vm/fake_power.c`):
 GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
 trees started as leaven's; see `device/drivers/README.md`. The built dumbfw
 image also has Laird's and Realtek's Bluetooth firmware, with their licences next to it.
