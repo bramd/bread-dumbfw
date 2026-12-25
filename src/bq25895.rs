@@ -169,6 +169,8 @@ pub struct Control {
     /// The limit was set: the optimizer runs once the source is good.
     optimize: bool,
     unreadable_since: Option<f64>,
+    /// When to drop the limit for that.
+    drop_at: Option<f64>,
     /// Times in a row the limit was set again because it did not stay.
     retries: u32,
     odd_part: u8,
@@ -182,6 +184,7 @@ impl Control {
         let mut log = Vec::new();
         // Taken now, so that a step that ends early drops it instead of keeping it due.
         let report = self.report_at.take_if(|t| now >= *t).is_some();
+        self.drop_at.take_if(|t| now >= *t);
         if self.odd_part >= ODD_PART_STEPS {
             return log;
         }
@@ -228,9 +231,10 @@ impl Control {
         log
     }
 
-    /// When a step is wanted besides the minute and the interrupts: a report's ADC values.
+    /// When a step is wanted besides the minute and the interrupts: a report's ADC values, or
+    /// to drop the limit of an unreadable TUSB320.
     pub fn due(&self) -> f64 {
-        self.report_at.unwrap_or(f64::INFINITY)
+        self.report_at.unwrap_or(f64::INFINITY).min(self.drop_at.unwrap_or(f64::INFINITY))
     }
 
     /// Raises the input limit to what USB-C offers, and puts the chip's own choice back when
@@ -241,10 +245,13 @@ impl Control {
         let unreadable = tusb.0 < 0 || (tusb.0 == 2 && tusb.1.is_none());
         let want = if unreadable {
             // One failed read of the TUSB320 changes nothing, a while of them does.
+            if self.unreadable_since.is_none() {
+                self.drop_at = self.target.map(|_| now + UNREADABLE_FOR);
+            }
             let since = *self.unreadable_since.get_or_insert(now);
-            if now - since < UNREADABLE_FOR { self.target } else { None }
+            if now < since + UNREADABLE_FOR { self.target } else { None }
         } else {
-            self.unreadable_since = None;
+            (self.unreadable_since, self.drop_at) = (None, None);
             offered_ma(tusb.0, tusb.1)
         };
         let Some(v) = chip.read(REG_INPUT) else { return };
@@ -555,8 +562,11 @@ mod tests {
             c.step(&mut chip, t as f64, (2, None), false, false);
             assert_eq!(input_ma(chip.regs[0]), 3000, "at {t} s");
         }
+        assert_eq!(c.due(), 11.0);
         let log = c.step(&mut chip, 11.0, (2, None), false, false);
         assert_eq!(input_ma(chip.regs[0]), 500);
+        c.step(&mut chip, 12.0, (2, None), false, false);
+        assert_eq!(c.due(), f64::INFINITY, "nothing left to drop");
         assert!(log.iter().any(|l| l == "charger: USB-C offer unreadable: input limit 3000 -> 500 mA, the chip's own"), "{log:?}");
         // Readable again: raised again.
         c.step(&mut chip, 12.0, (2, Some(0x30)), false, false);
@@ -569,6 +579,22 @@ mod tests {
         c.step(&mut chip, 30.0, (2, None), false, false);
         assert_eq!(input_ma(chip.regs[0]), 3000);
         assert_eq!(icos(&chip), 2, "no new optimizer run after a failed read");
+    }
+
+    #[test]
+    fn with_both_chips_unreadable_the_limit_is_not_due_over_and_over() {
+        let mut c = Control::default();
+        let mut chip = Fake::new();
+        chip.plug_pc();
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        c.step(&mut chip, 1.0, (2, None), false, false);
+        chip.broken = true;
+        c.step(&mut chip, 11.0, (2, None), false, false);
+        assert_eq!(c.due(), f64::INFINITY);
+        // Dropped at the next step that can.
+        chip.broken = false;
+        c.step(&mut chip, 60.0, (2, None), true, false);
+        assert_eq!(input_ma(chip.regs[0]), 500);
     }
 
     #[test]

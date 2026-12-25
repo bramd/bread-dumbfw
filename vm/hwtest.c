@@ -253,7 +253,6 @@ static void charging_test(void)
     sleep_ms(3000);
     check(reg(CHARGER, 0x00) == (0x40 | MA(1500)), "port silent for a moment: 1.5 A stays", NULL);
     put("jump", 11);
-    charger_calls(); /* or at the minute's read */
     check(logs(kernel_log, "USB-C offer unreadable", 15000) && becomes(CHARGER, 0x00, 0x3f, MA(500)), "silent for long: the chip's own limit", NULL);
     put("broken", 0);
     port_calls();
@@ -272,9 +271,7 @@ static void charging_test(void)
     check(charging_is(1), "100% by the gauge, but not by the charger: goes on", NULL);
     set_reg(CHARGER, 0x0b, CHARGE_DONE);
     charger_calls();
-    check_logs("charger: charge done", 5000, "the charger is done");
-    charger_calls(); /* the firmware goes by its previous read of the charger, so at the next */
-    check(charging_is(0), "stops", NULL);
+    check(charging_is(0), "the charger is done: stops", NULL);
     set_reg(CHARGER, 0x0b, WALL_CHARGER & ~0x18);
     set_charge(0x5300);
     check_logs("battery 97%", 5000, "97%");

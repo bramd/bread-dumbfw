@@ -113,13 +113,6 @@ impl Battery {
         if self.empty.read(raw, attached, now()) {
             return true;
         }
-        if let (Some(pin), Some(p)) = (&self.off_pin, percent) {
-            let want = may_charge(p, self.charge_on, is_charging(self.charge_state));
-            if want != self.charge_on && pin.set(!want) {
-                self.charge_on = want;
-                say!("charging {} at {p}%", if want { "enabled" } else { "disabled" });
-            }
-        }
         if let Some(chip) = &mut self.charger {
             for line in chip.step(now(), (attached, offer), minute, interrupt) {
                 say(&line);
@@ -140,6 +133,13 @@ impl Battery {
             // After a fault the BQ24075 blinks its line, twice a second.
             say_seldom!("charger: {}", state.map_or("unreadable", |s| TEXT[s as usize]));
             self.charge_state = state;
+        }
+        if let (Some(pin), Some(p)) = (&self.off_pin, percent) {
+            let want = may_charge(p, self.charge_on, is_charging(self.charge_state));
+            if want != self.charge_on && pin.set(!want) {
+                self.charge_on = want;
+                say!("charging {} at {p}%", if want { "enabled" } else { "disabled" });
+            }
         }
         let mut st = fw().state.lock().unwrap();
         st.info.battery = percent;
