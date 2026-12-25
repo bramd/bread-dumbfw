@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Key tester: PID 1 of a USB-booted image. Prompts for each key on the cells and
 //! records the keypad controller's raw scan codes, so the dumb firmware gets a
-//! complete key map without vendor files. Also records, read-only, the USB-C switch
-//! state the bootloader leaves behind and which chips and revisions the reader has.
+//! complete key map without vendor files. Also logs a read-only snapshot of the hardware.
 //!
-//! Writes to the stick: dumbfw-keymap.txt (the firmware's format), keytest-log.txt.
+//! Writes to the stick: dumbfw-keymap.txt (the firmware's format) or
+//! dumbfw-keymap-partial.txt, and keytest-log.txt.
 
+use dumbfw::keys::{HOME_CODE, THUMB_KEYS, VOLUME_DOWN_CODE};
 use dumbfw::sys::{self, EV_KEY, EV_MSC, EV_SYN, MSC_SCAN, SYN_DROPPED};
 use dumbfw::{cells, msleep, now, say, show, STICK};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io;
@@ -23,12 +24,11 @@ const ENTER_SCAN: usize = 95;
 /// HumanWare key codes from BRLTTY's brldefs-hw.h (HW_KEY_*).
 const PROMPTS: &[(&str, u8)] = &[
     ("dot1", 2), ("dot2", 3), ("dot3", 4), ("dot4", 5), ("dot5", 6), ("dot6", 7),
-    ("dot7", 8), ("dot8", 9), ("space", 10), ("space2", 10),
+    ("dot7", 8), ("space", 10), ("space2", 10),
     ("command1", 11), ("command2", 12), ("command3", 13),
     ("command4", 14), ("command5", 15), ("command6", 16),
     ("thumb previous", 17), ("thumb left", 18), ("thumb right", 19), ("thumb next", 20),
-    ("home", 255), // the firmware's exit key, not a HumanWare key
-    ("volume down", 254), // not a HumanWare key
+    ("home", HOME_CODE), ("volume down", VOLUME_DOWN_CODE),
 ];
 
 /// Samples of the Mantis's keyboard, to check the scan codes of stock's driver.
@@ -36,40 +36,21 @@ const QWERTY: &[&str] = &["esc", "1", "6", "backspace", "q", "a", "fn", "space",
 /// Those keys have no HumanWare code.
 const NO_CODE: u8 = 1;
 
-/// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
-/// given offsets. Only pass status registers without read side effects: reading
-/// ISR (0x4c) would clear pending GPIO interrupts.
-fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let base = 0x200 + bank * 0x200;
-    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
-}
-
-/// Reads 32-bit registers at the given offsets in one page of physical memory.
-fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
+/// Reads 32-bit registers at the given offsets in one page of physical memory. Not a PIO's ISR
+/// (0x4c): reading it clears pending interrupts.
+fn read_page<const N: usize>(page: u32, offsets: [usize; N]) -> io::Result<[u32; N]> {
     let p = sys::map_page(page)?;
-    let values = offsets.iter().map(|off| unsafe { p.add(off / 4).read_volatile() }).collect();
+    let values = offsets.map(|off| unsafe { p.add(off / 4).read_volatile() });
     unsafe { libc::munmap(p.cast(), 4096) };
     Ok(values)
 }
 
-fn dump_kernel_log(path: &str) {
-    if let Some(log) = sys::kernel_log() {
-        let _ = dumbfw::append_file(path, b"--- dmesg\n");
-        let _ = dumbfw::append_file(path, &log);
+/// Adds to the log on the stick. What could not be written stays, for the next time.
+fn save(log: &mut String) {
+    match dumbfw::append_file(&log_path(), log.as_bytes()) {
+        Ok(()) => log.clear(),
+        Err(e) => say!("writing {} failed: {e}", log_path()),
     }
-}
-
-/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
-fn read_soc_id() -> io::Result<(u32, u32)> {
-    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
-    Ok((ids[0], ids[1]))
-}
-
-/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
-/// register (MD) and refresh timer register (RTR).
-fn read_ddrc() -> io::Result<(u32, u32, u32)> {
-    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
-    Ok((r[0], r[1], r[2]))
 }
 
 struct Tester {
@@ -77,8 +58,8 @@ struct Tester {
     pending: VecDeque<sys::InputEvent>,
     buttons: Option<File>,
     show_buttons: bool,
-    code_of_scan: [u8; 128], // 0: not assigned
-    name_of_scan: Vec<String>,
+    /// By scan code: the HumanWare code, 0 for none, and the name.
+    keys: BTreeMap<usize, (u8, String)>,
     /// Skips a prompt: dot 8, or Enter on a Mantis.
     skip_name: &'static str,
     skip_scan: Option<usize>,
@@ -86,8 +67,7 @@ struct Tester {
     events_dropped: u32,
     routing_recorded: usize,
     routing_skipped: bool,
-    /// Without the routing keys, or from a Mantis: the key map gets a name that dumbfw doesn't
-    /// read, so that the built-in map stays in use.
+    /// A Mantis: its key map is never complete.
     partial: bool,
     /// Collected in RAM and written between prompts: per-event writes to a slow
     /// stick could let the evdev buffer overflow during a fast run over the routing keys.
@@ -104,15 +84,6 @@ fn show_for(text: &str, ms: u64) {
 }
 
 impl Tester {
-    fn flush_log(&mut self) {
-        if !self.log.is_empty() {
-            if let Err(e) = dumbfw::append_file(&log_path(), self.log.as_bytes()) {
-                say!("writing {} failed: {e}", log_path());
-            }
-            self.log.clear();
-        }
-    }
-
     /// Next raw key press within `timeout_ms`: its scan code. Every raw event goes
     /// to the log, whatever the prompt.
     fn next_press(&mut self, timeout_ms: u64) -> Option<usize> {
@@ -140,7 +111,7 @@ impl Tester {
             };
             if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
                 self.events_dropped += 1;
-                let _ = writeln!(self.log, "raw {:.3} EVENTS DROPPED by the input buffer", now());
+                let _ = writeln!(self.log, "raw {:.3} EVENTS DROPPED by the input buffer", ev.time);
             }
             if ev.kind != EV_MSC || ev.code != MSC_SCAN {
                 continue;
@@ -148,7 +119,7 @@ impl Tester {
             let raw = ev.value & 0xff;
             let scan = (raw & 0x7f) as usize;
             let down = raw & 0x80 != 0;
-            let _ = writeln!(self.log, "raw {:.3} scan {scan} {}", now(), if down { "down" } else { "up" });
+            let _ = writeln!(self.log, "raw {:.3} scan {scan} {}", ev.time, if down { "down" } else { "up" });
             if down {
                 return Some(scan);
             }
@@ -160,7 +131,7 @@ impl Tester {
         let Some(b) = self.buttons.as_mut() else { return };
         for ev in dumbfw::read_events(b).unwrap_or_default().into_iter().filter(|e| e.kind == EV_KEY) {
             let name = sys::key_name(ev.code);
-            let _ = writeln!(self.log, "raw {:.3} button {name} {}", now(), if ev.value != 0 { "down" } else { "up" });
+            let _ = writeln!(self.log, "raw {:.3} button {name} {}", ev.time, if ev.value != 0 { "down" } else { "up" });
             if self.show_buttons && ev.value == 1 {
                 show(&format!("button {name}"));
             }
@@ -168,8 +139,7 @@ impl Tester {
     }
 
     fn assign(&mut self, scan: usize, code: u8, name: &str) {
-        self.code_of_scan[scan] = code;
-        self.name_of_scan[scan] = name.to_string();
+        self.keys.insert(scan, (code, name.to_string()));
         let _ = writeln!(self.log, "map scan {scan} = {name} (code {code})");
     }
 
@@ -179,8 +149,8 @@ impl Tester {
         show(&format!("press {name}"));
         let deadline = now() + PROMPT_MS as f64 / 1000.0;
         loop {
-            let left = ((deadline - now()) * 1000.0).max(0.0) as u64;
-            let Some(scan) = (left > 0).then(|| self.next_press(left)).flatten() else {
+            let left = ((deadline - now()) * 1000.0) as u64; // 0 once it has passed
+            let Some(scan) = self.next_press(left) else {
                 let _ = writeln!(self.log, "prompt {name}: no key (timeout)");
                 show_for("skipped", 600);
                 return;
@@ -191,8 +161,8 @@ impl Tester {
                 show_for("skipped", 600);
                 return;
             }
-            if self.code_of_scan[scan] != 0 {
-                show_for(&format!("taken by {}", self.name_of_scan[scan]), 1000);
+            if let Some((_, taken)) = self.keys.get(&scan) {
+                show_for(&format!("taken by {taken}"), 1000);
                 show(&format!("press {name}"));
                 continue;
             }
@@ -213,19 +183,19 @@ impl Tester {
     }
 
     /// Routing keys: pressed left to right, one new scan code per cell, until all
-    /// cells are done or 20 s pass without a new key. The skip key skips the whole run.
+    /// cells are done or 20 s pass without a key. The skip key skips the whole run.
     fn ask_routing(&mut self) {
         show(&format!("routing left to right {} skips", self.skip_name));
         let mut done = 0;
         while done < cells() {
             let Some(scan) = self.next_press(PROMPT_MS) else { break };
             if Some(scan) == self.skip_scan {
-                (self.routing_skipped, self.partial) = (true, true);
+                self.routing_skipped = true;
                 let _ = writeln!(self.log, "routing keys: skipped with {} after {done}", self.skip_name);
                 show_for("skipped", 600);
                 break;
             }
-            if self.code_of_scan[scan] != 0 {
+            if self.keys.contains_key(&scan) {
                 continue;
             }
             self.assign(scan, 80 + done as u8, &format!("routing{}", done + 1));
@@ -242,17 +212,17 @@ impl Tester {
         self.show_buttons = true;
         let mut n = 0;
         while let Some(scan) = self.next_press(PROMPT_MS) {
-            if self.code_of_scan[scan] != 0 || !self.name_of_scan[scan].is_empty() {
+            if self.keys.contains_key(&scan) {
                 continue;
             }
             n += 1;
-            self.name_of_scan[scan] = format!("other{n}");
+            self.keys.insert(scan, (0, format!("other{n}")));
             let _ = writeln!(self.log, "unprompted key {n}: scan {scan}");
             show(&format!("other {scan}"));
         }
     }
 
-    fn write_keymap(&mut self) {
+    fn keymap_text(&self) -> String {
         let mut text = String::from(
             "# dumbfw key map written by the key tester\n# scan  humanware-code  name (255: home, the exit key; 254: volume down)\n",
         );
@@ -263,26 +233,33 @@ impl Tester {
         if self.routing_recorded != cells() {
             let _ = writeln!(text, "# WARNING: {} routing keys recorded for {} cells", self.routing_recorded, cells());
         }
-        for s in 1..128 {
-            if self.code_of_scan[s] != 0 {
-                let _ = writeln!(text, "{s} {} {}", self.code_of_scan[s], self.name_of_scan[s]);
-            } else if !self.name_of_scan[s].is_empty() {
-                let _ = writeln!(text, "# {s} unassigned {}", self.name_of_scan[s]);
-            }
+        for (scan, (code, name)) in self.keys.range(1..) {
+            let _ = if *code != 0 { writeln!(text, "{scan} {code} {name}") } else { writeln!(text, "# {scan} unassigned {name}") };
         }
-        let name = if self.partial { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" };
-        let path = format!("{STICK}/{name}");
+        text
+    }
+
+    /// Without all routing keys it gets a name that dumbfw doesn't read.
+    fn keymap_name(&self) -> &'static str {
+        if self.partial || self.routing_recorded != cells() { "dumbfw-keymap-partial.txt" } else { "dumbfw-keymap.txt" }
+    }
+
+    /// Returns whether that worked.
+    fn write_keymap(&mut self) -> bool {
+        let path = format!("{STICK}/{}", self.keymap_name());
         let _ = std::fs::remove_file(&path);
-        if let Err(e) = dumbfw::append_file(&path, text.as_bytes()) {
+        let written = dumbfw::append_file(&path, self.keymap_text().as_bytes());
+        if let Err(e) = &written {
             let _ = writeln!(self.log, "writing {path} failed: {e}");
         }
+        written.is_ok()
     }
 }
 
-/// Read-only snapshot of the USB-C switching: TUSB320 registers and PIO A/B state
-/// through /dev/mem (requesting the lines would turn them into inputs).
-fn capture_usb_state(log: &mut String, label: &str) {
-    let _ = writeln!(log, "--- usb state: {label}");
+/// Read-only: the TUSB320's registers, the pins through /dev/mem (requesting the lines would
+/// turn them into inputs), and what uses power.
+fn capture_usb_state(log: &mut String) {
+    log.push_str("--- usb state: booted from the stick\n");
     match sys::i2c_open("i2c@f801c000", 0x60) {
         None => log.push_str("tusb320: cannot open its I2C bus\n"),
         Some(f) => {
@@ -302,10 +279,9 @@ fn capture_usb_state(log: &mut String, label: &str) {
         ("PSR(gpio)", 0x08), ("OSR(output)", 0x18), ("ODSR(out value)", 0x38),
         ("PDSR(pin level)", 0x3c), ("PUSR(pullup off)", 0x68), ("PPDSR(pulldown off)", 0x98),
     ];
-    let offsets = REGS.map(|r| r.1);
     // All five banks: which unused pins float, or pull against a level set from outside.
     for bank in 0..5 {
-        match read_pio(bank, &offsets) {
+        match read_page(0xfffff000, REGS.map(|r| 0x200 + bank * 0x200 + r.1)) {
             Err(e) => {
                 let _ = writeln!(log, "/dev/mem PIO read failed: {e}");
                 break;
@@ -340,8 +316,8 @@ fn capture_chip_ids(log: &mut String) {
     log.push_str("--- chip ids (--: no answer)\n");
     let model = dumbfw::read_file("/proc/device-tree/model").unwrap_or_default();
     let _ = writeln!(log, "board file: {}", model.trim_end_matches('\0'));
-    match read_soc_id() {
-        Ok((cidr, exid)) => {
+    match read_page(0xffffe000, [0xe40, 0xe44]) { // DBGU_CIDR, DBGU_EXID
+        Ok([cidr, exid]) => {
             let _ = writeln!(log, "soc: cidr {cidr:08x} exid {exid:08x} (SAMA5D31: exid 00444300), revision {}", cidr & 0x1f);
         }
         Err(e) => {
@@ -350,8 +326,8 @@ fn capture_chip_ids(log: &mut String) {
     }
     // Which low-power mode the DDR controller uses, as the bootloader left it: LPCB 0 none,
     // 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
-    match read_ddrc() {
-        Ok((lpr, md, rtr)) => {
+    match read_page(0xffffe000, [0xa1c, 0xa20, 0xa04]) { // MPDDRC_LPR, _MD, _RTR
+        Ok([lpr, md, rtr]) => {
             let memory = match md & 7 { 3 => "LPDDR1", 6 => "DDR2", 7 => "LPDDR2", _ => "other" };
             let _ = writeln!(
                 log,
@@ -436,7 +412,7 @@ fn main() {
         dumbfw::stop_here();
     }
     let mut log = String::from("\n==== keytest run ====\n");
-    capture_usb_state(&mut log, "booted from the stick");
+    capture_usb_state(&mut log);
 
     let mut keypad = None;
     for _ in 0..100 {
@@ -449,10 +425,7 @@ fn main() {
     // After the wait: the keypad driver resets its controller while it starts. Written
     // at once, so it is on the stick even if the test is cut short.
     capture_chip_ids(&mut log);
-    match dumbfw::append_file(&log_path(), log.as_bytes()) {
-        Ok(()) => log.clear(),
-        Err(e) => say!("writing {} failed: {e}", log_path()),
-    }
+    save(&mut log);
     match keypad {
         None => {
             show("err no keypad");
@@ -466,8 +439,7 @@ fn main() {
                 pending: VecDeque::new(),
                 buttons: dumbfw::open_input(dumbfw::BUTTONS_NAME),
                 show_buttons: false,
-                code_of_scan: [0; 128],
-                name_of_scan: vec![String::new(); 128],
+                keys: BTreeMap::new(),
                 skip_name,
                 skip_scan: None,
                 skipped: 0,
@@ -479,46 +451,55 @@ fn main() {
             };
             // First the only known key, which skips prompts afterwards.
             show(&format!("press {skip_name}"));
-            let scan = t.next_press(60000);
-            if let Some(s) = scan {
-                t.assign(s, skip_code, skip_name);
-                t.skip_scan = Some(s);
-                show_for(&format!("{skip_name} {s}"), 800);
-            }
-            if scan != Some(known_scan) {
-                let _ = writeln!(t.log, "{skip_name} is scan {}, leaven documents {known_scan}", scan.unwrap_or(0));
+            match t.next_press(60000) {
+                Some(s) => {
+                    t.assign(s, skip_code, skip_name);
+                    t.skip_scan = Some(s);
+                    show_for(&format!("{skip_name} {s}"), 800);
+                    if s != known_scan {
+                        let _ = writeln!(t.log, "{skip_name} is scan {s}, leaven documents {known_scan}");
+                    }
+                }
+                None => {
+                    let _ = writeln!(t.log, "prompt {skip_name}: no key (timeout)");
+                }
             }
             show_for(&format!("{skip_name} skips a key"), 2500);
-            t.flush_log();
+            save(&mut t.log);
             // Where volume down is a button, the keypad doesn't report it.
             let volume_is_button = Path::new("/proc/device-tree/dumbfw-buttons/volume-down").exists();
-            // The Mantis has only the thumb keys of the usual ones; its Home is a button.
-            let usual = PROMPTS.iter().copied().filter(|p| if qwerty { (17..=20).contains(&p.1) } else { p.1 != 9 && !(p.1 == 254 && volume_is_button) });
-            let letters = QWERTY.iter().filter(|_| qwerty).map(|&name| (name, NO_CODE));
-            for (name, code) in letters.chain(usual) {
-                t.ask(name, code);
-                t.flush_log();
+            let mut prompts = PROMPTS.to_vec();
+            if qwerty {
+                // Of the usual keys it has only the thumb keys; its Home is a button.
+                prompts.retain(|p| THUMB_KEYS.contains(&p.1));
+                prompts.splice(0..0, QWERTY.iter().map(|&name| (name, NO_CODE)));
+            } else if volume_is_button {
+                prompts.retain(|p| p.1 != VOLUME_DOWN_CODE);
             }
-            for name in ["1", "6", "backspace", "up arrow", "down arrow"].iter().filter(|_| qwerty) {
-                t.ask_with_fn(name);
+            for (name, code) in prompts {
+                t.ask(name, code);
+                save(&mut t.log);
+            }
+            if qwerty {
+                ["1", "6", "backspace", "up arrow", "down arrow"].iter().for_each(|name| t.ask_with_fn(name));
             }
             t.ask_routing();
-            t.flush_log();
+            save(&mut t.log);
             t.free_run();
-            t.write_keymap();
+            let written = t.write_keymap();
             let _ = writeln!(t.log, "prompts skipped with {skip_name}: {}", t.skipped);
-            if t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
+            if !written || t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
                 show_for("warning see log", 4000);
             }
             log = std::mem::take(&mut t.log);
         }
     }
     let _ = write!(log, "--- keytest messages\n{}", dumbfw::log_text());
-    if let Err(e) = dumbfw::append_file(&log_path(), log.as_bytes()) {
-        say!("writing {} failed: {e}", log_path());
+    if let Some(kernel) = sys::kernel_log() {
+        let _ = write!(log, "--- dmesg\n{}", String::from_utf8_lossy(&kernel));
     }
-    dump_kernel_log(&log_path());
-    sys::umount(STICK);
+    save(&mut log);
+    let _ = sys::unmount(STICK);
     sys::sync();
     show("done remove usb");
     while dumbfw::any_usb_disk() {
@@ -527,4 +508,70 @@ fn main() {
     show("rebooting");
     sys::reboot();
     dumbfw::stop_here();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tester() -> Tester {
+        Tester {
+            keypad: File::open("/dev/null").unwrap(),
+            pending: VecDeque::new(),
+            buttons: None,
+            show_buttons: false,
+            keys: BTreeMap::new(),
+            skip_name: "dot8",
+            skip_scan: Some(48),
+            skipped: 0,
+            events_dropped: 0,
+            routing_recorded: 0,
+            routing_skipped: false,
+            partial: false,
+            log: String::new(),
+        }
+    }
+
+    fn event(kind: u16, code: u16, value: i32) -> sys::InputEvent {
+        sys::InputEvent { time: 1.5, kind, code, value }
+    }
+
+    fn press(t: &mut Tester, scans: impl IntoIterator<Item = i32>) {
+        for scan in scans {
+            t.pending.extend([event(EV_MSC, MSC_SCAN, scan | 0x80), event(EV_MSC, MSC_SCAN, scan)]);
+        }
+    }
+
+    #[test]
+    fn a_swipe_over_the_routing_keys_becomes_a_key_map() {
+        let mut t = tester();
+        t.assign(60, 17, "thumb previous");
+        t.pending.push_back(event(EV_SYN, SYN_DROPPED, 0));
+        // Key 3 bounces, and a known key comes in between.
+        press(&mut t, [1, 2, 3, 3, 60].into_iter().chain(4..=20));
+        t.ask_routing();
+        let text = t.keymap_text();
+        let (map, n) = dumbfw::hid::parse_keymap(&text);
+        assert_eq!((n, map[60]), (21, 17));
+        assert!((1..=20).all(|s| map[s] == 79 + s as u8));
+        assert!(text.contains("events were lost (1 times)") && !text.contains("routing keys recorded"));
+        assert_eq!(t.keymap_name(), "dumbfw-keymap.txt");
+        assert!(t.log.contains("raw 1.500 scan 20 down"), "the time of the key");
+    }
+
+    #[test]
+    fn a_map_without_all_routing_keys_is_not_for_the_firmware() {
+        let mut t = tester();
+        press(&mut t, [1, 2, 48]);
+        t.ask_routing();
+        assert!(t.routing_skipped && t.keymap_text().contains("2 routing keys recorded for 20 cells"));
+        assert_eq!(t.keymap_name(), "dumbfw-keymap-partial.txt");
+        // Also when nobody pressed on.
+        t.routing_skipped = false;
+        assert_eq!(t.keymap_name(), "dumbfw-keymap-partial.txt");
+        t.routing_recorded = cells();
+        assert_eq!(t.keymap_name(), "dumbfw-keymap.txt");
+        t.partial = true;
+        assert_eq!(t.keymap_name(), "dumbfw-keymap-partial.txt");
+    }
 }

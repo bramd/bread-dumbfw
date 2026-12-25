@@ -129,7 +129,7 @@ one at or below the address. Use the file built with that image; it is never ins
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
    On a Mantis, Enter takes the place of dot 8, and only some of its keyboard's keys are asked for.
 3. `routing left to right dot8 skips`: press every routing key once, from left to right.
-   Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
+   Dot 8, or no key for 20 s, ends the run; the key map is then `dumbfw-keymap-partial.txt`, which the
    firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
 4. `other keys then wait`: press any key not asked for yet, including power and
    volume (shown as `button …`), then wait 20 s.

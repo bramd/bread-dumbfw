@@ -19,6 +19,9 @@ grep -q 'KEYTEST-VM: done' "$log" || { echo "KEYTEST RESULT: FAIL (tester did no
 mcopy -o -i "$stick" ::dumbfw-keymap.txt "$WORK/keytest-keymap.txt"
 mcopy -o -i "$stick" ::keytest-log.txt "$WORK/keytest-log.txt"
 grep -q '^--- chip ids' "$WORK/keytest-log.txt" || { echo "KEYTEST RESULT: FAIL (no chip ids in the log)"; exit 1; }
+# From the first key to the last part.
+grep -q '^raw .* scan 48 down' "$WORK/keytest-log.txt" && grep -q '^--- dmesg' "$WORK/keytest-log.txt" ||
+    { echo "KEYTEST RESULT: FAIL (the log is not complete)"; exit 1; }
 echo "== key map written by the tester"
 cat "$WORK/keytest-keymap.txt"
 pairs() { grep -v '^#' "$1" | awk 'NF >= 2 { print $1, $2 }' | sort; }
