@@ -1405,6 +1405,16 @@ static void failure_test(void)
     check_shows(SLOT(BT2, "⣀⣀", "⣎⣱"), "dead chip: slot 2, bluetooth off");
 }
 
+/* The Bluetooth chip hangs while it starts, and never lets go. */
+static void hang_test(void)
+{
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 5000);
+    sleep_ms(3500);
+    tap(123, 100);
+    check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "hanging chip: back to the braille display");
+}
+
 static int has_arg(int argc, char **argv, const char *name)
 {
     for (int i = 1; i < argc; i++)
@@ -1524,7 +1534,7 @@ int main(int argc, char **argv)
         goto done;
     }
     int switches = has_arg(argc, argv, "--switches");
-    if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--saving")) {
+    if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--hang") || has_arg(argc, argv, "--saving")) {
         /* Without BRLTTY: connected, so Home switches to the status. */
         check(shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", 60000), "connected", NULL);
         sleep_ms(12000); /* the chip starts, or fails twice */
@@ -1536,6 +1546,8 @@ int main(int argc, char **argv)
         }
         if (switches)
             switch_test();
+        else if (has_arg(argc, argv, "--hang"))
+            hang_test();
         else
             failure_test();
         goto done;

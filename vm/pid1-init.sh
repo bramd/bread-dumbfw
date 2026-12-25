@@ -8,7 +8,7 @@ mount -t sysfs sys /sys
 mkdir -p /var/lib/BrlAPI /var/lib/brltty /var/lib/brltty-w
 export LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf
 echo "== dumbfw PID 1 VM test, kernel $(uname -r)"
-# The Bluetooth chip, simulated, with its power lines as in bttest-init.sh.
+# The Bluetooth chip, simulated, with its power lines.
 mkdir -p /dev/pts
 mount -t devpts devpts /dev/pts
 mount -t configfs configfs /sys/kernel/config
@@ -20,7 +20,7 @@ for label in fffff400.gpio fffffa00.gpio; do
 done
 echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
-    $(grep -o dead /proc/cmdline || echo later) &
+    $(grep -o dead /proc/cmdline) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
 # The power test on its own: no host, and it ends by switching off.
 if grep -q -- --power-test /proc/cmdline; then
@@ -34,7 +34,7 @@ if grep -q autooff /proc/cmdline; then
     /usr/bin/hidtest --keys-only &
     exec /usr/sbin/dumbfw --sleep 15 --off 20
 fi
-mode=$(grep -oE 'switches|failures|saving|slots' /proc/cmdline) && {
+mode=$(grep -oE 'switches|failures|saving|slots|hang' /proc/cmdline) && {
     ln -s vda /dev/mmcblk0p6
     /usr/bin/hidtest --hold-exit --$mode &
     exec /usr/sbin/dumbfw

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the reader images into out/flash-dumbfw, -keytest and -bttest. Runs in the
-# dumbfw-build container.
+# Builds the reader images into out/flash-dumbfw and -keytest. Runs in the dumbfw-build
+# container.
 set -eu
 # A fixed version banner: the same code gives the same kernel.
 export KBUILD_BUILD_TIMESTAMP=2026-01-01 KBUILD_BUILD_VERSION=1 KBUILD_BUILD_USER=dumbfw KBUILD_BUILD_HOST=dumbfw
@@ -63,7 +63,7 @@ if [ ! -x "$WORK/fw_printenv" ]; then
 fi
 
 sh "$TOP/scripts/build-fw.sh"
-for program in fw_printenv dumbfw-arm keytest-arm bttest-arm; do
+for program in fw_printenv dumbfw-arm keytest-arm; do
     if ${CROSS}readelf -l "$WORK/$program" | grep -q INTERP; then
         echo "$program is dynamically linked" >&2; exit 1
     fi
@@ -93,7 +93,7 @@ d327455f8bea779c461aab361eaa73fced3e488a6379a01d080fc883e8810213  rtl8723ds_conf
 a61351665b4f264f6c631364f85b907d8f8f41f8b369533ef4021765f9f3b62e  LICENCE.rtlwifi-firmware.txt
 EOF
 
-for image in dumbfw keytest bttest; do
+for image in dumbfw keytest; do
     dir=$OUT/flash-$image
     rm -rf "$dir"
     mkdir -p "$dir"
@@ -101,16 +101,10 @@ for image in dumbfw keytest bttest; do
     cp "$WORK/dev-kernel/arch/arm/boot/zImage" "$WORK/dev-kernel/System.map" "$dir/"
     for d in $DTBS; do cp "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" "$dir/"; done
     sed "s|@WORK@|$WORK|g; s|@TOP@|$TOP|g; s|@INIT@|$WORK/$image-arm|g" "$HERE/ramdisk.spec" >"$WORK/$image.spec"
-    bluetooth=$WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin
-    case $image in
-    dumbfw)
-        echo "file /etc/dumbfw/bluetooth.bin $bluetooth 0644 0 0" >>"$WORK/$image.spec"
+    if [ $image = dumbfw ]; then
+        echo "file /etc/dumbfw/bluetooth.bin $WORK/laird/lib/firmware/lrdmwl/88W8997_60_sdio_uart_v5.5.59.5.bin 0644 0 0" >>"$WORK/$image.spec"
         echo 'dir /lib/modules 0755 0 0' >>"$WORK/$image.spec"
         for codec in $codecs; do echo "file /lib/modules/snd-soc-$codec.ko $WORK/snd-soc-$codec.ko 0644 0 0" >>"$WORK/$image.spec"; done
-        ;;
-    bttest) mkdir "$dir/bttest" && cp "$bluetooth" "$dir/bttest/sdio-laird-5.5.59.5.bin" ;;
-    esac
-    if [ $image != keytest ]; then
         printf 'dir /lib/firmware 0755 0 0\ndir /lib/firmware/rtl_bt 0755 0 0\n' >>"$WORK/$image.spec"
         for f in fw config; do echo "file /lib/firmware/rtl_bt/rtl8723ds_$f.bin $realtek/rtl8723ds_$f.bin 0644 0 0" >>"$WORK/$image.spec"; done
         cp "$realtek/LICENCE.rtlwifi-firmware.txt" "$dir/bluetooth-license-realtek.txt"

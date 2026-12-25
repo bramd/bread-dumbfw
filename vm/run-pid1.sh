@@ -9,13 +9,14 @@
 # 6. The power failing while settings are saved.
 # 7. Switching off after a while without activity, with a PC connected.
 # 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
+# 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts, autooff or power; without one, all in turn. Each case has a folder of its own, so they can run
+# powercuts, autooff, power or hang; without one, all in turn. Each case has a folder of its own, so they can run
 # side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts autooff power; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots failures powercuts autooff power hang; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -212,6 +213,17 @@ make_stick
 run 'failures dead radio.absent=1' $with_profile
 want 'marked as damaged' "$log"
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the damaged partition was written to"
+;;
+
+hang)
+echo "== chip that hangs during its firmware load"
+make_tree
+make_profile
+make_stick
+run 'hang radio.hang=1' $with_profile
+want 'fakechip: power on' "$log"
+want 'dumbfw: settings: saved' "$log"
+if grep -q 'bluetooth: on after\|bluetooth: attempt' "$log"; then bad "the chip did not hang"; fi
 ;;
 
 powercuts)

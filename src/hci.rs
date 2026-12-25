@@ -1,175 +1,72 @@
 // SPDX-License-Identifier: MIT
-//! Bluetooth HCI commands and events straight over a serial port (H4), without the
-//! kernel's Bluetooth stack: enough to ask a chip what it is and try its radio.
+//! Bluetooth HCI: the reset that shows a chip answers, straight over its serial port (H4)
+//! before the kernel gets that, and the commands the logs know.
 
 use crate::uart::Uart;
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-
-const COMMAND: u8 = 1;
-pub const ACL: u8 = 2;
-const EVENT: u8 = 4;
-const COMMAND_COMPLETE: u8 = 0x0e;
-const COMMAND_STATUS: u8 = 0x0f;
 
 /// Command opcodes, group << 10 | command.
 pub mod op {
-    pub const INQUIRY: u16 = 0x0401;
-    pub const INQUIRY_CANCEL: u16 = 0x0402;
-    pub const SET_EVENT_MASK: u16 = 0x0c01;
-    pub const RESET: u16 = 0x0c03;
-    pub const WRITE_NAME: u16 = 0x0c13;
-    pub const READ_NAME: u16 = 0x0c14;
-    pub const WRITE_INQUIRY_MODE: u16 = 0x0c45;
-    pub const READ_TX_POWER: u16 = 0x0c58;
     pub const READ_LE_HOST: u16 = 0x0c6c;
-    pub const WRITE_LE_HOST: u16 = 0x0c6d;
-    pub const READ_VERSION: u16 = 0x1001;
-    pub const READ_COMMANDS: u16 = 0x1002;
     pub const READ_FEATURES: u16 = 0x1003;
-    pub const READ_MORE_FEATURES: u16 = 0x1004;
     pub const READ_BUFFERS: u16 = 0x1005;
     pub const READ_ADDRESS: u16 = 0x1009;
-    /// 1: the chip sends all data back.
-    pub const WRITE_LOOPBACK: u16 = 0x1802;
-    pub const LE_SET_EVENT_MASK: u16 = 0x2001;
-    pub const LE_READ_BUFFERS: u16 = 0x2002;
-    pub const LE_READ_FEATURES: u16 = 0x2003;
-    pub const LE_READ_TX_POWER: u16 = 0x2007;
-    pub const LE_SCAN_PARAMS: u16 = 0x200b;
-    pub const LE_SCAN_ENABLE: u16 = 0x200c;
-    pub const LE_READ_STATES: u16 = 0x201c;
-    pub const LE_READ_MAX_DATA: u16 = 0x202f;
-    /// Marvell/NXP: the serial speed, as 32 bits. Answered at the old speed.
-    pub const NXP_SET_SPEED: u16 = 0xfc09;
-    /// Marvell/NXP: the firmware revision.
-    pub const NXP_FIRMWARE: u16 = 0xfc0f;
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Packet {
-    Event(u8, Vec<u8>),
-    Data(Vec<u8>),
+const RESET: [u8; 4] = [1, 0x03, 0x0c, 0];
+
+/// Command Complete for the reset, without error. Byte 3, how many commands the chip takes, may vary.
+fn is_done(answer: &[u8]) -> bool {
+    answer[..3] == [4, 0x0e, 4] && answer[4..] == [0x03, 0x0c, 0]
 }
 
-/// Takes the first whole packet out of `buf`. Counts bytes that start none.
-fn take_packet(buf: &mut Vec<u8>, skipped: &mut usize) -> Option<Packet> {
-    let start = buf.iter().position(|&b| b == EVENT || b == ACL).unwrap_or(buf.len());
-    *skipped += start;
-    buf.drain(..start);
-    let (header, len) = match *buf.first()? {
-        EVENT => (3, *buf.get(2)? as usize),
-        _ => (5, u16::from_le_bytes([*buf.get(3)?, *buf.get(4)?]) as usize),
-    };
-    if buf.len() < header + len {
-        return None;
-    }
-    let body = buf[header..header + len].to_vec();
-    let packet = if buf[0] == EVENT { Packet::Event(buf[1], body) } else { Packet::Data(body) };
-    buf.drain(..header + len);
-    Some(packet)
-}
-
-pub struct Hci<'a> {
-    pub uart: &'a mut dyn Uart,
-    buf: Vec<u8>,
-    events: VecDeque<(u8, Vec<u8>)>,
-    /// Bytes outside any packet: noise, or a wrong speed.
-    pub skipped: usize,
-    pub data: VecDeque<Vec<u8>>,
-}
-
-impl<'a> Hci<'a> {
-    pub fn new(uart: &'a mut dyn Uart) -> Self {
-        uart.discard_input();
-        Hci { uart, buf: Vec::new(), events: VecDeque::new(), skipped: 0, data: VecDeque::new() }
-    }
-
-    pub fn read_packet(&mut self, end: Instant) -> Result<Option<Packet>, String> {
-        loop {
-            if let Some(packet) = take_packet(&mut self.buf, &mut self.skipped) {
-                return Ok(Some(packet));
-            }
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            let mut part = [0u8; 2048];
-            let n = self.uart.read(&mut part, left.as_millis() as u64 + 1).map_err(|e| format!("read: {e}"))?;
-            self.buf.extend_from_slice(&part[..n]);
-        }
-    }
-
-    fn read_event(&mut self, end: Instant) -> Result<Option<(u8, Vec<u8>)>, String> {
-        while let Some(packet) = self.read_packet(end)? {
-            match packet {
-                Packet::Event(code, data) => return Ok(Some((code, data))),
-                Packet::Data(data) => self.data.push_back(data),
+/// Resets Bluetooth, again until it answers; returns whether it took more than one try.
+pub fn reset(uart: &mut dyn Uart, limit: Duration) -> Result<bool, String> {
+    uart.discard_input();
+    let begin = Instant::now();
+    let mut input = Vec::new();
+    for attempt in 1.. {
+        uart.write(&RESET).map_err(|e| format!("write: {e}"))?;
+        let sent = Instant::now();
+        while let Some(left) = Duration::from_millis(100).checked_sub(sent.elapsed()) {
+            // Only what may be the start of an answer, however much noise comes.
+            input.drain(..input.len().saturating_sub(6));
+            let mut part = [0u8; 256];
+            let n = uart.read(&mut part, left.as_millis() as u64 + 1).map_err(|e| format!("read: {e}"))?;
+            input.extend_from_slice(&part[..n]);
+            if input.windows(7).any(is_done) {
+                return Ok(attempt > 1);
             }
         }
-        Ok(None)
-    }
-
-    /// The next event that does not answer a command.
-    pub fn event(&mut self, timeout: Duration) -> Result<Option<(u8, Vec<u8>)>, String> {
-        match self.events.pop_front() {
-            Some(e) => Ok(Some(e)),
-            None => self.read_event(Instant::now() + timeout),
+        if begin.elapsed() > limit {
+            break;
         }
     }
-
-    /// Sends a command and returns its answer without the status byte. A command the
-    /// chip only confirms (Command Status) gives an empty answer.
-    pub fn command_within(&mut self, opcode: u16, params: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-        let mut packet = vec![COMMAND];
-        packet.extend(opcode.to_le_bytes());
-        packet.push(params.len() as u8);
-        packet.extend_from_slice(params);
-        self.uart.write(&packet).map_err(|e| format!("write: {e}"))?;
-        let end = Instant::now() + timeout;
-        while let Some((code, data)) = self.read_event(end)? {
-            let (status, rest) = match code {
-                COMMAND_COMPLETE if data.len() >= 4 && data[1..3] == opcode.to_le_bytes() => (data[3], &data[4..]),
-                COMMAND_STATUS if data.len() >= 4 && data[2..4] == opcode.to_le_bytes() => (data[0], &data[4..]),
-                // Late answers to an earlier command.
-                COMMAND_COMPLETE | COMMAND_STATUS => continue,
-                _ => {
-                    self.events.push_back((code, data));
-                    continue;
-                }
-            };
-            return if status == 0 { Ok(rest.to_vec()) } else { Err(format!("status {status:02x}")) };
-        }
-        Err("no answer".into())
-    }
-
-    pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
-        self.command_within(opcode, params, Duration::from_secs(2))
-    }
+    Err(format!("no answer to a reset, last {input:02x?}"))
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::io;
 
-    /// Answers each command with the next canned bytes.
-    pub struct Canned {
+    const DONE: [u8; 7] = [4, 0x0e, 4, 1, 0x03, 0x0c, 0];
+
+    /// Answers each command with the next canned bytes, a few at a time.
+    struct Canned {
         answers: VecDeque<Vec<u8>>,
         out: VecDeque<u8>,
-        pub sent: Vec<Vec<u8>>,
+        sent: Vec<Vec<u8>>,
     }
 
     impl Canned {
-        pub fn new<const N: usize>(answers: [Vec<u8>; N]) -> Self {
+        fn new<const N: usize>(answers: [Vec<u8>; N]) -> Self {
             Canned { answers: answers.into(), out: VecDeque::new(), sent: vec![] }
         }
     }
 
     impl Uart for Canned {
-        fn mode(&mut self, _: u32, _: bool) -> io::Result<()> {
-            Ok(())
-        }
         fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize> {
             if self.out.is_empty() {
                 std::thread::sleep(Duration::from_millis(timeout_ms));
@@ -189,24 +86,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn commands_and_events() {
-        let answers = [
-            // Noise, an unrelated event, a late answer, then the answer itself.
-            vec![0, 0xff, 4, 0x10, 1, 0x42, 4, 0x0e, 4, 1, 0x03, 0x0c, 0, 4, 0x0e, 6, 1, 0x01, 0x10, 0, 9, 8],
-            vec![4, 0x0f, 4, 0, 1, 0x01, 0x04],
-            vec![2, 1, 0, 2, 0, 7, 7, 4, 0x0e, 4, 1, 0x0f, 0xfc, 0x01],
-        ];
-        let mut port = Canned::new(answers);
-        let mut hci = Hci::new(&mut port);
-        assert_eq!(hci.command(op::READ_VERSION, &[]).unwrap(), [9, 8]);
-        assert_eq!(hci.skipped, 2);
-        assert_eq!(hci.command(op::INQUIRY, &[1, 2, 3]).unwrap(), []);
-        assert_eq!(hci.command(op::NXP_FIRMWARE, &[]).unwrap_err(), "status 01");
-        assert_eq!(hci.data, [[7, 7]]);
-        let short = Duration::from_millis(20);
-        assert_eq!(hci.command_within(op::RESET, &[], short).unwrap_err(), "no answer");
-        assert_eq!(hci.event(short).unwrap(), Some((0x10, vec![0x42])));
-        assert_eq!(hci.event(short).unwrap(), None);
-        assert_eq!(port.sent[1], [1, 0x01, 0x04, 3, 1, 2, 3]);
+    fn reset_until_an_answer() {
+        let limit = Duration::from_secs(10);
+        let mut port = Canned::new([DONE.to_vec()]);
+        assert_eq!(reset(&mut port, limit), Ok(false));
+        let mut port = Canned::new([vec![], DONE.to_vec()]);
+        assert_eq!(reset(&mut port, limit), Ok(true));
+        assert_eq!(port.sent, [RESET; 2]);
+        // The answer to the first try comes in two parts, the last one late.
+        let mut port = Canned::new([DONE[..5].to_vec(), DONE[5..].to_vec()]);
+        assert_eq!(reset(&mut port, limit), Ok(true));
+        assert_eq!(reset(&mut Canned::new([]), Duration::ZERO), Err("no answer to a reset, last []".into()));
+    }
+
+    #[test]
+    fn what_came_before_the_reset_does_not_count() {
+        let mut port = Canned::new([]);
+        port.out.extend(DONE);
+        assert!(reset(&mut port, Duration::ZERO).is_err());
+    }
+
+    #[test]
+    fn only_its_own_answer_counts() {
+        // Noise, another event, and the answer to another command.
+        let mut bytes = vec![0, 0xff, 4, 0x10, 1, 0x42, 4, 0x0e, 4, 1, 0x01, 0x10, 0];
+        assert!(reset(&mut Canned::new([bytes.clone()]), Duration::ZERO).is_err());
+        bytes.extend([4, 0x0e, 4, 5, 0x03, 0x0c, 0]);
+        assert_eq!(reset(&mut Canned::new([bytes]), Duration::ZERO), Ok(false));
+        let refused = vec![4, 0x0e, 4, 1, 0x03, 0x0c, 0x0c];
+        assert!(reset(&mut Canned::new([refused]), Duration::ZERO).unwrap_err().ends_with("0c, 0c]"));
     }
 }

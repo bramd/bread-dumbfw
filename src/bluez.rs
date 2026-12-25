@@ -33,7 +33,6 @@ pub mod op {
     pub const CONFIRM: u16 = 0x001c;
     pub const CONFIRM_REFUSE: u16 = 0x001d;
     pub const SET_SECURE_CONNECTIONS: u16 = 0x002d;
-    pub const GET_CONNECTION_INFO: u16 = 0x0031;
     pub const SET_DEF_SYSTEM_CONFIG: u16 = 0x004c;
 }
 
@@ -45,14 +44,10 @@ pub mod ev {
     pub const NEW_LINK_KEY: u16 = 0x0009;
     pub const CONNECTED: u16 = 0x000b;
     pub const DISCONNECTED: u16 = 0x000c;
-    pub const CONNECT_FAILED: u16 = 0x000d;
     pub const PIN_REQUEST: u16 = 0x000e;
     pub const CONFIRM_REQUEST: u16 = 0x000f;
     pub const PAIRING_FAILED: u16 = 0x0011;
 }
-
-/// Address, lowest byte first, and address type (0: classic).
-pub type Peer = [u8; 7];
 
 /// As people write it, from the lowest byte first.
 pub fn address_text(bytes: &[u8]) -> String {
@@ -250,14 +245,14 @@ pub fn serial_in(record: &[u8]) -> Option<&str> {
 /// A keyboard's class of device, as stock.
 pub const CLASS_KEYBOARD: [u8; 2] = [5, 0x40];
 
-/// How the firmware and the tester both start: pairing without comparing numbers, as a
-/// peripheral with no way to show or enter them. Shared so the tester tests what ships.
-pub fn peripheral_setup(name: &str, bondable: bool) -> [(&'static str, u16, Vec<u8>); 5] {
+/// How Bluetooth starts: pairing without comparing numbers, as a
+/// peripheral with no way to show or enter them.
+pub fn peripheral_setup(name: &str) -> [(&'static str, u16, Vec<u8>); 5] {
     const NO_INPUT_OUTPUT: u8 = 3;
     [
         ("simple pairing", op::SET_SIMPLE_PAIRING, vec![1]),
         ("secure connections", op::SET_SECURE_CONNECTIONS, vec![1]),
-        (if bondable { "bondable" } else { "not pairing" }, op::SET_BONDABLE, vec![bondable as u8]),
+        ("not pairing", op::SET_BONDABLE, vec![0]),
         ("io capability", op::SET_IO_CAPABILITY, vec![NO_INPUT_OUTPUT]),
         ("name", op::SET_NAME, name_params(name)),
     ]
@@ -310,7 +305,6 @@ pub struct Link {
     pub lead: bool,
     /// We called.
     pub ours: bool,
-    pub encrypted: bool,
 }
 
 #[repr(C)]
@@ -443,14 +437,14 @@ pub fn page_scan_config() -> Vec<u8> {
 pub fn link(device: u16, address: &str) -> io::Result<Link> {
     let s = hci_raw(device)?;
     // hci_conn_info_req: the address and link type (ACL), then at 8 hci_conn_info: handle,
-    // address, type, out (we called), state, link_mode (bit 0: we lead, bit 2: encrypted).
+    // address, type, out (we called), state, link_mode (bit 0: we lead).
     let mut req = [0u8; 8 + 16];
     req[..6].copy_from_slice(&address_bytes(address));
     req[6] = 1;
     const HCIGETCONNINFO: u32 = 0x8004_48d5;
     check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
     let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
-    Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0, encrypted: link_mode & 4 != 0 })
+    Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
 }
 
 /// How well we hear a device.

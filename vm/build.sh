@@ -86,16 +86,3 @@ chmod 755 "$K/init"
 mknod -m 600 "$K/dev/console" c 5 1
 mknod -m 666 "$K/dev/null" c 1 3
 (cd "$K" && find . | cpio -o -H newc --quiet) >"$WORK/vm-keytest.cpio"
-
-# Bluetooth tester scenario: the reader's bttest as PID 1, plus the simulated chip.
-B=$WORK/vm-bttest-rootfs
-rm -rf "$B"
-mkdir -p "$B"/bin "$B"/usr/bin "$B"/usr/sbin "$B"/dev "$B"/proc "$B"/sys "$B"/run "$B"/tmp "$B"/mnt
-cp "$A/bin/busybox" "$B/bin/busybox"
-cp "$WORK/bttest-arm" "$B/usr/sbin/bttest"
-cp "$WORK/fakechip" "$B/usr/bin/"
-cp "$HERE/bttest-init.sh" "$B/init"
-chmod 755 "$B/init"
-mknod -m 600 "$B/dev/console" c 5 1
-mknod -m 666 "$B/dev/null" c 1 3
-(cd "$B" && find . | cpio -o -H newc --quiet) >"$WORK/vm-bttest.cpio"

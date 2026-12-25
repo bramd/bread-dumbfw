@@ -411,7 +411,7 @@ impl Session {
             ("keys", op::LOAD_LINK_KEYS, key_params(&wanted.keys)),
             ("connectable", op::SET_CONNECTABLE, vec![1]),
         ];
-        for (what, opcode, params) in bluez::peripheral_setup(&visible_name(product), false).into_iter().chain(ours) {
+        for (what, opcode, params) in bluez::peripheral_setup(&visible_name(product)).into_iter().chain(ours) {
             if let Err(e) = mgmt.command(opcode, &params) {
                 // Without the others, something still works.
                 if matches!(opcode, op::LOAD_LINK_KEYS | op::SET_CONNECTABLE | op::SET_BONDABLE) {

@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn search() {
-        // As a PC asked the Bluetooth tester: everything on L2CAP.
+        // As a PC asked: everything on L2CAP.
         let request = [0x02, 0, 1, 0, 8, 0x35, 3, 0x19, 1, 0, 0, 0x30, 0];
         assert_eq!(services().answer(&request, 672).unwrap(), [0x03, 0, 1, 0, 9, 0, 1, 0, 1, 0, 1, 0, 1, 0]);
         // The same as 128 bits, and one of another family.

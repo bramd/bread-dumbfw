@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 const FIRMWARE_READY: u16 = 0xfedc;
 const MAX_WANTED: usize = 2312;
-pub const HEADER: usize = 16;
+const HEADER: usize = 16;
 const CMD_LAST: u32 = 4;
 /// Opens the images that hold WiFi and Bluetooth together; its length field is not a payload.
 const CMD_COMBINED: u32 = 7;
@@ -54,16 +54,8 @@ impl Image {
         Ok(Image { data, starts })
     }
 
-    pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-
-    pub fn size(&self) -> usize {
-        self.data.len()
-    }
-
     /// The length of the header or payload from `at` on.
-    pub fn piece(&self, at: usize) -> usize {
+    fn piece(&self, at: usize) -> usize {
         let next = self.starts.partition_point(|&s| s <= at);
         self.starts.get(next).copied().unwrap_or(self.data.len()) - at
     }
@@ -77,23 +69,22 @@ pub struct Loaded {
     pub resent: usize,
     /// Requests for another length than the image's own layout.
     pub odd_lengths: usize,
-    pub restarts: usize,
-    /// SDIO only. Waiting until the chip takes data and says how much, sending it, and
+    /// Waiting until the chip takes data and says how much, sending it, and
     /// waiting for the firmware to start.
     pub waited: Duration,
     pub sent: Duration,
     pub started: Duration,
 }
 
-pub const MAX_RESENT: usize = 50;
-pub const MAX_LOAD: Duration = Duration::from_secs(60);
+const MAX_RESENT: usize = 50;
+const MAX_LOAD: Duration = Duration::from_secs(60);
 
 pub fn status(sdio: &mut dyn Sdio) -> io::Result<u16> {
     Ok(u16::from_le_bytes([sdio.read(reg::FW_STATUS_0)?, sdio.read(reg::FW_STATUS_1)?]))
 }
 
 /// Loads an image through the SDIO boot loader and waits until it runs.
-pub fn load(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(usize)) -> Result<Loaded, String> {
+pub fn load(sdio: &mut dyn Sdio, image: &Image) -> Result<Loaded, String> {
     let begin = Instant::now();
     if status(sdio).map_err(|e| format!("firmware status: {e}"))? == FIRMWARE_READY {
         return Err("the chip already runs firmware".into());
@@ -116,8 +107,8 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(usize))
     let second = Duration::from_secs(1);
     // Like mwifiex, no look at the length register after the last block: the firmware
     // that starts then may use it for something else.
-    while next < image.size() {
-        let at = format!("at {next} of {}", image.size());
+    while next < image.data.len() {
+        let at = format!("at {next} of {}", image.data.len());
         if begin.elapsed() > MAX_LOAD {
             return Err(format!("too slow, {at}: {stats:?}"));
         }
@@ -144,7 +135,7 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(usize))
             if len != image.piece(next) {
                 stats.odd_lengths += 1;
             }
-            next..(next + len).min(image.size())
+            next..(next + len).min(image.data.len())
         };
         let mut block = image.data[range.clone()].to_vec();
         block.resize(block.len().next_multiple_of(256), 0);
@@ -158,7 +149,6 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image, progress: &mut dyn FnMut(usize))
         stats.pieces += 1;
         next = range.end;
         last = range;
-        progress(next);
     }
     stats.bytes = next;
     let starting = Instant::now();
@@ -213,14 +203,31 @@ mod tests {
         let image = Image::parse(data.clone()).unwrap();
         let rom = || SdioRom { image: data.clone(), wanted: vec![16, 16, 2048, 16, 300, 16], ..Default::default() };
         let mut chip = SdioRom { bad: vec![1, 4, 5], ..rom() };
-        let stats = load(&mut chip, &image, &mut |_| ()).unwrap();
+        let stats = load(&mut chip, &image).unwrap();
         assert_eq!(chip.got, data);
         assert_eq!((stats.bytes, stats.resent, stats.pieces, stats.odd_lengths), (data.len(), 3, 9, 0));
         assert_eq!(chip.regs[&reg::MISC_CONFIG], 0x10);
         // Loaders that take a header and its payload in one go work too.
         let mut chip = SdioRom { wanted: vec![16, 2064, 316, 16], ..rom() };
-        assert_eq!(load(&mut chip, &image, &mut |_| ()).unwrap().odd_lengths, 2);
+        assert_eq!(load(&mut chip, &image).unwrap().odd_lengths, 2);
         assert_eq!(chip.got, data);
-        assert_eq!(load(&mut chip, &image, &mut |_| ()).unwrap_err(), "the chip already runs firmware");
+        assert_eq!(load(&mut chip, &image).unwrap_err(), "the chip already runs firmware");
+    }
+
+    #[test]
+    fn sdio_load_gives_up() {
+        let data = image_bytes(&[2048, 300], true);
+        let image = Image::parse(data.clone()).unwrap();
+        let rom = || SdioRom { image: data.clone(), wanted: vec![16, 16, 2048, 16, 300, 16], ..Default::default() };
+        // The same block wrong each time.
+        let mut chip = SdioRom { bad: (3..100).collect(), ..rom() };
+        assert!(load(&mut chip, &image).unwrap_err().starts_with("too many errors at 2080 of 2412"));
+        assert_eq!(chip.sends, 3 + MAX_RESENT);
+        // No more blocks after one it refuses.
+        let mut chip = SdioRom { refuses_after: Some(2), ..rom() };
+        assert_eq!(load(&mut chip, &image).unwrap_err(), "ready for data at 32 of 2412: timeout");
+        assert_eq!(chip.sends, 2);
+        let mut chip = SdioRom { wanted: vec![16, 4096], ..rom() };
+        assert_eq!(load(&mut chip, &image).unwrap_err(), "chip wants 4096 bytes at 16 of 2412");
     }
 }

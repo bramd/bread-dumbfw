@@ -4,11 +4,11 @@
 //! kernel gets the serial port.
 
 use crate::btchip::{set_power, Module};
-use crate::hci::{self, Hci};
-use crate::uart::{self, Tty, Uart};
+use crate::hci;
+use crate::uart::{self, Tty, Uart as _};
 use crate::{msleep, say, sys};
 use firmware::Image;
-use sdio::Radio;
+use sdio::{poll, reg, Radio, Sdio as _};
 use std::time::{Duration, Instant};
 
 pub mod firmware;
@@ -48,15 +48,18 @@ impl Nxp88w8997 {
 impl Module for Nxp88w8997 {
     fn start(&mut self) -> Result<u16, String> {
         let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
-        self.uart.mode(uart::FAST, true).map_err(|e| format!("serial port: {e}"))?;
+        self.uart.set_up(true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
         set_power(true)?;
         let mut sdio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         bind_sdio(true);
-        sdio.wait(Duration::from_secs(2)).ok_or("no chip on sdio")?;
-        let loaded = firmware::load(&mut sdio, &image, &mut |_| ())?;
+        poll("no chip on sdio", Duration::from_secs(2), || match sdio.read(reg::CARD_STATUS) {
+            Err(e) if e.raw_os_error() == Some(libc::ENODEV) => Ok(None),
+            r => r.map(Some),
+        })?;
+        let loaded = firmware::load(&mut sdio, &image)?;
         say!("bluetooth: firmware runs, {loaded:?}");
-        let late = reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
+        let late = hci::reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
         // WiFi is never used: its half of the firmware sleeps from now on. Without the SDIO
         // side (unbound next) nothing wakes it. Sent only once both halves are up: the
         // firmware status said ready (WiFi, in `firmware::load`) and Bluetooth answered its
@@ -68,7 +71,7 @@ impl Module for Nxp88w8997 {
             Ok(result) => say!("bluetooth: wifi refused deep sleep, result {result:#06x}"),
             Err(e) => say!("bluetooth: wifi deep sleep: {e}"),
         }
-        // The rest goes over the serial port, which the tester showed to work without the SDIO side.
+        // The rest goes over the serial port, which works without the SDIO side.
         drop(sdio);
         bind_sdio(false);
         if late {
@@ -86,37 +89,5 @@ impl Module for Nxp88w8997 {
             }
         }
         bind_sdio(false);
-    }
-}
-
-/// Resets Bluetooth, again until it answers; returns whether it took more than one try.
-fn reset(uart: &mut dyn Uart, limit: Duration) -> Result<bool, String> {
-    let begin = Instant::now();
-    let mut late = false;
-    let mut chip = Hci::new(uart);
-    while let Err(e) = chip.command_within(hci::op::RESET, &[], Duration::from_millis(100)) {
-        if begin.elapsed() > limit {
-            return Err(e);
-        }
-        late = true;
-    }
-    Ok(late)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::hci::tests::Canned;
-
-    #[test]
-    fn reset_until_an_answer() {
-        let answer = vec![4, 0x0e, 4, 1, 0x03, 0x0c, 0];
-        let limit = Duration::from_secs(10);
-        let mut port = Canned::new([answer.clone()]);
-        assert_eq!(reset(&mut port, limit), Ok(false));
-        let mut port = Canned::new([vec![], answer]);
-        assert_eq!(reset(&mut port, limit), Ok(true));
-        assert_eq!(port.sent, [[1, 0x03, 0x0c, 0]; 2]);
-        assert_eq!(reset(&mut Canned::new([]), Duration::ZERO), Err("no answer".into()));
     }
 }

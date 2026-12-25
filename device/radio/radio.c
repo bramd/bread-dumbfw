@@ -20,16 +20,10 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/reboot.h>
-#include <linux/mmc/card.h>
-#include <linux/mmc/host.h>
 #include <linux/mmc/sdio_func.h>
 #endif
 
 /* Same layout in src/nxp88w8997/sdio.rs. */
-struct radio_info {
-	__u16 vendor, device;
-	__u32 functions, clock_hz, bus_width;
-};
 struct radio_reg {
 	__u32 addr, value;
 };
@@ -37,7 +31,6 @@ struct radio_block {
 	__u32 addr, len;
 	__u64 data;
 };
-#define RADIO_INFO	_IOR('r', 1, struct radio_info)
 #define RADIO_READ	_IOWR('r', 2, struct radio_reg)
 #define RADIO_WRITE	_IOW('r', 3, struct radio_reg)
 #define RADIO_SEND	_IOW('r', 4, struct radio_block)
@@ -52,21 +45,12 @@ static struct sdio_func *radio_func;
 
 static long radio_do(struct sdio_func *func, unsigned int cmd, void __user *arg)
 {
-	struct radio_info info;
 	struct radio_reg reg;
 	struct radio_block block;
 	void *data;
 	int ret = 0;
 
 	switch (cmd) {
-	case RADIO_INFO:
-		memset(&info, 0, sizeof(info));
-		info.vendor = func->vendor;
-		info.device = func->device;
-		info.functions = func->card->sdio_funcs;
-		info.clock_hz = func->card->host->actual_clock ?: func->card->host->ios.clock;
-		info.bus_width = 1 << func->card->host->ios.bus_width;
-		return copy_to_user(arg, &info, sizeof(info)) ? -EFAULT : 0;
 	case RADIO_READ:
 	case RADIO_WRITE:
 		if (copy_from_user(&reg, arg, sizeof(reg)))

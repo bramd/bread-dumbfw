@@ -19,7 +19,6 @@ What is here:
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
 | `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `input.rs` (the keypad and buttons), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `cable.rs` (the USB-C port), `shutdown.rs` (deep sleep and switching off), `stick.rs` (the USB stick and the log on it), `install.rs` (the eMMC, from the stick), `measure.rs` (the power and deep sleep tests) | `cargo test`; in QEMU; deep sleep only on a reader |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
-| `src/testers/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | What both Bluetooth chips share: power and kernel stack; and starting the BI 40X's chip (`src/nxp88w8997/`: its SDIO side, firmware and WiFi) and the other models' | `cargo test` for trying again and the power cut, and with a simulated boot loader that makes errors; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
@@ -49,7 +48,7 @@ sh scripts/docker.sh device   # reader images only
 Building the container takes about 1 minute. The first run after that takes about 15 minutes:
 it downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two kernels. Later runs
 reuse the `dumbfw-work` volume.
-The images land in `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
+The images land in `out/flash-keytest/` and `out/flash-dumbfw/`.
 
 The VM tests run side by side, one QEMU per CPU (change it with `VM_JOBS`), longest first.
 Each prints one line; a failing one also prints its output. All output is in `results/` in
@@ -100,22 +99,17 @@ everything in CI, without privileges or KVM.
     reader, its slot is emptied. Windows may
     behave differently.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
+  - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
+    setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
-- **`vm/run-bttest.sh`**:
-  - The Bluetooth tester runs as PID 1 against a simulated chip (`vm/fakechip.c` for the
-    serial port, `vm/fake_sdio.h` behind the real `/dev/radio` driver).
-  - The chip loads firmware over serial and SDIO, reports checksum errors, refuses a
-    broken file, and passes to the kernel's own Bluetooth stack.
-  - A simulated phone connects, pairs, asks for services and answers echoes. No address,
-    name or key may be in the log.
-  - With a dead chip the tester finishes and says so. If the chip hangs, the watchdog resets
-    the reader, and the log on the stick ends at that step.
   - Not covered: the reader's SDIO controller, serial port, pins and clock, and the radio.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
   Like the real driver it refuses writes until the model is set. It also has a BI 40X's EEPROM.
+- `vm/fakechip.c` is the BI 40X's Bluetooth chip on its serial port, with the two simulated
+  devices, and `vm/fake_sdio.h` its SDIO side, behind the real `/dev/radio` driver.
 - A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
@@ -383,36 +377,6 @@ the same stick.
   the clearest. Holding Home stops the test, by rebooting to stock.
 - No setting is saved. Bluetooth goes back to its setting at the end.
 
-### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
-
-Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a
-Laird ST60 module. WiFi is never used. The chip keeps no firmware of its own, so the tester
-loads each file in the stick's `bttest` folder. The build puts the Laird firmware there that
-dumbfw uses. You can add others; none are in this repository:
-
-| Name on the stick | Loaded over | For example |
-|---|---|---|
-| `uart-NAME.bin` | the serial port, Bluetooth only | NXP's `uart8997_bt_v4.bin` ([imx-firmware](https://github.com/nxp-imx/imx-firmware)) |
-| `uart-helper.bin` | the serial port, before each of those | NXP's `helper_uart_3000000.bin` |
-| `sdio-NAME.bin` | SDIO, WiFi and Bluetooth together | Laird's `88W8997_60_sdio_uart_v*.bin` ([releases](https://github.com/Ezurio/Sterling-60-Release-Packages/releases)), or stock's own from `/lib/firmware/lrdmwl` |
-
-It needs no keys and takes about five minutes per file. The cells show the step, such as
-`3 of 3 laird-5.5.59.5 load 60%`. Firmware over SDIO is tested further: data sent through
-the chip and back, Bluetooth without the SDIO side, and 20 restarts as fast as they go.
-
-With the first firmware that works the cells show `pair: BI40X test 180 s - 0 paired`.
-**For those three minutes, find and pair `BI40X test` with a phone or PC**, several if you
-like, and accept any code. The device may disconnect right after, as the tester offers no
-services. Use a device that isn't paired with the reader in stock, because stock probably
-has the same Bluetooth address, and remove `BI40X test` from it afterwards. The reader
-forgets the pairing. `done: … work - remove usb` is the end; without the stick the reader
-reboots to stock.
-
-`bttest-log.txt` on the stick has every step, with a summary at the end. It is written step
-by step, and a step that hangs resets the reader to stock. The log only has the vendor half
-of the reader's address, and of other devices their number, signal strength, delay and which
-services they ask for.
-
 ## Design decisions
 
 - **FunctionFS, not the kernel's `f_hid`.**
@@ -550,6 +514,11 @@ services they ask for.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
     Off ends the links properly, then cuts the chip's power.
+  - Measured on the reader (2026-12-10): 20 of 20 starts good, also after only 10 ms without
+    power, and 1000 of 1000 large packets back undamaged at 3,000,000 baud. Bluetooth goes on
+    without the SDIO side.
+  - Stock's own firmware (5.5.41.5) starts the same way. NXP's, Bluetooth only, also works, but
+    takes 23 s over the serial port.
   - The firmware's WiFi half is sent to deep sleep, with the command Laird's driver sends when
     WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
@@ -914,6 +883,6 @@ Still needed from a real reader:
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
 `device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`):
 GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
-trees started as leaven's; see `device/drivers/README.md`. The built dumbfw and Bluetooth
-tester images also have Laird's and Realtek's Bluetooth firmware, with their licences next to
-it. NXP's may not allow distributing it.
+trees started as leaven's; see `device/drivers/README.md`. The built dumbfw
+image also has Laird's and Realtek's Bluetooth firmware, with their licences next to it.
+NXP's may not allow distributing it.

@@ -15,9 +15,6 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
-mod shared;
-use shared::{dump_kernel_log, read_page, read_pio};
-
 const PROMPT_MS: u64 = 20000;
 /// The keys leaven documents: dot 8 on the 40-cell braille keyboard, Enter on the Mantis.
 const DOT8_SCAN: usize = 48;
@@ -38,6 +35,29 @@ const PROMPTS: &[(&str, u8)] = &[
 const QWERTY: &[&str] = &["esc", "1", "6", "backspace", "q", "a", "fn", "space", "up arrow", "down arrow"];
 /// Those keys have no HumanWare code.
 const NO_CODE: u8 = 1;
+
+/// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
+/// given offsets. Only pass status registers without read side effects: reading
+/// ISR (0x4c) would clear pending GPIO interrupts.
+fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
+    let base = 0x200 + bank * 0x200;
+    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
+}
+
+/// Reads 32-bit registers at the given offsets in one page of physical memory.
+fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
+    let p = sys::map_page(page)?;
+    let values = offsets.iter().map(|off| unsafe { p.add(off / 4).read_volatile() }).collect();
+    unsafe { libc::munmap(p.cast(), 4096) };
+    Ok(values)
+}
+
+fn dump_kernel_log(path: &str) {
+    if let Some(log) = sys::kernel_log() {
+        let _ = dumbfw::append_file(path, b"--- dmesg\n");
+        let _ = dumbfw::append_file(path, &log);
+    }
+}
 
 /// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
 fn read_soc_id() -> io::Result<(u32, u32)> {

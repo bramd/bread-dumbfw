@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! What dumbfw and the testers are made of, and the small helpers they share.
+//! What dumbfw and the key tester are made of, and the small helpers they share.
 
 pub mod btchip;
 pub mod bluez;

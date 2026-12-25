@@ -17,16 +17,6 @@ pub trait Sdio {
 
 /// Structs and numbers as in device/radio/radio.c.
 #[repr(C)]
-#[derive(Debug, Default)]
-pub struct RadioInfo {
-    pub vendor: u16,
-    pub device: u16,
-    pub functions: u32,
-    pub clock_hz: u32,
-    pub bus_width: u32,
-}
-
-#[repr(C)]
 struct RadioReg {
     addr: u32,
     value: u32,
@@ -39,7 +29,6 @@ struct RadioBlock {
     data: u64,
 }
 
-const RADIO_INFO: u32 = ioc(2, b'r' as u32, 1, size_of::<RadioInfo>());
 const RADIO_READ: u32 = ioc(3, b'r' as u32, 2, size_of::<RadioReg>());
 const RADIO_WRITE: u32 = ioc(1, b'r' as u32, 3, size_of::<RadioReg>());
 const RADIO_SEND: u32 = ioc(1, b'r' as u32, 4, size_of::<RadioBlock>());
@@ -56,25 +45,6 @@ pub struct Radio(File);
 impl Radio {
     pub fn open() -> io::Result<Radio> {
         Ok(Radio(File::open("/dev/radio")?))
-    }
-
-    /// Fails while the kernel sees no chip on the bus.
-    pub fn info(&self) -> io::Result<RadioInfo> {
-        let mut info = RadioInfo::default();
-        ioctl(&self.0, RADIO_INFO, &mut info)?;
-        Ok(info)
-    }
-
-    /// Waits until the kernel has found the chip.
-    pub fn wait(&self, limit: Duration) -> Option<RadioInfo> {
-        let end = Instant::now() + limit;
-        loop {
-            match self.info() {
-                Ok(info) => return Some(info),
-                Err(_) if Instant::now() > end => return None,
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
-            }
-        }
     }
 }
 
@@ -118,8 +88,6 @@ pub mod reg {
     pub const CONFIG_2_1: u32 = 0xd9;
     pub const FW_STATUS_0: u32 = 0xe8;
     pub const FW_STATUS_1: u32 = 0xe9;
-    /// Bit 0 clear: Bluetooth is wired to the serial port.
-    pub const STRAP: u32 = 0xf4;
     pub const WANTED_0: u32 = 0xf8;
     pub const WANTED_1: u32 = 0xf9;
 }
@@ -162,7 +130,8 @@ pub(super) mod testing {
         pub bad: Vec<usize>,
         pub erred: bool,
         pub sends: usize,
-        pub never_ready: bool,
+        /// Not ready for more after this many blocks.
+        pub refuses_after: Option<usize>,
         pub wanted: Vec<usize>,
         /// Answers waiting on the command port.
         pub answers: Vec<Vec<u8>>,
@@ -174,11 +143,11 @@ pub(super) mod testing {
             let done = self.got.len() == self.image.len();
             let want = self.wanted.first().map_or(0, |w| *w | self.erred as usize) as u16;
             Ok(match addr {
-                reg::CARD_STATUS => 0x09,
+                reg::CARD_STATUS => if self.refuses_after.is_some_and(|n| self.sends >= n) { 0 } else { 0x09 },
                 reg::WANTED_0 => want.to_le_bytes()[0],
                 reg::WANTED_1 => want.to_le_bytes()[1],
-                reg::FW_STATUS_0 if done && !self.never_ready => 0xdc,
-                reg::FW_STATUS_1 if done && !self.never_ready => 0xfe,
+                reg::FW_STATUS_0 if done => 0xdc,
+                reg::FW_STATUS_1 if done => 0xfe,
                 reg::INT_STATUS => if self.answers.is_empty() { 0 } else { CMD_ANSWERED },
                 reg::CMD_LEN_0 => self.answers.first().map_or(0, |a| a.len() as u8),
                 reg::CMD_LEN_1 => self.answers.first().map_or(0, |a| (a.len() >> 8) as u8),
@@ -218,7 +187,7 @@ mod tests {
 
     #[test]
     fn ioctl_numbers_match_the_driver() {
-        assert_eq!([RADIO_INFO, RADIO_READ, RADIO_WRITE, RADIO_SEND, RADIO_RECV], [0x8010_7201, 0xc008_7202, 0x4008_7203, 0x4010_7204, 0x4010_7205]);
+        assert_eq!([RADIO_READ, RADIO_WRITE, RADIO_SEND, RADIO_RECV], [0xc008_7202, 0x4008_7203, 0x4010_7204, 0x4010_7205]);
     }
 
     #[test]

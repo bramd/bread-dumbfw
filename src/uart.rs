@@ -8,13 +8,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
-/// Bluetooth's serial port, and the speeds of the chip's boot loader and of Bluetooth.
 pub const PORT: &str = "/dev/ttyS1";
-pub const SLOW: u32 = 115200;
-pub const FAST: u32 = 3000000;
 
 pub trait Uart {
-    fn mode(&mut self, baud: u32, flow: bool) -> io::Result<()>;
     /// Up to `buf.len()` bytes; 0 when nothing came within `timeout_ms`.
     fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize>;
     /// Returns once the bytes have left the port.
@@ -37,17 +33,6 @@ struct Termios {
     cc: [u8; 19],
 }
 
-/// uart_icount in linux/serial.h, in part: what the serial driver counted so far.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LineCounts {
-    pub received: i32,
-    pub sent: i32,
-    pub frame: i32,
-    pub overrun: i32,
-    pub breaks: i32,
-    pub lost: i32,
-}
-
 impl Tty {
     pub fn open(path: &str) -> io::Result<Tty> {
         let f = std::fs::OpenOptions::new()
@@ -55,8 +40,8 @@ impl Tty {
             .write(true)
             .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
             .open(path)?;
-        let mut tty = Tty(f);
-        tty.mode(115200, false)?;
+        let tty = Tty(f);
+        tty.set_up(false)?;
         Ok(tty)
     }
 
@@ -64,19 +49,13 @@ impl Tty {
         &self.0
     }
 
-    /// Whether the chip lets us send (CTS).
-    pub fn cts(&self) -> Option<bool> {
-        let mut lines: libc::c_int = 0;
-        ioctl(&self.0, libc::TIOCMGET as u32, &mut lines).ok()?;
-        Some(lines & libc::TIOCM_CTS != 0)
-    }
-
-    pub fn counts(&self) -> Option<LineCounts> {
-        const TIOCGICOUNT: u32 = 0x545d;
-        // cts dsr rng dcd rx tx frame overrun parity brk buf_overrun reserved[9]
-        let mut c = [0i32; 20];
-        ioctl(&self.0, TIOCGICOUNT, &mut c).ok()?;
-        Some(LineCounts { received: c[4], sent: c[5], frame: c[6], overrun: c[7], breaks: c[9], lost: c[10] })
+    /// Raw, at Bluetooth's 3,000,000 baud: no input, output or local flags. Reads return what
+    /// there is. With `flow` each side can hold the other off (RTS and CTS).
+    pub fn set_up(&self, flow: bool) -> io::Result<()> {
+        let flow = if flow { libc::CRTSCTS } else { 0 };
+        let mut t = Termios { cflag: libc::B3000000 | libc::CS8 | libc::CREAD | libc::CLOCAL | flow, ..Default::default() };
+        t.cc[libc::VMIN] = 1;
+        ioctl(&self.0, libc::TCSETS as u32, &mut t)
     }
 
     fn wait(&self, events: i16, timeout: Duration) -> io::Result<bool> {
@@ -105,21 +84,6 @@ impl Tty {
 }
 
 impl Uart for Tty {
-    fn mode(&mut self, baud: u32, flow: bool) -> io::Result<()> {
-        let speed = match baud {
-            SLOW => libc::B115200,
-            FAST => libc::B3000000,
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
-        };
-        // Raw: no input, output or local flags. Reads return what there is.
-        let mut t = Termios { cflag: speed | libc::CS8 | libc::CREAD | libc::CLOCAL, ..Default::default() };
-        if flow {
-            t.cflag |= libc::CRTSCTS;
-        }
-        t.cc[libc::VMIN] = 1;
-        ioctl(&self.0, libc::TCSETS as u32, &mut t)
-    }
-
     fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize> {
         if !self.wait(libc::POLLIN, Duration::from_millis(timeout_ms))? {
             return Ok(0);
@@ -210,9 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_speeds() {
-        let (_other, mut port) = line();
-        assert!(port.mode(FAST, true).is_ok() && port.mode(SLOW, false).is_ok());
-        assert_eq!(port.mode(9600, false).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    fn at_bluetooths_speed_and_with_flow_control_when_asked() {
+        let (_other, port) = line();
+        for (flow, bits) in [(true, libc::CRTSCTS), (false, 0)] {
+            port.set_up(flow).unwrap();
+            let mut t = Termios::default();
+            ioctl(&port.0, libc::TCGETS as u32, &mut t).unwrap();
+            assert_eq!((t.cflag & libc::CBAUD, t.cflag & libc::CRTSCTS, t.lflag), (libc::B3000000, bits, 0));
+        }
     }
 }
