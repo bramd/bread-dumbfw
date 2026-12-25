@@ -631,7 +631,7 @@ services they ask for.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
-  (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
+  (PWM channel 3) on the Mantis Q40 and eReader. `src/sound/` drives the speaker through
   ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
   marimba-like notes itself; the piezo plays them as plain beeps, and of a chord the top note.
 - **Power-off:** stock's kernel powers off by resetting into the bootloader, which writes

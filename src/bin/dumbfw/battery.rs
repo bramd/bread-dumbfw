@@ -4,6 +4,7 @@
 
 use super::*;
 use dumbfw::rt9428;
+use sound::Cue;
 
 /// An empty battery is read again this much later, and the reader switches off if it still is.
 const EMPTY_AGAIN: f64 = 10.0;
@@ -171,6 +172,44 @@ impl Battery {
     }
 }
 
+/// When a charger comes or goes. A computer gives power too, but its USB cues tell of that.
+#[derive(Default)]
+pub(super) struct ChargerCue {
+    /// As last told, or as it was at the start.
+    told: Option<bool>,
+    power: bool,
+    since: f64,
+    computer: bool,
+}
+
+impl ChargerCue {
+    /// A computer's USB connects within this time; a slower one gets both cues.
+    const IN: f64 = 3.0;
+    /// Longer than the port lets go of a cable to change its mode (`tusb320::DeviceOnly`).
+    const OUT: f64 = 1.5;
+
+    /// `power`: external power, None while unknown. `usb`: a computer has connected.
+    pub(super) fn step(&mut self, now: f64, power: Option<bool>, usb: bool) -> Option<Cue> {
+        let power = power?;
+        let told = *self.told.get_or_insert(power);
+        if power != self.power {
+            (self.power, self.since) = (power, now);
+        }
+        self.computer |= power && usb;
+        if power == told || now - self.since < if power { Self::IN } else { Self::OUT } {
+            return None;
+        }
+        self.told = Some(power);
+        let computer = if power { self.computer } else { std::mem::take(&mut self.computer) };
+        (!computer).then_some(if power { Cue::ChargerIn } else { Cue::ChargerOut })
+    }
+
+    /// Whether a change waits to be told: `step` must be called again soon.
+    pub(super) fn waiting(&self) -> bool {
+        self.told.is_some_and(|told| told != self.power)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +246,37 @@ mod tests {
         assert!(!battery.step((0, None), true, false));
         assert_eq!((battery.power, battery.attached(), battery.due()), (None, -1, f64::INFINITY));
         assert_eq!(testing::state().info.battery, None);
+    }
+
+    /// Runs steps of 0.25 s: (until, power, usb).
+    fn charger_cues(parts: &[(f64, Option<bool>, bool)]) -> Vec<(f64, Cue)> {
+        let (mut c, mut now, mut cues) = (ChargerCue::default(), 0.0, Vec::new());
+        for &(until, power, usb) in parts {
+            while now < until {
+                cues.extend(c.step(now, power, usb).map(|cue| (now, cue)));
+                now += 0.25;
+            }
+        }
+        assert!(!c.waiting());
+        cues
+    }
+
+    #[test]
+    fn a_charger_is_heard_but_a_computer_only_by_its_usb() {
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(charger_cues(&[(10.0, off, false), (20.0, on, false), (30.0, off, false)]), [(13.0, Cue::ChargerIn), (21.5, Cue::ChargerOut)]);
+        assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, on, true), (30.0, off, false)]), []);
+        // Its USB goes first, or long before, as when it sleeps.
+        assert_eq!(charger_cues(&[(10.0, off, false), (20.0, on, true), (25.0, on, false), (30.0, off, false)]), []);
+        // A charger after a computer.
+        assert_eq!(charger_cues(&[(10.0, on, true), (20.0, off, false), (30.0, on, false)]), [(23.0, Cue::ChargerIn)]);
+    }
+
+    #[test]
+    fn no_charger_cue_at_the_start_or_for_a_moment() {
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(charger_cues(&[(10.0, None, false), (20.0, on, false)]), []);
+        assert_eq!(charger_cues(&[(10.0, on, false), (11.0, off, false), (20.0, on, false), (25.0, None, false)]), []);
+        assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, off, false)]), []);
     }
 }

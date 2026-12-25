@@ -778,7 +778,7 @@ fn main() {
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
-    let mut charger_cue = sound::ChargerCue::default();
+    let mut charger_cue = battery::ChargerCue::default();
     // Each minute the battery, the charger and the USB-C chip; on the beat what needs no
     // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
     // since boot, so the CPU wakes once for both and the Bluetooth thread.
