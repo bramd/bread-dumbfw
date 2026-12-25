@@ -19,7 +19,6 @@ fn counts(interrupts: &str, stat: &str) -> Vec<(String, u64)> {
     all
 }
 
-/// What woke the CPU, per second since the last call.
 #[derive(Default)]
 pub struct Wakeups {
     at: f64,
@@ -27,6 +26,7 @@ pub struct Wakeups {
 }
 
 impl Wakeups {
+    /// Per second since the last call; the first time since boot.
     pub fn report(&mut self, now: f64) -> String {
         let read = |p| std::fs::read_to_string(p).unwrap_or_default();
         self.since_last(now, counts(&read("/proc/interrupts"), &read("/proc/stat")))
@@ -63,7 +63,10 @@ mod tests {
             counts(&text, &format!("cpu  1 2 3\nctxt {switches}\nbtime 5\n"))
         };
         let mut w = Wakeups::default();
-        w.since_last(100.0, at(1000, 50, 9000));
+        assert_eq!(
+            w.since_last(100.0, at(1000, 50, 9000)),
+            "wakeups/s over 100 s: switches=90.0 17:at91_tick=10.0 23:f0014000.i2c=0.5 40:power=0.1"
+        );
         assert_eq!(w.since_last(160.0, at(7000, 350, 9600)), "wakeups/s over 60 s: 17:at91_tick=100.0 switches=10.0 23:f0014000.i2c=5.0");
         // Two CPUs, and a line without a name.
         assert_eq!(counts("  CPU0 CPU1\n 5: 3 4 GIC timer\nErr: 2\n", ""), [("5:timer".to_string(), 7), ("Err:Err".to_string(), 2)]);

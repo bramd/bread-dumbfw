@@ -41,7 +41,7 @@ impl Tusb320 {
         known
     }
 
-    /// 0 nothing, 1 we are host, 2 we are device, -1 unreadable.
+    /// 0 nothing, 1 we are host, 2 we are device, 3 an accessory, -1 unreadable.
     fn attached(&self) -> i32 {
         sys::i2c_read_byte(&self.0, REG_STATUS).map_or(-1, |r| (r >> 6) as i32)
     }
@@ -84,8 +84,8 @@ impl Tusb320 {
         sys::i2c_write_byte(&self.0, REG_TERMINATION, t)
     }
 
-    /// Rd and Rp on, if they were off; returns whether they were. The chip keeps them off
-    /// until it loses power, so after a crash while letting go of a cable no cable attaches.
+    /// Rd and Rp on, if they were off; returns whether that was needed and worked.
+    /// The chip keeps them off until it loses power, so after a crash while letting go of a cable no cable attaches.
     pub fn take_back(&self) -> bool {
         let off = sys::i2c_read_byte(&self.0, REG_TERMINATION).is_some_and(|t| t & DISABLE_RD_RP != 0);
         off && self.set_terminations(true).is_ok()
@@ -148,7 +148,7 @@ fn ufp_mode(control: u8) -> u8 {
     (control & 0xc0) | MODE_UFP
 }
 
-/// Register 0x0A with the mode back to the PORT pin, as stock finds it after power-on.
+/// Register 0x0A with the mode back to the PORT pin; only the debounce time kept.
 fn port_mode(control: u8) -> u8 {
     control & 0xc0
 }
@@ -184,7 +184,6 @@ pub struct DeviceOnly {
     letting_go: Option<f64>,
     gave_up: bool,
     again: f64,
-    /// Writes of the mode that didn't stick, in a row.
     set_tries: u32,
 }
 
@@ -195,8 +194,7 @@ impl Default for DeviceOnly {
 }
 
 impl DeviceOnly {
-    /// `state`: the attached state (0 none, 1 we are host, 2 we are device); `control`:
-    /// register 0x0A, if it could be read.
+    /// `state`: as from `attached`; `control`: register 0x0A, if it could be read.
     fn step(&mut self, now: f64, state: i32, control: Option<u8>) -> Step {
         self.again = f64::INFINITY;
         if state == 0 {
@@ -268,12 +266,13 @@ mod tests {
     #[test]
     fn a_mode_that_doesnt_stick_is_not_written_every_tenth_of_a_second() {
         let mut d = DeviceOnly::default();
-        for i in 0..SET_TRIES {
+        for i in 1..=SET_TRIES {
             assert_eq!(d.step(i as f64, 0, Some(0x48)), Step::SetMode(0x50));
+            assert_eq!(d.due(), if i < SET_TRIES { i as f64 + SOON } else { f64::INFINITY });
         }
-        assert_eq!(d.due(), f64::INFINITY);
         // Still at the next read, and again soon once it took.
         assert_eq!(d.step(60.0, 0, Some(0x48)), Step::SetMode(0x50));
+        assert_eq!(d.due(), f64::INFINITY);
         assert_eq!(d.step(61.0, 0, Some(0x50)), Step::Nothing);
         assert_eq!(d.step(62.0, 0, Some(0x48)), Step::SetMode(0x50));
         assert_eq!(d.due(), 62.0 + SOON);
@@ -319,6 +318,8 @@ mod tests {
         assert_eq!(d.due(), f64::INFINITY);
         assert!((3..60).all(|i| d.step(i as f64, 1, Some(0x00)) == Step::Nothing));
         assert_eq!(d.step(61.0, 0, Some(0x00)), Step::SetMode(0x10));
+        // The mode didn't take, and the next cable makes us host again: a new try.
+        assert_eq!(d.step(62.0, 1, Some(0x00)), Step::LetGo);
     }
 
     #[test]
@@ -329,17 +330,17 @@ mod tests {
     }
 
     #[test]
-    fn back_to_the_port_pin() {
-        assert_eq!(port_mode(0x50), 0x40);
-        assert!(is_device_only(0x50) && !is_device_only(0x40) && !is_device_only(0x30));
-    }
-
-    #[test]
     fn a_failed_read_while_letting_go_doesnt_leave_the_cable_off() {
         let mut d = DeviceOnly::default();
         assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
         assert_eq!(d.step(1.5, 0, None), Step::Nothing);
         assert_eq!(d.due(), 1.5 + SOON);
         assert_eq!(d.step(2.0, 0, None), Step::Reconnect);
+    }
+
+    #[test]
+    fn back_to_the_port_pin() {
+        assert_eq!(port_mode(0x58), 0x40); // without the soft reset bit
+        assert!(is_device_only(0x50) && !is_device_only(0x40) && !is_device_only(0x30));
     }
 }

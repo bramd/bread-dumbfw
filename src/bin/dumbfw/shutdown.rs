@@ -18,8 +18,7 @@ pub(super) fn usbc_to_stock() {
     }
 }
 
-/// Before a reboot or power-off. The watchdog is fed between the steps: together they can take
-/// longer than its 30 s.
+/// Before a reboot or power-off. At most some 14 s; the watchdog bites after 30.
 pub(super) fn finish_up() {
     feed_watchdog();
     within(2, "USB-C", usbc_to_stock);
@@ -40,19 +39,13 @@ pub(super) fn finish_up() {
     msleep(100); // for the chip to lose its power
 }
 
-/// Plays a cue and waits for it, but no more than 3 s: a playback that never drains must not stall us.
-fn play_and_wait(route: Option<sound::Route>, cue: sound::Cue) {
-    if let Some(r) = route.filter(|_| sound_on()) {
-        within(3, "a sound", move || sound::play_now(r, cue));
-    }
-}
-
 pub(super) fn power_off(why: &str, route: Option<sound::Route>) {
     announce(why);
-    // Heard as soon as the hold counts, so the button can be let go.
-    play_and_wait(route, sound::Cue::PowerOff);
+    // Heard as soon as the hold counts, so the button can be let go. A playback may never end.
+    if let Some(route) = route.filter(|_| sound_on()) {
+        within(3, "a sound", move || sound::play_now(route, sound::Cue::PowerOff));
+    }
     finish_up();
-    feed_watchdog();
     let e = sys::power_off();
     say!("power off failed ({e}), rebooting instead");
     sys::reboot();
@@ -87,7 +80,7 @@ fn sleep_for(off_in: Option<f64>) -> u32 {
 /// Returns after waking, with the seconds slept. No time slept is an error: the kernel also
 /// says it worked when it found a clock still running and didn't sleep.
 pub(super) fn suspend(seconds: u32) -> Result<f64, String> {
-    // Without USB's own clock off the kernel doesn't sleep, and it can't wake the reader then.
+    // USB's wake-up needs its own clock on, and then the kernel doesn't sleep.
     for udc in fs::read_dir("/sys/class/udc").into_iter().flatten().flatten() {
         write_file(&format!("{}/device/power/wakeup", udc.path().display()), "disabled").map_err(|e| format!("USB wake-up: {e}"))?;
     }
@@ -151,7 +144,7 @@ mod tests {
 
     #[test]
     fn sleeps_until_the_reader_switches_off() {
-        assert_eq!([None, Some(9000.0), Some(1800.5), Some(0.0)].map(sleep_for), [3600, 3600, 1801, 60]);
+        assert_eq!([None, Some(9000.0), Some(1800.0), Some(0.0)].map(sleep_for), [3600, 3600, 1801, 60]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ pub mod btchip;
 pub mod bluez;
 mod braille;
 mod bq24075;
-pub mod bq25895;
+mod bq25895;
 pub mod bthid;
 pub mod btsnoop;
 mod cc;
@@ -58,8 +58,12 @@ pub const BUTTONS_NAME: &str = "dumbfw-buttons";
 pub const WAKE_NAME: &str = "dumbfw-wake";
 
 pub fn now() -> f64 {
+    seconds(libc::CLOCK_BOOTTIME)
+}
+
+fn seconds(clock: libc::clockid_t) -> f64 {
     let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t) };
+    unsafe { libc::clock_gettime(clock, &mut t) };
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
 }
 

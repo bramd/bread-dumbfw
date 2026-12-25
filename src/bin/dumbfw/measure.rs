@@ -76,7 +76,7 @@ impl Tests {
         messages::POWER_TEST_STARTED
     }
 
-    /// Returns whether this step of the power test is over.
+    /// Notes the voltage when that is due. Returns whether this step of the power test is over.
     pub(super) fn sample(&mut self, voltage: impl FnOnce() -> Option<u16>) -> bool {
         let Some(t) = &mut self.power else { return false };
         let over = t.over(now());
@@ -106,7 +106,7 @@ impl Tests {
     pub(super) fn next(&mut self, power: Option<bool>, route: Option<sound::Route>) {
         self.stop_cpu_load();
         let Some(t) = &mut self.power else { return };
-        if let Some((_, name, on)) = t.load() {
+        if let Some((name, on)) = t.load() {
             say!("volts load={name} on={on} power={power:?} 02={}", t.volts());
         }
         // A stick left in gets the log after each load, in case the battery runs out before the end.
@@ -118,7 +118,7 @@ impl Tests {
         let saved = load_done && save_log();
         if more {
             let wanted = t.wanted();
-            say!("power test: {} {}", t.label(), if t.load().is_some_and(|l| l.2) { "on" } else { "off" });
+            say!("power test: {} {}", t.label(), if t.load().is_some_and(|l| l.1) { "on" } else { "off" });
             set_state(Some(&wanted));
             self.cpu_load = wanted.cpu.then(power_test::keep_cpu_busy);
         } else {
@@ -322,5 +322,15 @@ mod tests {
         let mut tests = Tests { cpu_load: Some(stop.clone()), ..Tests::default() };
         tests.start_power(Asked::Start);
         assert!(stop.load(Ordering::Relaxed) && tests.cpu_load.is_none());
+    }
+
+    #[test]
+    fn samples_after_the_warm_up() {
+        let mut tests = Tests::default();
+        tests.ready(now() - 1000.0, Some(power_test::HALF));
+        assert!(tests.sample(|| panic!("in the warm-up")), "over after 900 s");
+        tests.power.as_mut().unwrap().next(now());
+        assert!(!tests.sample(|| Some(0xc250)));
+        assert_eq!(tests.power.unwrap().volts(), "c250");
     }
 }

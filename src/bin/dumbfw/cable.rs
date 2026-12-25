@@ -149,4 +149,11 @@ mod tests {
         assert!(cable.is_due(false, true, false) && cable.is_due(true, false, false));
         assert!(!cable.polled() && cable.due() == f64::INFINITY);
     }
+
+    #[test]
+    fn a_cable_that_came_later_was_not_there_at_the_start() {
+        let mut cable = Cable::open(false);
+        assert!(cable.take((0, None)) && cable.take((2, None)));
+        assert_eq!(cable.at_start, Some(false));
+    }
 }

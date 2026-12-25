@@ -18,7 +18,7 @@ pub struct Bq24075 {
     /// EN1 and EN2, which choose the input limit.
     limit_pins: Option<[sys::GpioOut; 2]>,
     limit_ma: u16,
-    /// As last logged; None without a source, Some(None) for an offer that says nothing.
+    /// As last logged; None without a cable, Some(None) for an offer that says nothing.
     last_offer: Option<Option<u16>>,
     source_chip: Option<File>,
     /// What the cable leads to, once known.
@@ -42,7 +42,7 @@ impl Bq24075 {
         })
     }
 
-    /// As the USB-C chip of the BI 40X says it: nothing attached, or we are the device.
+    /// As `Tusb320::read` has it: 0 nothing attached, 2 we are the device, -1 unreadable.
     pub fn attached(&self) -> i32 {
         match sys::key_down(&self.lines, sys::KEY_CONNECT) {
             None => -1,
@@ -52,7 +52,8 @@ impl Bq24075 {
     }
 
     pub fn charge(&self) -> Option<Charge> {
-        Some(charge_from(sys::key_down(&self.lines, sys::KEY_CONNECT)?, sys::key_down(&self.lines, sys::KEY_BATTERY)?))
+        let down = |key| sys::key_down(&self.lines, key);
+        Some(charge_from(down(sys::KEY_CONNECT)?, down(sys::KEY_BATTERY)?))
     }
 
     pub fn facts(&self, full: bool) -> Vec<String> {
@@ -128,5 +129,22 @@ mod tests {
     #[test]
     fn the_input_limit_follows_the_offer_up_to_the_chips_maximum() {
         assert_eq!([None, Some(500), Some(1500), Some(3000)].map(limit_for), [500, 500, 1500, 1500]);
+    }
+
+    #[test]
+    fn the_source_goes_with_the_cable() {
+        let mut chip = Bq24075 {
+            lines: File::open("/dev/null").unwrap(),
+            limit_pins: None,
+            limit_ma: DEFAULT_MA,
+            last_offer: None,
+            source_chip: None,
+            source: Some(Source { name: "charger", ma: 1500 }),
+        };
+        // The offer is logged once. Without the pins the limit stays.
+        assert_eq!([chip.step(2).len(), chip.step(2).len()], [1, 0]);
+        assert_eq!((chip.source.is_some(), chip.limit_ma), (true, DEFAULT_MA));
+        assert!(chip.step(0).is_empty() && chip.source.is_none());
+        assert_eq!(chip.step(2).len(), 1, "a new cable");
     }
 }

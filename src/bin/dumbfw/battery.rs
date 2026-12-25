@@ -9,6 +9,7 @@ use sound::Cue;
 /// An empty battery is read again this much later, and the reader switches off if it still is.
 const EMPTY_AGAIN: f64 = 10.0;
 
+#[derive(Default)]
 pub(super) struct Battery {
     pub(super) gauge: Option<Rt9428>,
     charger: Option<ChargerChip>,
@@ -31,9 +32,10 @@ pub(super) struct Battery {
 struct Empty(Option<f64>);
 
 impl Empty {
-    /// Whether it still is after `EMPTY_AGAIN`. Unreadable is not empty, or the next read
-    /// would come at once.
-    fn read(&mut self, empty: bool, now: f64) -> bool {
+    /// Whether it still is after `EMPTY_AGAIN`. Not while a cable may be charging it.
+    /// Unreadable is not empty, or the next read would come at once.
+    fn read(&mut self, charge: Option<u16>, attached: i32, now: f64) -> bool {
+        let empty = charge.is_some_and(rt9428::is_empty) && attached == 0;
         self.0 = empty.then(|| self.0.unwrap_or(now));
         self.0.is_some_and(|t| now - t >= EMPTY_AGAIN)
     }
@@ -57,19 +59,23 @@ fn may_charge(percent: u8, charge_on: bool, charging: bool) -> bool {
 impl Battery {
     /// Nothing outside a reader.
     pub(super) fn open(is_reader: bool, bi40x: bool) -> Battery {
-        let gauge = if is_reader { Rt9428::open() } else { None };
-        let charger = if is_reader { ChargerChip::open(bi40x) } else { None };
-        let off_pin = if is_reader { sys::GpioOut::request("fffff200.gpio", 2, true) } else { None };
-        if is_reader && off_pin.is_none() {
+        if !is_reader {
+            return Battery::default();
+        }
+        let battery = Battery {
+            gauge: Rt9428::open(),
+            charger: ChargerChip::open(bi40x),
+            off_pin: sys::GpioOut::request("fffff200.gpio", 2, true),
+            ..Battery::default()
+        };
+        if battery.off_pin.is_none() {
             say("cannot drive PA2: the battery won't charge");
         }
-        Battery { gauge, charger, irq: None, off_pin, charge_on: false, percent: None, empty: Empty::default(), charge_state: None, power: None, last_power: None }
+        battery
     }
 
-    /// The BI 40X's charger pulses PB0 low when it finds a source, power comes or goes,
-    /// charging is done or a fault comes. That line also wakes it from deep sleep, so the
-    /// kernel has it as a key of the wake-up device. On other models that has the lines of the
-    /// cable and the charger.
+    /// The charger's line also wakes the reader from deep sleep, so the kernel has it as a key
+    /// of the wake-up device. Except on the BI 40X, the cable's is one too.
     pub(super) fn listen(&mut self) {
         self.irq = self.charger.as_ref().and_then(|_| dumbfw::open_input(dumbfw::WAKE_NAME));
         say(if self.irq.is_some() { "charger: read on its interrupt and each minute" } else { "charger: read each minute" });
@@ -103,9 +109,8 @@ impl Battery {
             say!("battery {p}%");
             self.percent = percent;
         }
-        // Stop cleanly before the battery's own protection cuts power, after two reads in a
-        // row; not while a cable may be charging it.
-        if self.empty.read(raw.is_some_and(rt9428::is_empty) && attached == 0, now()) {
+        // Stop cleanly before the battery's own protection cuts power.
+        if self.empty.read(raw, attached, now()) {
             return true;
         }
         if let (Some(pin), Some(p)) = (&self.off_pin, percent) {
@@ -252,26 +257,31 @@ mod tests {
 
     #[test]
     fn empty_only_when_it_still_is_10_s_later() {
+        let low = Some(0x02ff);
         let mut empty = Empty::default();
         assert_eq!(empty.due(), f64::INFINITY);
-        assert!(!empty.read(true, 100.0));
+        assert!(!empty.read(low, 0, 100.0));
         assert_eq!(empty.due(), 110.0);
         // A read in between, for something else.
-        assert!(!empty.read(true, 105.0) && empty.read(true, 110.0));
-        // A cable, or a failed read: from the start.
-        assert!(!empty.read(false, 111.0));
-        assert_eq!(empty.due(), f64::INFINITY);
-        assert!(!empty.read(true, 112.0) && !empty.read(true, 121.0) && empty.read(true, 122.0));
+        assert!(!empty.read(low, 0, 105.0) && empty.read(low, 0, 110.0));
+        // Charged, a cable or perhaps one, or a failed read: from the start.
+        for (charge, attached) in [(Some(0x0300), 0), (low, 2), (low, 1), (low, -1), (None, 0)] {
+            assert!(!empty.read(charge, attached, 111.0));
+            assert_eq!(empty.due(), f64::INFINITY);
+            assert!(!empty.read(low, 0, 112.0) && !empty.read(low, 0, 121.0) && empty.read(low, 0, 122.0));
+        }
     }
 
     #[test]
     fn without_chips_nothing_is_known() {
         let _firmware = testing::firmware();
         testing::state().info.battery = Some(50);
+        testing::state().info.power = Power::Charging;
         let mut battery = Battery::open(false, true);
         assert!(!battery.step((0, None), true, false));
         assert_eq!((battery.power, battery.attached(), battery.due()), (None, -1, f64::INFINITY));
         assert_eq!(testing::state().info.battery, None);
+        assert_eq!(testing::state().info.power, Power::None);
     }
 
     /// Runs steps of 0.25 s: (until, power, usb).
