@@ -680,6 +680,7 @@ fn main() {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
     }
+    let usb_events = usb::serve(ep0); // braille goes to the slots just loaded
     if have_stick {
         notice(messages::LOG_SAVED);
     }
@@ -712,11 +713,10 @@ fn main() {
             say!("boot: {}", dumbfw::boot_stats());
         }
         let mut p = [
-            libc::pollfd { fd: ep0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&input.keypad), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&input.buttons), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: cable.irq().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&battery.irq), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: later_stick.fd(), events: libc::POLLIN, revents: 0 },
         ];
@@ -733,7 +733,7 @@ fn main() {
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
-        let woken = p[4].revents & libc::POLLIN != 0;
+        let woken = p[0].revents & libc::POLLIN != 0;
         if woken {
             let _ = main_wake_pipe().map(|w| raw_read(&w.0, &mut [0; 4096]));
         }
@@ -741,16 +741,16 @@ fn main() {
         if let Some(line) = cable.irq().filter(|_| cable_changed) {
             line.take();
         }
-        let charger_changed = p[5].revents != 0 && battery.interrupt();
-        if p[6].revents & libc::POLLIN != 0 {
+        let charger_changed = p[4].revents != 0 && battery.interrupt();
+        if p[5].revents & libc::POLLIN != 0 {
             later_stick.event();
         }
         let minute = now() >= next_minute;
         if minute {
             next_minute = dumbfw::next_beat(now(), MINUTE);
         }
-        if p[0].revents & libc::POLLIN != 0 {
-            usb::handle_events(&ep0, |event| match event {
+        for event in usb_events.try_iter() {
+            match event {
                 usb::Event::Connected => {
                     say("usb connected");
                     let (known, bluetooth) = {
@@ -769,7 +769,7 @@ fn main() {
                     usb_link.set(false, now());
                 }
                 usb::Event::Asleep(asleep) => fw().state.lock().unwrap().note_usb_asleep(asleep),
-            });
+            }
         }
         // Before the keypad: a button let go must not count as held along with a later key.
         input.read_buttons(&mut keys, &mut Real, p[2].revents);

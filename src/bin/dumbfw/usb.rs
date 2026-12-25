@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The USB side: the HID gadget on FunctionFS, its control requests and its two endpoints.
+//! Each has a thread, as each waits for the host.
 //! Reports from the host go to `handle_output`, as those from Bluetooth hosts.
 //!
 //! On FunctionFS, not the kernel's f_hid: the drivers send cells with SET_REPORT and need an
@@ -44,8 +45,7 @@ fn put(dir: &str, name: &str, value: &str) -> Option<()> {
     dumbfw::write_file(&path, value).map_err(|e| say!("cannot write {path}: {e}")).ok()
 }
 
-/// Brings the gadget up, with the threads of its endpoints; returns endpoint 0, for
-/// `handle_events`.
+/// Brings the gadget up, with the threads of its endpoints; returns endpoint 0, for `serve`.
 pub(super) fn start(m: &Model, braille: mpsc::Receiver<Vec<u8>>, keyboard: mpsc::Receiver<Vec<u8>>, media: mpsc::Receiver<Vec<u8>>) -> Option<File> {
     let ep0 = setup_gadget(m)?;
     std::thread::spawn(out_thread);
@@ -96,6 +96,20 @@ fn setup_gadget(m: &Model) -> Option<File> {
     Some(ep0)
 }
 
+/// Answers the control requests, and wakes the main loop for what it must know. Not in that
+/// loop: when the cable goes in the middle of a request, the rest of it never comes. The main
+/// loop's `soft_connect` then ends the wait.
+pub(super) fn serve(ep0: File) -> mpsc::Receiver<Event> {
+    let (sender, events) = mpsc::channel();
+    std::thread::spawn(move || loop {
+        handle_events(&ep0, |event| {
+            let _ = sender.send(event);
+            wake_main();
+        });
+    });
+    events
+}
+
 /// What the main loop needs to know of the bus.
 #[derive(Debug, PartialEq)]
 pub(super) enum Event {
@@ -108,6 +122,9 @@ pub(super) enum Event {
 pub(super) fn handle_events(ep0: &File, mut on: impl FnMut(Event)) {
     let mut buf = [0u8; 4 * 12]; // struct usb_functionfs_event: 8-byte setup, type, 3 pad
     let n = raw_read(ep0, &mut buf).unwrap_or(0);
+    if n == 0 {
+        msleep(10); // not over and over
+    }
     for ev in buf[..n].chunks_exact(12) {
         match ev[8] {
             2 => on(Event::Connected),    // ENABLE
@@ -377,6 +394,24 @@ mod tests {
         st.pressed[usize::from(A)] = 1;
         st.send_usb_keys();
         assert_eq!(keyboard.try_iter().last().unwrap()[2], 0);
+    }
+
+    #[test]
+    fn events_come_without_waiting_for_a_request_to_be_complete() {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+        let _firmware = testing::firmware();
+        let (kernel, ep0) = UnixDatagram::pair().unwrap();
+        let events = serve(File::from(OwnedFd::from(ep0)));
+        let next = || events.recv_timeout(std::time::Duration::from_secs(5));
+        let mut request = vec![0; 8];
+        request.extend([2, 0, 0, 0]); // ENABLE, then a SET_REPORT of 5 bytes
+        request.extend([0x21, 0x09, hid::REP_CELLS, 2, 0, 0, 5, 0, 4, 0, 0, 0]);
+        kernel.send(&request).unwrap();
+        assert_eq!(next(), Ok(Event::Connected));
+        kernel.send(&[hid::REP_CELLS, 0, 0, 1, 0x55]).unwrap();
+        kernel.send(&[0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0]).unwrap(); // DISABLE
+        assert_eq!(next(), Ok(Event::Disconnected));
+        assert_eq!(testing::state().hosts.cells()[0], 0x55);
     }
 
     #[test]
