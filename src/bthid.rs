@@ -10,6 +10,10 @@ use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
 use crate::hosts::{LinkKey, CONNECTIONS};
 use crate::sdp::{self, Services};
 use crate::{btsnoop, linklog, say, say_seldom, sys};
+#[cfg(not(test))]
+use crate::bluez::{connect, link};
+#[cfg(test)]
+use session_tests::{connect, link};
 use diagnosis::Diagnosis;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -647,7 +651,7 @@ impl Session {
         }
         let address = c.address.clone();
         self.last_call = Some(now);
-        match bluez::connect(&address, PSM_CONTROL) {
+        match connect(&address, PSM_CONTROL) {
             Ok(control) => self.clients.push(Client::new(address, control, Stage::OpeningControl)),
             Err(e) => self.not_reached(&address, &e.to_string()),
         }
@@ -1136,7 +1140,7 @@ impl Session {
         // It was there: the next key may call at once.
         self.last_call = None;
         self.diagnosis.soon(Instant::now());
-        let role = match bluez::link(self.mgmt.device(), &address) {
+        let role = match link(self.mgmt.device(), &address) {
             Ok(l) => {
                 self.clients[i].handle = Some(l.handle);
                 // A link made while pairing is ours too: its end is logged.
@@ -1196,7 +1200,7 @@ impl Session {
                     self.up(i, f);
                     return Fate::Stays; // `i` may be another one now
                 }
-                _ => match bluez::connect(&self.clients[i].address, PSM_INTERRUPT) {
+                _ => match connect(&self.clients[i].address, PSM_INTERRUPT) {
                     Ok(f) => self.clients[i].stage = Stage::OpeningInterrupt(f),
                     Err(_) => return Fate::Leaves,
                 },

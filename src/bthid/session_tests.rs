@@ -1,16 +1,62 @@
 // SPDX-License-Identifier: MIT
 //! `Session` without a chip: a test plays the kernel's management socket, the chip's link
-//! events, the devices that connect, and the firmware. Our own calls (`bluez::connect`) and
-//! `bluez::link` stay real, so no test may let a call come due.
+//! events, the devices that connect or are called, and the firmware.
 
 use super::*;
+use std::cell::RefCell;
+use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::sync::Mutex;
 
 const A: &str = "00:00:5E:00:53:01";
 const B: &str = "00:00:5E:00:53:02";
 const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
+
+/// What a device does when we call it.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Answers {
+    #[default]
+    AtOnce,
+    /// It rings until `World::pick_up`.
+    Later,
+    Never,
+}
+
+/// Our calls. Per thread, as each test has its own.
+#[derive(Default)]
+struct Phone {
+    answers: Answers,
+    /// Whom we called on which channel, since the last look.
+    called: Vec<(String, u16)>,
+    /// The devices' ends of those channels.
+    ends: Vec<UnixStream>,
+}
+
+thread_local!(static PHONE: RefCell<Phone> = RefCell::default());
+
+/// In place of `bluez::connect`.
+pub fn connect(address: &str, psm: u16) -> io::Result<File> {
+    PHONE.with_borrow_mut(|phone| {
+        phone.called.push((address.into(), psm));
+        if phone.answers == Answers::Never {
+            return Err(io::ErrorKind::HostUnreachable.into());
+        }
+        let (mut ours, theirs) = UnixStream::pair()?;
+        ours.set_nonblocking(true)?;
+        theirs.set_nonblocking(true)?;
+        if phone.answers == Answers::Later {
+            while ours.write(&[0; 4096]).is_ok() {} // full: not writable, like a channel that isn't open yet
+        }
+        phone.ends.push(theirs);
+        Ok(File::from(OwnedFd::from(ours)))
+    })
+}
+
+/// In place of `bluez::link`: the first link, called by us.
+pub fn link(_: u16, _: &str) -> io::Result<bluez::Link> {
+    Ok(bluez::Link { handle: 1, lead: true, ours: true })
+}
 
 /// The firmware: what it wants, and what it was told.
 struct Fake {
@@ -133,6 +179,7 @@ impl Door {
 impl World {
     /// With these devices in slots.
     fn new(devices: &[&str]) -> World {
+        PHONE.take();
         let keys: Vec<_> = devices.iter().map(|a| (a.to_string(), KEY)).collect();
         let wanted = Wanted { pairing: false, keys: keys.clone(), connect: None, presses: 0 };
         let firmware: &Fake = Box::leak(Box::new(Fake { wanted: Mutex::new(wanted), told: Mutex::default() }));
@@ -202,6 +249,31 @@ impl World {
         self.session.event(ev::NEW_LINK_KEY, &[&[1], &peer(address)[..], &[key.kind], &key.value, &[key.pin_len]].concat());
     }
 
+    /// Serves each channel once, as the thread's loop does.
+    fn serve(&mut self) {
+        for i in (0..self.session.clients.len()).rev() {
+            if !matches!(self.session.serve(i), Fate::Stays) {
+                self.session.remove(i);
+            }
+        }
+    }
+
+    /// The first call that waits is due.
+    fn call_now(&mut self) {
+        self.session.calls[0].next = Instant::now();
+        self.session.follow();
+    }
+
+    /// Whom we called on which channel, since the last look.
+    fn called(&self) -> Vec<(String, u16)> {
+        PHONE.with_borrow_mut(|phone| std::mem::take(&mut phone.called))
+    }
+
+    /// The device opens the channel that was ringing.
+    fn pick_up(&self) {
+        PHONE.with_borrow_mut(|phone| while matches!(phone.ends.last_mut().unwrap().read(&mut [0; 4096]), Ok(1..)) {});
+    }
+
     /// Time for what was refused to be tried again.
     fn later(&mut self) {
         self.session.switch_again = Instant::now();
@@ -253,5 +325,85 @@ fn a_pairing_that_was_half_switched_on_is_switched_off() {
         w.later();
         w.session.follow();
         assert!(w.commands().is_empty(), "once is enough");
+    }
+}
+
+fn on(address: &str, psm: u16) -> (String, u16) {
+    (address.into(), psm)
+}
+
+#[test]
+fn a_device_we_call_gets_both_channels() {
+    let mut w = World::new(&[A]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Later);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    w.session.follow();
+    w.serve();
+    assert_eq!(w.called(), [on(A, PSM_CONTROL)], "the second waits for the first");
+    w.pick_up();
+    w.serve();
+    w.serve();
+    assert_eq!((w.called(), w.firmware.told()), (vec![on(A, PSM_INTERRUPT)], vec![]));
+    w.pick_up();
+    w.serve();
+    assert_eq!(w.firmware.told(), [format!("{A} connected true")]);
+    w.firmware.want(|f| f.presses += 1);
+    w.session.follow();
+    assert!(w.called().is_empty() && w.session.calls.is_empty(), "it is there");
+}
+
+#[test]
+fn a_device_that_is_away_is_called_five_times_until_a_key() {
+    let mut w = World::new(&[A]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Never);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    w.session.follow();
+    for wait in CALL_AFTER {
+        let next = w.session.calls[0].next.saturating_duration_since(Instant::now());
+        assert!(next <= wait && next + Duration::from_secs(5) > wait, "{next:?} of {wait:?}");
+        w.call_now();
+    }
+    w.session.follow();
+    assert_eq!((w.called().len(), w.session.calls.len()), (5, 0));
+    // A key calls again, but not right after the last call.
+    w.firmware.want(|f| f.presses += 1);
+    w.session.follow();
+    assert!(w.called().is_empty());
+    w.call_now();
+    assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
+}
+
+#[test]
+fn a_call_ends_when_its_slot_is_left_or_it_takes_too_long() {
+    let mut w = World::new(&[A, B]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Later);
+    for (address, other) in [(A, B), (B, A)] {
+        w.firmware.want(|f| f.connect = Some(address.into()));
+        w.session.follow();
+        assert_eq!(w.called(), [on(address, PSM_CONTROL)]);
+        assert!(w.session.client(address).is_some() && w.session.client(other).is_none());
+    }
+    w.session.clients[0].since = Instant::now().checked_sub(SLOW * 2).unwrap();
+    w.serve();
+    assert!(w.session.clients.is_empty());
+}
+
+#[test]
+fn only_a_link_that_timed_out_is_called_back() {
+    const TIMEOUT: u8 = 0x08;
+    const NO_ANSWER: u8 = 0x22;
+    const HOST_ENDED_IT: u8 = 0x13;
+    const WE_ENDED_IT: u8 = 0x16;
+    for (reason, back) in [(TIMEOUT, true), (NO_ANSWER, true), (HOST_ENDED_IT, false), (WE_ENDED_IT, false)] {
+        let mut w = World::new(&[A]);
+        w.link_made(1, A);
+        w.chip_says(0x05, &[0, 1, 0, reason]);
+        w.session.follow();
+        assert!(w.called().is_empty(), "not at once");
+        assert_eq!(w.session.calls.len(), back as usize, "{reason:02x}");
+        if back {
+            w.call_now(); // though its slot isn't the active one
+            assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
+        }
     }
 }
