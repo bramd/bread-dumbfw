@@ -129,17 +129,20 @@ impl Saved {
     }
 }
 
-/// Adds the log to the file, only what is new since the last time in this session.
-pub fn save_log(path: &str, title: &str) {
+/// Adds the log to the file, only what is new since the last time in this session. Returns
+/// whether that worked.
+pub fn save_log(path: &str, title: &str) -> bool {
     let mut saved = SAVED.lock().unwrap_or_else(|e| e.into_inner());
     let size = std::fs::metadata(path).map_or(0, |m| m.len());
     let kernel = sys::kernel_log().unwrap_or_default();
     let text = saved.next(size, title, &log_text(), &without_ours(&String::from_utf8_lossy(&kernel)));
     // Cut off on a full or pulled stick: everything again next time.
-    if let Err(e) = append_file(path, text.as_bytes()) {
+    let result = append_file(path, text.as_bytes());
+    if let Err(e) = &result {
         say!("log not saved: {e}");
         *saved = Saved::default();
     }
+    result.is_ok()
 }
 
 #[cfg(test)]
@@ -176,6 +179,11 @@ mod tests {
         // Another stick, with a log of its own, and then one without.
         assert_eq!(saved.next(7, "session", "a\nb\n", "k\nl\n"), "\n==== dumbfw session ====\na\nb\n--- dmesg\nk\nl\n");
         assert_eq!(saved.next(0, "session", "a\n", "k\n"), first.replace("boot", "session"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_saved_is_told() {
+        assert!(!save_log("/nowhere/dumbfw-log.txt", "test"));
     }
 
     #[test]

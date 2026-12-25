@@ -173,10 +173,10 @@ fn set_state(wanted: Option<&Wanted>) {
 /// With the state of the hardware in a file of its own; returns whether it was saved.
 fn save_log() -> bool {
     let save = || {
-        stick::save_log("power test");
         let _ = fs::write(format!("{STICK}/dumbfw-hardware.txt"), power_test::hardware_state());
+        stick::save_log("power test")
     };
-    stick::mounted(save).is_some()
+    stick::mounted(save) == Some(true)
 }
 
 /// What `/sys/power/pm_test` can try, each going further than the one before, and none really

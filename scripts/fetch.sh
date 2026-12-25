@@ -9,6 +9,11 @@ fix_hci_uart() {
     [ "$(grep -c dumbfw "$f")" = 1 ] || { echo "hci_uart patch did not apply" >&2; return 1; }
 }
 
+# download FILE URL: unless it is there. An interrupted one leaves no FILE.
+download() {
+    [ -f "$1" ] || { curl -fsSL -o "$1.part" "$2" && mv "$1.part" "$1"; }
+}
+
 # fetch_source NAME DIR [BUILD]: unpacks source NAME (SHA-256 checked) into DIR, and prints
 # DIR. For another archive it does so again, and removes the build directory BUILD, as its
 # objects would look newer than the new sources.
@@ -25,7 +30,7 @@ fetch_source() {
     if [ "$(cat "$2.unpacked" 2>/dev/null)" != "$sha" ]; then
         [ -z "${3:-}" ] || rm -rf "$3"
         mkdir -p "$WORK/downloads"
-        [ -f "$archive" ] || curl -fsSL -o "$archive" "$url" >&2
+        download "$archive" "$url" >&2
         echo "$sha  $archive" | sha256sum -c --quiet - >&2
         rm -rf "$2" "$2.tmp"
         mkdir -p "$2.tmp"

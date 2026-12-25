@@ -37,11 +37,16 @@ pub(super) fn trace_if_asked() {
     }
 }
 
-/// Appends the log to the mounted stick's.
-pub(super) fn save_log(title: &str) {
-    dumbfw::save_log(&format!("{STICK}/dumbfw-log.txt"), title);
+/// Appends the log to the mounted stick's; returns whether that worked.
+pub(super) fn save_log(title: &str) -> bool {
+    let saved = dumbfw::save_log(&format!("{STICK}/dumbfw-log.txt"), title);
     // Every Bluetooth packet of the session, for Wireshark; a new one each time.
     let _ = dumbfw::btsnoop::write(&format!("{STICK}/dumbfw-hci.btsnoop"));
+    saved
+}
+
+pub(super) fn log_message(saved: bool) -> &'static str {
+    if saved { messages::LOG_SAVED } else { messages::LOG_NOT_SAVED }
 }
 
 /// Saves the whole session's log on a stick plugged in later. The kernel says when a disk
@@ -81,14 +86,15 @@ impl Later {
     }
 
     /// Saves the log on a stick that doesn't have it, and does `work` while it is mounted.
-    pub(super) fn save_log<T>(&mut self, work: impl FnOnce() -> T) -> Option<T> {
+    /// Returns whether the log was saved too.
+    pub(super) fn save_log<T>(&mut self, work: impl FnOnce() -> T) -> Option<(bool, T)> {
         if !self.wants(dumbfw::any_usb_disk) {
             return None;
         }
         let done = mounted(|| {
-            save_log("session");
+            let saved = save_log("session");
             trace_if_asked();
-            work()
+            (saved, work())
         });
         self.saved = done.is_some();
         done

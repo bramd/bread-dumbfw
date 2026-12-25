@@ -139,14 +139,16 @@ pub(super) fn set(on: bool) {
     if let Some(text) = st.no_bluetooth() {
         return st.notice(text);
     }
-    if st.bluetooth.on == Some(on) {
+    // Off after `bluetooth failed`, with the setting still on: that is saved now.
+    let is = st.bluetooth.on == Some(on);
+    if is && (on || !st.settings.bluetooth) {
         return st.notice(done);
     }
     with_chip(&mut st, busy, By::User, move || {
         if on {
             message(busy, 60.0);
         }
-        let worked = switch(on);
+        let worked = is || switch(on);
         if on && !worked {
             return notice(messages::BLUETOOTH_FAILED);
         }
@@ -604,6 +606,19 @@ mod tests {
         assert_eq!((st.bluetooth.on, st.settings.bluetooth, st.hosts.active()), (Some(false), false, Target::Usb));
         drop(st);
         assert!(cues().is_empty());
+    }
+
+    #[test]
+    fn switching_off_after_a_failure_is_saved() {
+        let _firmware = firmware();
+        with_two_devices();
+        state().bluetooth.on = Some(false);
+        state().settings.bluetooth = true;
+        set(false);
+        wait_for_chip();
+        assert!(matches!(cues()[..], [Cue::BluetoothOff]), "no failure this time");
+        let st = state();
+        assert_eq!((st.settings.bluetooth, st.hosts.active()), (false, Target::Usb));
     }
 
     #[test]

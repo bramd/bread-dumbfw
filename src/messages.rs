@@ -50,6 +50,7 @@ messages! { CELLS;
 
     // The stick, and the reader's own storage.
     LOG_SAVED = "log saved";
+    LOG_NOT_SAVED = "log not saved";
     NO_STICK = "no stick";
     NO_FIRMWARE = "no firmware";
     ONLY_ON_BI40X = "only on BI 40X";

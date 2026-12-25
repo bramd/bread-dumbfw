@@ -234,7 +234,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
-     - After `bluetooth failed` nothing is saved.
+     - If switching it on ends in `bluetooth failed`, that is not saved.
      - Stock's airplane mode keeps it off at the start. Switching it on here also ends that
        in stock's settings.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
@@ -309,7 +309,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.
 6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
-   `log saved` the stick can come out again.
+   `log saved` the stick can come out again. `log not saved`: it is full or damaged.
 7. **Hold Home for 3 s** to leave: the reader reboots to stock. Without a key map that has
    Home for this model, hold dot 8 for 5 s instead, through leaven's own
    mapping of that key.

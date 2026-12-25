@@ -75,7 +75,7 @@ done
 # release, only does if a register says so, and that register isn't in there.
 laird=summit-60-radio-firmware-sdio-uart-12.103.8.3
 archive=$WORK/downloads/$laird.tar.bz2
-[ -f "$archive" ] || curl -fsSL -o "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"
+download "$archive" "https://github.com/Ezurio/Sterling-60-Release-Packages/releases/download/LRD-REL-12.103.8.3/$laird.tar.bz2"
 echo "0770235c1e6b1cc2c9efab213d49f3aa0c6242536cfa1d4936c81df09f0c2cee  $archive" | sha256sum -c --quiet -
 rm -rf "$WORK/laird"
 mkdir "$WORK/laird"
@@ -85,7 +85,7 @@ tar -xf "$archive" -C "$WORK/laird"
 realtek=$WORK/downloads/realtek-8731ca92
 mkdir -p "$realtek"
 for f in rtl_bt/rtl8723ds_fw.bin rtl_bt/rtl8723ds_config.bin LICENSES/LICENCE.rtlwifi-firmware.txt; do
-    [ -f "$realtek/${f##*/}" ] || curl -fsSL -o "$realtek/${f##*/}" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8731ca921dd587957ab9bf262b74a45e30c119ba/$f"
+    download "$realtek/${f##*/}" "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/8731ca921dd587957ab9bf262b74a45e30c119ba/$f"
 done
 (cd "$realtek" && sha256sum -c --quiet -) <<EOF
 455f2616f050a377c6410f5d1b2c83737819b4d2a667288913a1fd7a6102f2ed  rtl8723ds_fw.bin

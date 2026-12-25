@@ -653,11 +653,12 @@ fn main() {
     };
     let mut input = input::Input::open(home_known);
     let mut tests = measure::Tests::default();
+    let mut log_saved = false;
     if have_stick {
         tests.ask_deep_sleep(STICK);
         stick::trace_if_asked();
         install::emmc_job(model);
-        stick::save_log("boot");
+        log_saved = stick::save_log("boot");
         stick::unmount();
     }
 
@@ -681,7 +682,7 @@ fn main() {
     }
     let usb_events = usb::serve(ep0); // braille goes to the slots just loaded
     if have_stick {
-        notice(messages::LOG_SAVED);
+        notice(stick::log_message(log_saved));
     }
 
     let mut usb_link = usb::Link::default();
@@ -860,8 +861,8 @@ fn main() {
             idle.step(now());
             later_stick.beat();
         }
-        if let Some(asked) = later_stick.save_log(|| measure::power_asked(STICK, || battery.has_power())) {
-            notice(asked.map_or(messages::LOG_SAVED, |a| tests.start_power(a)));
+        if let Some((saved, asked)) = later_stick.save_log(|| measure::power_asked(STICK, || battery.has_power())) {
+            notice(asked.map_or(stick::log_message(saved), |a| tests.start_power(a)));
         }
         // Battery and charger: each minute, when the status line that has them appears, on the
         // interrupts, for the charger's report, and again soon when the battery seems empty.
