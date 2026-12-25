@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `shutdown.rs` (deep sleep and switching off), `install.rs` (the eMMC, from the stick) | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts: `usb.rs` (the gadget), `slots.rs` (choosing a connection and saving that), `bluetooth.rs` (switching the chip, and what connections do), `battery.rs` (charging, and when it is empty), `cable.rs` (the USB-C port), `shutdown.rs` (deep sleep and switching off), `install.rs` (the eMMC, from the stick) | `cargo test`; in QEMU |
 | `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
 | `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
