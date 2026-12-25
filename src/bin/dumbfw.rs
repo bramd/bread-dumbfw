@@ -396,10 +396,13 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
 struct Real;
 
 impl Firmware for Real {
-    fn key_down(&mut self, calls: bool) -> (bool, bool) {
+    fn key_down(&mut self) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
-        st.bluetooth.presses = st.bluetooth.presses.wrapping_add(calls as u32);
         (st.sleep.asleep(), st.activity())
+    }
+
+    fn call_host(&mut self) {
+        fw().state.lock().unwrap().call_host();
     }
 
     fn power_key_down(&mut self, time: f64) -> (bool, bool, f64) {

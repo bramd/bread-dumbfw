@@ -241,6 +241,11 @@ impl Shared {
         }
     }
 
+    /// Lets the Bluetooth thread call the active slot's device, if it isn't connected.
+    pub(super) fn call_host(&mut self) {
+        self.bluetooth.presses = self.bluetooth.presses.wrapping_add(1);
+    }
+
     /// For the device that has the keys now, or the one that still thinks a key is down.
     pub(super) fn send_bluetooth_keys(&mut self) {
         let to = if self.pressed == [0; 256] {

@@ -159,7 +159,7 @@ pub(super) fn select(target: Target, look_after: f64) {
         st.save_hosts_after(look_after + 2.0);
     } else {
         // Chosen again: its device is called again, as after a key.
-        st.bluetooth.presses = st.bluetooth.presses.wrapping_add(1);
+        st.call_host();
     }
     st.hosts.select_from(target, now() + look_after);
     st.show(false);

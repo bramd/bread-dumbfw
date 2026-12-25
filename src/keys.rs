@@ -150,8 +150,9 @@ pub trait Firmware {
     /// Whether the braille keyboard is off and this is one of its keys.
     fn keyboard_off(&mut self, code: u8) -> bool;
     /// A key went down, which counts as use: whether the cells were off, and whether the view changed.
-    /// `calls`: the active slot's device may be called again for it.
-    fn key_down(&mut self, calls: bool) -> (bool, bool);
+    fn key_down(&mut self) -> (bool, bool);
+    /// Calls the active slot's device again, if it isn't connected.
+    fn call_host(&mut self);
     /// The same for power, pressed at `time`: the only key that wakes cells it has switched off.
     /// And from when it counts as held.
     fn power_key_down(&mut self, time: f64) -> (bool, bool, f64);
@@ -371,10 +372,7 @@ impl Keys {
             return;
         }
         let asleep = down && {
-            // Only for a key it gets: volume and Home's chords may leave the slot.
-            let ours_down = (0..SCANS).any(|s| self.scan_down[s] && ours(self.map[s]));
-            let calls = !ours(code) && !ours_down && self.power.is_none() && !self.blocked;
-            let (asleep, view_changed) = fw.key_down(calls);
+            let (asleep, view_changed) = fw.key_down();
             self.view_changed |= view_changed;
             asleep
         };
@@ -399,11 +397,17 @@ impl Keys {
         let stopped = fw.stop_pairing();
         if self.power.is_some() || self.blocked || !self.allowed(code, time) {
             self.block(fw);
-        } else if asleep || stopped {
-            // Home held alone is still the exit.
-            let exit = self.chord.take().filter(|c| matches!(c.held, Some((Action::Ask(Held::Exit), _))));
-            self.block(fw);
-            self.chord = exit.map(|c| Chord { released: None, ..c });
+        } else {
+            // Not for our own keys and chords: they may leave the slot.
+            if !ours(code) && self.chord.is_none() {
+                fw.call_host();
+            }
+            if asleep || stopped {
+                // Home held alone is still the exit.
+                let exit = self.chord.take().filter(|c| matches!(c.held, Some((Action::Ask(Held::Exit), _))));
+                self.block(fw);
+                self.chord = exit.map(|c| Chord { released: None, ..c });
+            }
         }
         if code == 0 && !std::mem::replace(&mut self.reported[scan], true) {
             say!("unmapped scan code {scan}");
@@ -474,9 +478,11 @@ mod tests {
     }
 
     impl Firmware for Fake {
-        fn key_down(&mut self, calls: bool) -> (bool, bool) {
-            self.calls += calls as u32;
+        fn key_down(&mut self) -> (bool, bool) {
             (std::mem::take(&mut self.asleep), false)
+        }
+        fn call_host(&mut self) {
+            self.calls += 1;
         }
         fn power_key_down(&mut self, time: f64) -> (bool, bool, f64) {
             (std::mem::take(&mut self.asleep), false, time.max(self.back_at))
@@ -850,6 +856,23 @@ mod tests {
             key(&mut k, &mut fw, ROUTING, true, 0.6);
             assert_eq!(fw.calls, 1);
         }
+    }
+
+    #[test]
+    fn with_fn_only_our_own_chords_call_no_device() {
+        for (scan, calls) in [(LEFT, 1), (DOT1, 1), (DIGIT1, 0), (DIGIT6, 0), (BACKSPACE, 0)] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            key(&mut k, &mut fw, FN, true, 0.0);
+            key(&mut k, &mut fw, scan, true, 0.1);
+            assert_eq!(fw.calls, calls, "{scan}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_wakes_the_cells_calls_the_device() {
+        let (mut k, mut fw) = (keys(), Fake { asleep: true, ..Fake::default() });
+        key(&mut k, &mut fw, ROUTING, true, 0.0);
+        assert_eq!((fw.calls, fw.host.len()), (1, 0));
     }
 
     #[test]

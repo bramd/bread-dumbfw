@@ -257,7 +257,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      paired in one has to pair again in the other. The PC sees one reader, as both use the
      chip's own address.
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
-     on any key except volume, Home and what is pressed with Home, while it isn't connected.
+     on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
+     Home, Fn's slot keys), while it isn't connected.
      It tries at once, then waits 10, 20, 40 and 80 s between tries, and stops. Devices in a
      slot can also call the reader.
    - When a device ends the connection, the reader waits until you press one of those keys
