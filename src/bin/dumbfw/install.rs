@@ -52,26 +52,26 @@ pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
     }
     let work = || {
         announce(messages::CHECKING);
-        emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE))?;
-        announce(messages::UPGRADING);
-        emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::UPGRADE_FAILED))
-    };
-    let Some(result) = dumbfw::any_usb_disk().then(|| stick::mounted(work)).flatten() else {
-        return notice(messages::NO_STICK);
-    };
-    match result {
-        Ok(()) => {
-            say("emmc: upgraded");
-            announce(messages::UPGRADED);
-            for _ in 0..3 {
-                feed_watchdog();
-                msleep(1000);
-            }
-            shutdown::power_off(messages::UPGRADED, route);
+        let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE)).and_then(|_| {
+            announce(messages::UPGRADING);
+            emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::UPGRADE_FAILED))
+        });
+        match &result {
+            Ok(()) => say("emmc: upgraded"),
+            Err((e, _)) => say!("emmc: upgrade: {e}"),
         }
-        Err((e, shown)) => {
-            say!("emmc: upgrade: {e}");
-            notice(shown);
+        feed_watchdog(); // saving takes a while too
+        stick::save_log("upgrade");
+        result.map_err(|(_, shown)| shown)
+    };
+    match stick::mounted(work) {
+        None => notice(messages::NO_STICK),
+        Some(Err(shown)) => notice(shown),
+        Some(Ok(())) => {
+            announce(messages::UPGRADED);
+            feed_watchdog();
+            msleep(3000);
+            shutdown::power_off(messages::UPGRADED, route);
         }
     }
 }
