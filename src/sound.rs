@@ -24,16 +24,13 @@ pub enum Cue {
     ChargerOut,
     PowerOff,
     PairingStarted,
-    /// Every `PAIRING_ECHO` seconds while pairing.
+    /// Now and then while pairing.
     PairingEcho,
     /// Without a device: by time, a key or Bluetooth going off.
     PairingEnded,
     /// Sounds are switched on again.
     SoundOn,
 }
-
-/// Seconds between the echoes while pairing.
-pub const PAIRING_ECHO: f64 = 10.0;
 
 /// Struck notes, as of a marimba: each fades out while the next ones sound.
 struct Tune {
@@ -48,10 +45,9 @@ struct Tune {
 }
 
 impl Cue {
-    /// Each kind has its own pattern: connections are melodies, two notes for USB and three
-    /// for Bluetooth; switching Bluetooth repeats a note; power is a chord. Pairing is a long
-    /// low note, echoed softly while it lasts, and ends without a device in minor, its rhythm
-    /// unlike a disconnect. One short note says that sounds are on.
+    /// Each kind has its own pattern: two notes for a USB connection, three for Bluetooth, a
+    /// repeated note for switching Bluetooth, a chord for the charger. The end of pairing has a
+    /// rhythm unlike a disconnect.
     fn tune(self) -> Tune {
         const WOOD: &[(u32, f64)] = &[(1, 1.0), (4, 0.25)];
         const WARM: &[(u32, f64)] = &[(1, 1.0), (2, 0.3), (3, 0.1)];
@@ -74,21 +70,12 @@ impl Cue {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a model plays its beeps with.
+#[derive(Clone, Copy, PartialEq)]
 pub enum Route {
     Piezo,
     Rt5640,
     Da7213,
-}
-
-/// leaven's model-to-route table. `None`: no known sound output.
-pub fn route(model: &str) -> Option<Route> {
-    match model {
-        "_NLSBR20" | "_APHQT40" | "_HWQT40" => Some(Route::Piezo),
-        "_APHBT20" | "_HWBT20" | "_HWBI20" => Some(Route::Da7213),
-        "_HWBI40" => Some(Route::Rt5640),
-        _ => None,
-    }
 }
 
 /// Starts the player thread; cues play one after another, never blocking the caller.
@@ -154,14 +141,18 @@ fn struck(tune: &Tune) -> Vec<f64> {
 }
 
 #[cfg(test)]
+const ALL: [Cue; 13] = {
+    use Cue::*;
+    [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff, PairingStarted, PairingEcho, PairingEnded, SoundOn]
+};
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn tones_fade_in_and_out() {
-        use Cue::*;
-        let all = [UsbConnected, UsbDisconnected, BluetoothConnected, BluetoothDisconnected, BluetoothOn, BluetoothOff, ChargerIn, ChargerOut, PowerOff, PairingStarted, PairingEcho, PairingEnded, SoundOn];
-        for cue in all {
+    fn tones_have_their_level() {
+        for cue in ALL {
             let pcm = tone_pcm(cue, 0);
             let sound = &pcm[..pcm.len() - 2 * RATE as usize / 5];
             assert_eq!((sound[0], sound[sound.len() - 1]), (0, 0));
@@ -173,21 +164,19 @@ mod tests {
 
     #[test]
     fn a_fading_sine_is_what_the_formula_says() {
-        let out = struck(&Tune { notes: &[(1000, 0)], decay_ms: 70, partials: &[(1, 1.0)], level: 1.0 });
+        let play = |notes, decay_ms, partials| struck(&Tune { notes, decay_ms, partials, level: 1.0 });
         let at = |i: usize| (-(i as f64) / 3360.0).exp() * (2.0 * std::f64::consts::PI * i as f64 / 48.0).sin();
-        // After the attack and before the end fade; 12 is a quarter of a period.
-        assert!((out[4812] / out[972] - at(4812) / at(972)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn routes() {
-        assert_eq!(route("_HWBI40"), Some(Route::Rt5640));
-    }
-
-    #[test]
-    fn every_model_has_a_route() {
-        for (model, _) in crate::model::MODELS {
-            assert!(route(model).is_some(), "{model} has no sound route");
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+        let out = play(&[(1000, 0)], 70, &[(1, 1.0)]);
+        // In the attack, between the fades and in the end fade; 12 is a quarter of a period.
+        for (i, fade) in [(12, 12.0 / 192.0), (4812, 1.0), (16764, 35.0 / 960.0)] {
+            near(out[i] / out[972], fade * at(i) / at(972));
         }
+        // The fourth partial fades twice as fast as its note.
+        let out = play(&[(250, 0)], 140, &[(4, 1.0)]);
+        near(out[4812] / out[972], at(4812) / at(972));
+        // A second note sounds on top of the first.
+        let out = play(&[(1000, 0), (1000, 200)], 70, &[(1, 1.0)]);
+        near(out[9612] / out[972], (at(9612) + at(12) * 12.0 / 192.0) / at(972));
     }
 }

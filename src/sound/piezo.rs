@@ -8,7 +8,7 @@ const PWM: &str = "/sys/class/pwm/pwmchip0/pwm3";
 /// Silence after each note, in ms.
 const GAP: u32 = 30;
 
-/// Each note's frequency and length in ms; of a chord only the top one.
+/// Each note's frequency and length in ms; of a chord only the last one, its top.
 fn beeps(notes: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let notes = if notes.iter().all(|n| n.1 == 0) { &notes[notes.len() - 1..] } else { notes };
     let ends = notes[1..].iter().map(|next| next.1);
@@ -57,5 +57,14 @@ mod tests {
         assert_eq!(beeps(&[(415, 0), (349, 90), (277, 330)]), [(415, 60), (349, 210), (277, 120)]);
         assert_eq!(beeps(&[(523, 0), (784, 0)]), [(784, 120)]);
         assert_eq!(beeps(&[(784, 0)]), [(784, 120)]);
+    }
+
+    #[test]
+    fn every_cue_can_be_heard_and_chords_go_up() {
+        for cue in super::super::ALL {
+            let notes = cue.tune().notes;
+            assert!(beeps(notes).iter().all(|b| b.1 >= 30), "{cue:?}");
+            assert!(notes.windows(2).all(|n| n[0].1 < n[1].1 || n[0].0 < n[1].0), "{cue:?}");
+        }
     }
 }

@@ -17,7 +17,6 @@ pub fn load_drivers() {
     let begin = std::time::Instant::now();
     for path in MODULES {
         let Ok(file) = File::open(path) else { continue };
-        // SAFETY: finit_module with an open file, empty options and no flags.
         let r = unsafe { libc::syscall(libc::SYS_finit_module, file.as_raw_fd(), c"".as_ptr(), 0) };
         if r != 0 {
             crate::say!("sound: loading {path}: {}", io::Error::last_os_error());

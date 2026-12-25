@@ -39,10 +39,10 @@ pub(super) fn finish_up() {
     msleep(100); // for the chip to lose its power
 }
 
-pub(super) fn power_off(why: &str, route: Option<sound::Route>) {
+pub(super) fn power_off(why: &str, route: Route) {
     announce(why);
     // Heard as soon as the hold counts, so the button can be let go. A playback may never end.
-    if let Some(route) = route.filter(|_| sound_on()) {
+    if sound_on() {
         within(3, "a sound", move || sound::play_now(route, sound::Cue::PowerOff));
     }
     finish_up();

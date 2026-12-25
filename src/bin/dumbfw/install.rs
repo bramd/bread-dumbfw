@@ -44,7 +44,7 @@ pub(super) fn emmc_job(model: &Model) {
 }
 
 /// Installs the stick's image on the eMMC and turns the reader off: the next power-on starts it.
-pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
+pub(super) fn upgrade(model: &Model) {
     say("emmc: upgrade asked");
     if !allowed(model) {
         return;
@@ -70,7 +70,7 @@ pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
             announce(messages::UPGRADED);
             feed_watchdog();
             msleep(3000);
-            shutdown::power_off(messages::UPGRADED, route);
+            shutdown::power_off(messages::UPGRADED, model.sound);
         }
     }
 }

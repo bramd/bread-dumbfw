@@ -8,6 +8,9 @@ use dumbfw::btchip::Chip;
 use dumbfw::bthid::{Service, Wanted};
 use dumbfw::hosts::LinkKey;
 
+/// Seconds between the sounds while pairing.
+pub(super) const PAIRING_ECHO: f64 = 10.0;
+
 static CHIP: Mutex<Option<Chip>> = Mutex::new(None);
 static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
 
@@ -177,7 +180,7 @@ pub(super) fn pair(slot: usize) {
     st.show(false);
     st.notice(&messages::slot(name, messages::PAIRING));
     st.cues.push(sound::Cue::PairingStarted);
-    st.bluetooth.pairing_echo = now() + sound::PAIRING_ECHO;
+    st.bluetooth.pairing_echo = now() + PAIRING_ECHO;
 }
 
 /// The chip without power, as stock has it in deep sleep; returns whether it was done in time.

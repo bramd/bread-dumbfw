@@ -103,7 +103,7 @@ impl Tests {
     }
 
     /// Logs the step of the power test that is over, and starts the next one.
-    pub(super) fn next(&mut self, power: Option<bool>, route: Option<sound::Route>) {
+    pub(super) fn next(&mut self, power: Option<bool>, route: Route) {
         self.stop_cpu_load();
         let Some(t) = &mut self.power else { return };
         if let Some((name, on)) = t.load() {

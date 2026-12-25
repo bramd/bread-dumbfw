@@ -17,6 +17,7 @@ use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOA
 use dumbfw::messages::{self, Message};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
+use dumbfw::sound::Route;
 use dumbfw::status::{self, Info, Link, Power, Switch};
 use dumbfw::wakeups::Wakeups;
 use dumbfw::{cells, clock, emmc, msleep, now, say, say_seldom, sound, STICK};
@@ -52,6 +53,7 @@ struct Model {
     pid: u16,
     product: &'static str, // Bluetooth product names NVDA matches; harmless over USB
     short: &'static str,   // on the first status line of 40-cell models
+    sound: Route,
 }
 
 impl Model {
@@ -61,13 +63,13 @@ impl Model {
 }
 
 const MODELS: &[Model] = &[
-    Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X" },
-    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "" },
-    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" },
-    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis" }, // the PID that NVDA and BRLTTY know
-    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "" },
-    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "" },
-    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "" },
+    Model { eeprom: "_HWBI40", pid: 0xc131, product: "Brailliant BI 40X", short: "BI 40X", sound: Route::Rt5640 },
+    Model { eeprom: "_HWBI20", pid: 0xc141, product: "Brailliant BI 20X", short: "", sound: Route::Da7213 },
+    Model { eeprom: "_APHQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis", sound: Route::Piezo },
+    Model { eeprom: "_HWQT40", pid: 0xc111, product: "APH Mantis Q40", short: "Mantis", sound: Route::Piezo }, // the PID that NVDA and BRLTTY know
+    Model { eeprom: "_APHBT20", pid: 0xc101, product: "APH Chameleon 20", short: "", sound: Route::Da7213 },
+    Model { eeprom: "_HWBT20", pid: 0xc121, product: "Humanware BrailleOne", short: "", sound: Route::Da7213 },
+    Model { eeprom: "_NLSBR20", pid: 0xce01, product: "NLS eReader Humanware", short: "", sound: Route::Piezo },
 ];
 
 struct Shared {
@@ -647,12 +649,11 @@ fn main() {
         let mut st = fw().state.lock().unwrap();
         (st.info.model, st.info.short) = (name, model.short);
     }
-    let route = sound::route(model.eeprom);
     // In the background: USB doesn't wait for it. No sound at start-up.
-    let beeper = route.map(sound::start);
+    let beeper = sound::start(model.sound);
     let beep = |cue| {
-        if let Some(b) = beeper.as_ref().filter(|_| sound_on()) {
-            let _ = b.send(cue);
+        if sound_on() {
+            let _ = beeper.send(cue);
         }
     };
     let mut input = input::Input::open(home_known);
@@ -783,8 +784,8 @@ fn main() {
         input.read_keypad(&mut keys, &mut Real, p[1].revents);
         let held = keys.held(&mut Real, now());
         match held {
-            Some(Held::Upgrade) => install::upgrade(model, route),
-            Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::POWER_OFF, route),
+            Some(Held::Upgrade) => install::upgrade(model),
+            Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::POWER_OFF, model.sound),
             _ => {}
         }
         {
@@ -800,7 +801,7 @@ fn main() {
                 st.activity();
                 if now() >= st.bluetooth.pairing_echo {
                     st.cues.push(sound::Cue::PairingEcho);
-                    st.bluetooth.pairing_echo = now() + sound::PAIRING_ECHO;
+                    st.bluetooth.pairing_echo = now() + bluetooth::PAIRING_ECHO;
                 }
             }
             if st.saving.take_due(now()) {
@@ -839,7 +840,7 @@ fn main() {
         let exit = held == Some(Held::Exit) || input.confirmed(now());
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
-            shutdown::power_off(messages::POWER_OFF, route);
+            shutdown::power_off(messages::POWER_OFF, model.sound);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = input.none() && now() >= 20.0;
@@ -879,7 +880,7 @@ fn main() {
         first_line_shown = shows;
         let chips = minute || appeared || cable_changed || charger_changed || now() >= battery_due;
         if chips && battery.step((cable.attached, cable.offer), minute, charger_changed) {
-            shutdown::power_off(messages::BATTERY_EMPTY, route);
+            shutdown::power_off(messages::BATTERY_EMPTY, model.sound);
         }
         let cue = charger_cue.step(now(), battery.power_at_once(), usb_link.up);
         if let Some(cue) = cue {
@@ -912,7 +913,7 @@ fn main() {
             say(&wakeups.report(now()));
         }
         if step_over {
-            tests.next(battery.last_power, route);
+            tests.next(battery.last_power, model.sound);
         }
         tests.keep_awake();
         {
@@ -1053,5 +1054,12 @@ mod tests {
         st.count_key(250, true);
         assert_eq!(usb_media.try_iter().last().unwrap(), [REP_MEDIA, 4]);
         assert!(st.bluetooth.key_reports.is_empty());
+    }
+
+    #[test]
+    fn every_model_in_the_eeprom_is_known() {
+        for (name, _) in dumbfw::model::MODELS {
+            assert_eq!(pick_model(Some(name)).eeprom, name);
+        }
     }
 }
