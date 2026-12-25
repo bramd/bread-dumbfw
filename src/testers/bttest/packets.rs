@@ -119,7 +119,7 @@ pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dumbfw::radio::Uart;
+    use dumbfw::uart::Uart;
 
     /// Gives its bytes, and keeps what is written.
     struct Port(Vec<u8>, Vec<u8>);

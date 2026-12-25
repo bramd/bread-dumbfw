@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Loads firmware through the chip's boot loader on the serial port. dumbfw does it over SDIO.
 
-use dumbfw::radio::{Image, Loaded, Uart, HEADER, MAX_LOAD, MAX_RESENT};
+use dumbfw::nxp88w8997::firmware::{Image, Loaded, HEADER, MAX_LOAD, MAX_RESENT};
+use dumbfw::uart::Uart;
 use std::time::{Duration, Instant};
 
 const REQUEST: u8 = 0xa5;

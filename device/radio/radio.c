@@ -25,7 +25,7 @@
 #include <linux/mmc/sdio_func.h>
 #endif
 
-/* Same layout in src/radio.rs. */
+/* Same layout in src/nxp88w8997/sdio.rs. */
 struct radio_info {
 	__u16 vendor, device;
 	__u32 functions, clock_hz, bus_width;

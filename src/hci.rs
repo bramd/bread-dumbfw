@@ -2,7 +2,7 @@
 //! Bluetooth HCI commands and events straight over a serial port (H4), without the
 //! kernel's Bluetooth stack: enough to ask a chip what it is and try its radio.
 
-use crate::radio::Uart;
+use crate::uart::Uart;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

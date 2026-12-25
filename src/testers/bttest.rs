@@ -8,7 +8,9 @@
 
 use dumbfw::bluez::{self, ev, Listener, Mgmt, Peer};
 use dumbfw::hci::{op, Hci};
-use dumbfw::radio::{self, reg, Image, Loaded, Radio, Sdio, Tty, Uart, FAST, PORT, SLOW};
+use dumbfw::nxp88w8997::firmware::{self, Image, Loaded};
+use dumbfw::nxp88w8997::sdio::{self, reg, Radio, Sdio};
+use dumbfw::uart::{Tty, Uart, FAST, PORT, SLOW};
 use dumbfw::{cells, msleep, now, read_file, show, sys, STICK};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -173,7 +175,7 @@ impl Tester {
     }
 
     fn bind_sdio(&self, on: bool) {
-        if let Err(e) = radio::bind_sdio(on) {
+        if let Err(e) = sdio::bind_sdio(on) {
             log!("sdio controller {}: {e}", on_off(on));
         }
     }
@@ -352,7 +354,7 @@ impl Tester {
         self.status(90, "load");
         let mut progress = show_load(format!("{} load", self.title), fw.image.size());
         let begin = Instant::now();
-        report_load("load", begin, radio::load_sdio(&mut radio, &fw.image, &mut progress))?;
+        report_load("load", begin, firmware::load(&mut radio, &fw.image, &mut progress))?;
         msleep(500);
         self.find_hci([FAST, SLOW])
     }
@@ -435,7 +437,7 @@ impl Tester {
             Ok(_) => format!("{} errors", serial_test(&mut hci)),
             Err(e) => format!("bluetooth: {e}"),
         };
-        let back = self.open_sdio().and_then(|mut r| radio::firmware_status(&mut r).map_err(|e| e.to_string()));
+        let back = self.open_sdio().and_then(|mut r| firmware::status(&mut r).map_err(|e| e.to_string()));
         let answer = Hci::new(&mut self.uart).command(op::READ_VERSION, &[]).map(|_| "ok");
         log!("sdio attached again: firmware status {back:x?}, bluetooth {answer:?}");
         off
@@ -450,7 +452,7 @@ impl Tester {
         self.set_power(true);
         let mut radio = self.open_sdio()?;
         let found = begin.elapsed().as_millis();
-        let loaded = radio::load_sdio(&mut radio, &fw.image, &mut |_| ())?;
+        let loaded = firmware::load(&mut radio, &fw.image, &mut |_| ())?;
         let runs = begin.elapsed().as_millis();
         let mut hci = Hci::new(&mut self.uart);
         while let Err(e) = hci.command_within(op::RESET, &[], Duration::from_millis(100)) {

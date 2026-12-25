@@ -1,19 +1,25 @@
 // SPDX-License-Identifier: MIT
 //! Starts the BI 40X's Bluetooth chip, a Marvell/NXP 88W8997, for btchip.rs. Its firmware goes
-//! over SDIO (radio.rs), which takes 3 s, 2 of which the firmware needs to start. Then the
+//! over SDIO (firmware.rs), which takes 3 s, 2 of which the firmware needs to start. Then the
 //! kernel gets the serial port.
 
 use crate::btchip::{set_power, Module};
 use crate::hci::{self, Hci};
-use crate::radio::{self, Image, Radio, Tty, Uart};
+use crate::uart::{self, Tty, Uart};
 use crate::{msleep, say, sys};
+use firmware::Image;
+use sdio::Radio;
 use std::time::{Duration, Instant};
+
+pub mod firmware;
+pub mod sdio;
+mod wifi;
 
 /// Laird's firmware, put in the image by device/build.sh.
 const FIRMWARE: &str = "/etc/dumbfw/bluetooth.bin";
 
 fn bind_sdio(on: bool) {
-    if let Err(e) = radio::bind_sdio(on) {
+    if let Err(e) = sdio::bind_sdio(on) {
         say!("bluetooth: sdio controller: {e}");
     }
 }
@@ -34,7 +40,7 @@ impl Nxp88w8997 {
 
     pub fn open() -> Result<Self, String> {
         let power_down = sys::GpioOut::request("fffffa00.gpio", 26, true).ok_or("no power-down line")?;
-        let uart = Tty::open(radio::PORT).map_err(|e| format!("{}: {e}", radio::PORT))?;
+        let uart = Tty::open(uart::PORT).map_err(|e| format!("{}: {e}", uart::PORT))?;
         Ok(Self { uart, _power_down: power_down, attached: false })
     }
 }
@@ -42,22 +48,22 @@ impl Nxp88w8997 {
 impl Module for Nxp88w8997 {
     fn start(&mut self) -> Result<u16, String> {
         let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
-        self.uart.mode(radio::FAST, true).map_err(|e| format!("serial port: {e}"))?;
+        self.uart.mode(uart::FAST, true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
         set_power(true)?;
         let mut sdio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         bind_sdio(true);
         sdio.wait(Duration::from_secs(2)).ok_or("no chip on sdio")?;
-        let loaded = radio::load_sdio(&mut sdio, &image, &mut |_| ())?;
+        let loaded = firmware::load(&mut sdio, &image, &mut |_| ())?;
         say!("bluetooth: firmware runs, {loaded:?}");
         let late = reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
         // WiFi is never used: its half of the firmware sleeps from now on. Without the SDIO
         // side (unbound next) nothing wakes it. Sent only once both halves are up: the
-        // firmware status said ready (WiFi, in `load_sdio`) and Bluetooth answered its
+        // firmware status said ready (WiFi, in `firmware::load`) and Bluetooth answered its
         // reset. Tested on the reader: asleep within a millisecond at every start. If it
         // fails, Bluetooth still comes on: no answer costs at most 2 s, and the log says why.
         let asleep = Instant::now();
-        match radio::wifi_deep_sleep(&mut sdio) {
+        match wifi::deep_sleep(&mut sdio) {
             Ok(0) => say!("bluetooth: wifi asleep after {} ms", asleep.elapsed().as_millis()),
             Ok(result) => say!("bluetooth: wifi refused deep sleep, result {result:#06x}"),
             Err(e) => say!("bluetooth: wifi deep sleep: {e}"),
