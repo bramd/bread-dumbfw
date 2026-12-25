@@ -278,6 +278,9 @@ impl Control {
                     let own = self.own_limit.take().filter(|own| from.map(input_code) == Some(have) && *own != have);
                     if let Some(own) = own {
                         let ok = chip.write(REG_INPUT, (v & !IINLIM) | own);
+                        if !ok {
+                            (self.target, self.own_limit) = (from, Some(own)); // tried again
+                        }
                         let why = if unreadable { "unreadable" } else { "gone" };
                         log.push(format!("charger: USB-C offer {why}: input limit {} -> {} mA, the chip's own{}", input_ma(v), input_ma(own), if ok { "" } else { " failed" }));
                     }
@@ -718,6 +721,21 @@ mod tests {
         chip.read_only = false;
         c.step(&mut chip, 4.0, (2, Some(0x30)), false, false);
         assert_eq!((input_ma(chip.regs[0]), icos(&chip)), (3000, 1));
+    }
+
+    #[test]
+    fn a_limit_that_could_not_be_put_back_is_tried_again() {
+        let mut c = Control::default();
+        let mut chip = Fake::new();
+        chip.plug_pc();
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        chip.read_only = true;
+        let log = c.step(&mut chip, 1.0, (2, Some(0x00)), false, false);
+        assert!(log.iter().any(|l| l.ends_with("failed")), "{log:?}");
+        assert_eq!(input_ma(chip.regs[0]), 3000);
+        chip.read_only = false;
+        c.step(&mut chip, 60.0, (2, Some(0x00)), true, false);
+        assert_eq!(input_ma(chip.regs[0]), 500);
     }
 
     #[test]

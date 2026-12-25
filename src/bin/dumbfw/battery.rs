@@ -207,6 +207,9 @@ impl ChargerCue {
             (self.power, self.since) = (power, now);
         }
         self.computer |= power && usb;
+        if !power && !told {
+            self.computer = false; // it went before it was told
+        }
         if power == told || now - self.since < if power { Self::IN } else { Self::OUT } {
             return None;
         }
@@ -304,6 +307,11 @@ mod tests {
         assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, on, true), (30.0, off, false)]), []);
         // Its USB goes first, or long before, as when it sleeps.
         assert_eq!(charger_cues(&[(10.0, off, false), (20.0, on, true), (25.0, on, false), (30.0, off, false)]), []);
+        // A computer that was there too short to be told, then a charger.
+        assert_eq!(
+            charger_cues(&[(10.0, off, false), (11.0, on, false), (12.0, on, true), (20.0, off, false), (30.0, on, false), (40.0, off, false)]),
+            [(23.0, Cue::ChargerIn), (31.5, Cue::ChargerOut)]
+        );
         // A charger after a computer.
         assert_eq!(charger_cues(&[(10.0, on, true), (20.0, off, false), (30.0, on, false)]), [(23.0, Cue::ChargerIn)]);
     }
