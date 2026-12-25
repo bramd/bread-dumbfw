@@ -134,7 +134,8 @@ pub fn save_log(path: &str, title: &str) {
     let kernel = sys::kernel_log().unwrap_or_default();
     let text = saved.next(size, title, &log_text(), &without_ours(&String::from_utf8_lossy(&kernel)));
     // Cut off on a full or pulled stick: everything again next time.
-    if append_file(path, text.as_bytes()).is_err() {
+    if let Err(e) = append_file(path, text.as_bytes()) {
+        say!("log not saved: {e}");
         *saved = Saved::default();
     }
 }

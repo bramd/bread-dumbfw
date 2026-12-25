@@ -44,9 +44,8 @@ pub(super) fn save_log(title: &str) {
     let _ = dumbfw::btsnoop::write(&format!("{STICK}/dumbfw-hci.btsnoop"));
 }
 
-/// A stick plugged in later gets the whole session's log, so what happened while a PC was
-/// connected can be read too. The kernel says when a disk comes or goes; without that, it is
-/// looked for on the beat.
+/// Saves the whole session's log on a stick plugged in later. The kernel says when a disk
+/// comes or goes; without that, it is looked for on the beat.
 pub(super) struct Later {
     uevents: Option<sys::Uevents>,
     on_beat: bool,

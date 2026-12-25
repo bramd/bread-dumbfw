@@ -12,7 +12,7 @@ use crate::{msleep, say, sys};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{fchown, FileExt, MetadataExt, OpenOptionsExt};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MNT: &str = "/run/partition";
@@ -20,10 +20,6 @@ const FLAGS: libc::c_ulong = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;
 
 /// One mount at a time.
 static MOUNTED: Mutex<()> = Mutex::new(());
-
-fn lock() -> MutexGuard<'static, ()> {
-    MOUNTED.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 fn err(what: &'static str) -> impl Fn(io::Error) -> String {
     move |e| format!("{what}: {e}")
@@ -41,12 +37,12 @@ fn read_locked<T>(part: &str, read: impl FnOnce(&str) -> T) -> Result<T, String>
 
 /// Mounts a partition without a single write to it, and gives `read` the folder.
 pub fn read<T>(part: &str, read: impl FnOnce(&str) -> T) -> Result<T, String> {
-    let _mounted = lock();
+    let _mounted = MOUNTED.lock().unwrap();
     read_locked(part, read)
 }
 
 /// A whole text file; an error when it is larger than `max`.
-pub fn read_text(path: &str, max: u64) -> Result<String, String> {
+fn read_text(path: &str, max: u64) -> Result<String, String> {
     let mut bytes = Vec::new();
     File::open(path).and_then(|f| f.take(max + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > max {
@@ -73,11 +69,10 @@ fn has_errors(part: &str) -> io::Result<bool> {
     Ok(u16::from_le_bytes(state) & ERROR_FS != 0)
 }
 
-/// Replaces the text file `name` by what `change` makes of it; None leaves it alone. A
-/// missing file counts as an empty one, but its folder must be there. The
-/// partition is only writable and mounted meanwhile. Afterwards the file is read back.
+/// Replaces the text file `name` by what `change` makes of it, and reads it back; None
+/// leaves it alone. A missing file counts as an empty one, but its folder must be there.
 pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
-    let _mounted = lock();
+    let _mounted = MOUNTED.lock().unwrap();
     if has_errors(part).map_err(err("superblock"))? {
         return Err("the file system is marked as damaged".into());
     }
@@ -107,13 +102,12 @@ pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) 
 
 /// A new file takes the old one's place once it is on the disk.
 fn replace(path: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<Option<String>, String> {
-    let old = match fs::symlink_metadata(path) {
+    let (old, old_text) = match fs::symlink_metadata(path) {
         Ok(old) if !old.is_file() => return Err("not a plain file".into()),
-        Ok(old) => Some(old),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Ok(old) => (Some(old), read_text(path, max)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, String::new()),
         Err(e) => return Err(err("file")(e)),
     };
-    let old_text = if old.is_some() { read_text(path, max)? } else { String::new() };
     let Some(text) = change(&old_text)? else { return Ok(None) };
     if text.len() as u64 > max {
         return Err("the new file is too large".into());
@@ -161,7 +155,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn replaces_whole_files_only() {
+    fn replaces_or_leaves_alone() {
         let dir = std::env::temp_dir().join(format!("dumbfw-partition-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.xml").to_str().unwrap().to_string();
@@ -183,6 +177,32 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert_eq!(replace(&format!("{path}.missing"), 10, |_| Ok(Some("x".into()))), Ok(Some("x".into())));
         assert_eq!(fs::read_to_string(format!("{path}.missing")).unwrap(), "x");
+        assert_eq!(fs::metadata(format!("{path}.missing")).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = format!("{path}.link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(replace(&link, 10, |_| unreachable!()), Err("not a plain file".into()));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_missing_file_is_none() {
+        let dir = std::env::temp_dir().join(format!("dumbfw-read-text-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt").to_str().unwrap().to_string();
+        assert_eq!(read_text_if_there(&path, 4), Ok(None));
+        fs::write(&path, "four").unwrap();
+        assert_eq!(read_text_if_there(&path, 4), Ok(Some("four".into())));
+        assert_eq!(read_text_if_there(&path, 3), Err("more than 3 bytes".into()));
+        fs::write(&path, [0xff]).unwrap();
+        assert_eq!(read_text_if_there(&path, 4), Err("not UTF-8".into()));
+        assert!(read_text_if_there(dir.to_str().unwrap(), 4).is_err()); // a folder
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The only test that takes the lock, as it keeps it.
+    #[test]
+    fn stays_closed() {
+        assert!(close(Duration::ZERO));
+        assert!(!close(Duration::ZERO));
     }
 }

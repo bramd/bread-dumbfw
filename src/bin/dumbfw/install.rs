@@ -43,8 +43,7 @@ pub(super) fn emmc_job(model: &Model) {
     }
 }
 
-/// Home with volume up, held: installs the stick's image on the eMMC, as
-/// `dumbfw-emmc-install` does, and turns the reader off: the next power-on starts it.
+/// Installs the stick's image on the eMMC and turns the reader off: the next power-on starts it.
 pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
     say("emmc: upgrade asked");
     if !allowed(model) {
