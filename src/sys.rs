@@ -118,27 +118,6 @@ pub fn power_off() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "still running 1 s after SHDW_CR")
 }
 
-/// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
-/// given offsets. Only pass status registers without read side effects: reading
-/// ISR (0x4c) would clear pending GPIO interrupts.
-pub fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let base = 0x200 + bank * 0x200;
-    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
-}
-
-/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
-pub fn read_soc_id() -> io::Result<(u32, u32)> {
-    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
-    Ok((ids[0], ids[1]))
-}
-
-/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
-/// register (MD) and refresh timer register (RTR).
-pub fn read_ddrc() -> io::Result<(u32, u32, u32)> {
-    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
-    Ok((r[0], r[1], r[2]))
-}
-
 /// Has the DDR controller put the RAM in power-down after 64 clocks (0.5 us) without use.
 /// Lasts until a restart.
 pub fn let_ram_sleep() -> io::Result<()> {
@@ -152,18 +131,10 @@ pub fn let_ram_sleep() -> io::Result<()> {
 }
 
 /// Maps one page of physical memory.
-fn map_page(page: u32) -> io::Result<*mut u32> {
+pub fn map_page(page: u32) -> io::Result<*mut u32> {
     let mem = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
     let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
     if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
-}
-
-/// Reads 32-bit registers at the given offsets in one page of physical memory.
-fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let p = map_page(page)?;
-    let values = offsets.iter().map(|off| unsafe { p.add(off / 4).read_volatile() }).collect();
-    unsafe { libc::munmap(p.cast(), 4096) };
-    Ok(values)
 }
 
 // Input events.

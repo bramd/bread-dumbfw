@@ -746,9 +746,7 @@ fn main() {
         let asked = format!("{STICK}/{SLEEP_TEST}");
         sleep_test = Path::new(&asked).exists() && fs::remove_file(&asked).map_err(|e| say!("{SLEEP_TEST}: {e}")).is_ok();
         trace_if_asked();
-        if let Some(t) = emmc::trigger(STICK) {
-            install::emmc_job(t, model);
-        }
+        install::emmc_job(model);
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
         sys::umount(STICK);
         sys::sync();

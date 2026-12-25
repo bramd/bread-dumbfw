@@ -3,6 +3,13 @@
 
 use super::*;
 
+const INSTALL: &str = "dumbfw-emmc-install";
+const UNINSTALL: &str = "dumbfw-emmc-uninstall";
+
+fn asked(stick: &str) -> Option<&'static str> {
+    [UNINSTALL, INSTALL].into_iter().find(|f| Path::new(&format!("{stick}/{f}")).exists())
+}
+
 /// Whether this model may; says so if not.
 fn allowed(model: &Model) -> bool {
     // shortcut: BI 40X only, until a tester's model has booted this way.
@@ -15,12 +22,13 @@ fn allowed(model: &Model) -> bool {
 
 /// Installs or removes the eMMC boot, as asked by a file on the stick, which is deleted
 /// once done so the next stick boot doesn't repeat it.
-pub(super) fn emmc_job(t: &str, model: &Model) {
+pub(super) fn emmc_job(model: &Model) {
+    let Some(t) = asked(STICK) else { return };
     say!("emmc: {t} asked");
     if !allowed(model) {
         return;
     }
-    let install = t == emmc::ON_STICK_INSTALL;
+    let install = t == INSTALL;
     announce(if install { messages::INSTALLING } else { messages::REMOVING });
     match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
@@ -73,6 +81,19 @@ pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
 mod tests {
     use super::testing::{firmware, now_shown, state};
     use super::*;
+
+    #[test]
+    fn a_file_on_the_stick_asks_and_removing_goes_first() {
+        let stick = std::env::temp_dir().join(format!("dumbfw-asked-{}", std::process::id()));
+        fs::create_dir_all(&stick).unwrap();
+        let mut seen = vec![asked(stick.to_str().unwrap())];
+        for name in [INSTALL, UNINSTALL] {
+            fs::write(stick.join(name), "").unwrap();
+            seen.push(asked(stick.to_str().unwrap()));
+        }
+        fs::remove_dir_all(&stick).unwrap();
+        assert_eq!(seen, [None, Some(INSTALL), Some(UNINSTALL)]);
+    }
 
     #[test]
     fn only_on_the_bi40x() {

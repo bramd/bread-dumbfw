@@ -11,8 +11,12 @@ use dumbfw::{cells, msleep, now, say, show, STICK};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::File;
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+
+mod shared;
+use shared::{dump_kernel_log, read_page, read_pio};
 
 const PROMPT_MS: u64 = 20000;
 /// The keys leaven documents: dot 8 on the 40-cell braille keyboard, Enter on the Mantis.
@@ -34,6 +38,19 @@ const PROMPTS: &[(&str, u8)] = &[
 const QWERTY: &[&str] = &["esc", "1", "6", "backspace", "q", "a", "fn", "space", "up arrow", "down arrow"];
 /// Those keys have no HumanWare code.
 const NO_CODE: u8 = 1;
+
+/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
+fn read_soc_id() -> io::Result<(u32, u32)> {
+    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
+    Ok((ids[0], ids[1]))
+}
+
+/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
+/// register (MD) and refresh timer register (RTR).
+fn read_ddrc() -> io::Result<(u32, u32, u32)> {
+    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
+    Ok((r[0], r[1], r[2]))
+}
 
 struct Tester {
     keypad: File,
@@ -268,7 +285,7 @@ fn capture_usb_state(log: &mut String, label: &str) {
     let offsets = REGS.map(|r| r.1);
     // All five banks: which unused pins float, or pull against a level set from outside.
     for bank in 0..5 {
-        match sys::read_pio(bank, &offsets) {
+        match read_pio(bank, &offsets) {
             Err(e) => {
                 let _ = writeln!(log, "/dev/mem PIO read failed: {e}");
                 break;
@@ -303,7 +320,7 @@ fn capture_chip_ids(log: &mut String) {
     log.push_str("--- chip ids (--: no answer)\n");
     let model = dumbfw::read_file("/proc/device-tree/model").unwrap_or_default();
     let _ = writeln!(log, "board file: {}", model.trim_end_matches('\0'));
-    match sys::read_soc_id() {
+    match read_soc_id() {
         Ok((cidr, exid)) => {
             let _ = writeln!(log, "soc: cidr {cidr:08x} exid {exid:08x} (SAMA5D31: exid 00444300), revision {}", cidr & 0x1f);
         }
@@ -313,7 +330,7 @@ fn capture_chip_ids(log: &mut String) {
     }
     // Which low-power mode the DDR controller uses, as the bootloader left it: LPCB 0 none,
     // 1 self-refresh (broken, SAMA5D3 erratum 59.4.3), 2 power-down.
-    match sys::read_ddrc() {
+    match read_ddrc() {
         Ok((lpr, md, rtr)) => {
             let memory = match md & 7 { 3 => "LPDDR1", 6 => "DDR2", 7 => "LPDDR2", _ => "other" };
             let _ = writeln!(
@@ -480,7 +497,7 @@ fn main() {
     if let Err(e) = dumbfw::append_file(&log_path(), log.as_bytes()) {
         say!("writing {} failed: {e}", log_path());
     }
-    dumbfw::dump_kernel_log(&log_path());
+    dump_kernel_log(&log_path());
     sys::umount(STICK);
     sys::sync();
     show("done remove usb");

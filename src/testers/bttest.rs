@@ -6,8 +6,8 @@
 //! Reads from the stick: bttest/uart-helper.bin, bttest/uart-NAME.bin, bttest/sdio-NAME.bin.
 //! Writes to the stick: bttest-log.txt, without addresses or names of devices around.
 
-use dumbfw::bluez::{self, ev, Echo, Listener, Mgmt, Peer};
-use dumbfw::hci::{self, op, Hci};
+use dumbfw::bluez::{self, ev, Listener, Mgmt, Peer};
+use dumbfw::hci::{op, Hci};
 use dumbfw::radio::{self, reg, Image, Loaded, Radio, Sdio, Tty, Uart, FAST, PORT, SLOW};
 use dumbfw::{cells, msleep, now, read_file, show, sys, STICK};
 use std::collections::HashMap;
@@ -15,6 +15,15 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+#[path = "bttest/packets.rs"]
+mod packets;
+#[path = "bttest/serial_load.rs"]
+mod serial_load;
+mod shared;
+use packets::{found_devices, receive_data, sdp_nothing, send_data, Echo};
+use serial_load::{load_uart, take_boot};
+use shared::{dump_kernel_log, read_pio};
 
 const NAME: &str = "BI40X test";
 const PAIR_SECONDS: u64 = 180;
@@ -159,7 +168,7 @@ impl Tester {
     fn log_lines(&self, label: &str) {
         let cts = self.uart.cts().map_or("?", on_off);
         // PIOE pin levels: 28 and 27 the wake lines, 26 power-down.
-        let pins = sys::read_pio(4, &[0x3c]).map_or("?".into(), |v| format!("{:03b}", (v[0] >> 26) & 7));
+        let pins = read_pio(4, &[0x3c]).map_or("?".into(), |v| format!("{:03b}", (v[0] >> 26) & 7));
         log!("{label}: cts {cts}, pe28-26 {pins}, {:?}", self.uart.counts().unwrap_or_default());
     }
 
@@ -236,7 +245,7 @@ impl Tester {
             return false;
         };
         log!("{port}: {} bytes, first after {first} ms: {}", data.len(), hex(&data[..data.len().min(48)]));
-        let messages: Vec<_> = std::iter::from_fn(|| radio::take_boot(&mut data)).collect();
+        let messages: Vec<_> = std::iter::from_fn(|| take_boot(&mut data)).collect();
         if !messages.is_empty() {
             log!("{port}: {} boot loader messages, first {:x?}", messages.len(), &messages[..messages.len().min(4)]);
         }
@@ -305,7 +314,7 @@ impl Tester {
         self.status(90, what);
         let mut progress = show_load(format!("{} {what}", self.title), image.size());
         let begin = Instant::now();
-        let result = radio::load_uart(&mut self.uart, image, &mut progress);
+        let result = load_uart(&mut self.uart, image, &mut progress);
         report_load(what, begin, result)
     }
 
@@ -538,7 +547,7 @@ fn serve_sdp(listener: Listener, stop: &AtomicBool) {
             Ok(Some(request)) if !request.is_empty() => {
                 log!("sdp request: {}", hex(&request));
                 use std::io::Write;
-                bluez::sdp_nothing(&request).is_some_and(|answer| client.write_all(&answer).is_ok())
+                sdp_nothing(&request).is_some_and(|answer| client.write_all(&answer).is_ok())
             }
             _ => false,
         });
@@ -777,10 +786,10 @@ fn loopback_test(hci: &mut Hci) -> Result<String, String> {
     let mut silent = false;
     while back < PACKETS && !silent {
         while sent < PACKETS && sent - back < UNDERWAY {
-            hci.send_data(handle, &packet(sent))?;
+            send_data(hci, handle, &packet(sent))?;
             sent += 1;
         }
-        match hci.receive_data(Duration::from_secs(1))? {
+        match receive_data(hci, Duration::from_secs(1))? {
             Some(data) => {
                 damaged += (data != packet(back)) as usize;
                 back += 1;
@@ -800,7 +809,7 @@ struct Devices(HashMap<[u8; 6], i8>);
 
 impl Devices {
     fn add(&mut self, code: u8, data: &[u8]) {
-        for (address, rssi) in hci::found_devices(code, data) {
+        for (address, rssi) in found_devices(code, data) {
             let best = self.0.entry(address).or_insert(i8::MIN);
             *best = (*best).max(rssi.unwrap_or(i8::MIN));
         }
@@ -860,7 +869,7 @@ fn log_board() {
     const REGS: [(&str, usize); 6] =
         [("gpio", 0x08), ("output", 0x18), ("out value", 0x38), ("level", 0x3c), ("pull-up off", 0x68), ("pull-down off", 0x98)];
     for bank in 0..5 {
-        match sys::read_pio(bank, &REGS.map(|r| r.1)) {
+        match read_pio(bank, &REGS.map(|r| r.1)) {
             Err(e) => log!("pins: {e}"),
             Ok(values) => {
                 let text: String = REGS.iter().zip(values).map(|((name, _), v)| format!(" {name} {v:08x}")).collect();
@@ -971,7 +980,7 @@ fn main() {
         // The panic may have come while the log was locked.
         let text = LOG.try_lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
         let _ = dumbfw::append_file(&log_path(), (text + "PANIC, see the last kernel messages\n").as_bytes());
-        dumbfw::dump_kernel_log(&log_path());
+        dump_kernel_log(&log_path());
     });
     dumbfw::reader_init();
     show("bluetooth test");

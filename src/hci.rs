@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const COMMAND: u8 = 1;
-const ACL: u8 = 2;
+pub const ACL: u8 = 2;
 const EVENT: u8 = 4;
 const COMMAND_COMPLETE: u8 = 0x0e;
 const COMMAND_STATUS: u8 = 0x0f;
@@ -47,7 +47,7 @@ pub mod op {
 }
 
 #[derive(Debug, PartialEq)]
-enum Packet {
+pub enum Packet {
     Event(u8, Vec<u8>),
     Data(Vec<u8>),
 }
@@ -76,7 +76,7 @@ pub struct Hci<'a> {
     events: VecDeque<(u8, Vec<u8>)>,
     /// Bytes outside any packet: noise, or a wrong speed.
     pub skipped: usize,
-    data: VecDeque<Vec<u8>>,
+    pub data: VecDeque<Vec<u8>>,
 }
 
 impl<'a> Hci<'a> {
@@ -85,7 +85,7 @@ impl<'a> Hci<'a> {
         Hci { uart, buf: Vec::new(), events: VecDeque::new(), skipped: 0, data: VecDeque::new() }
     }
 
-    fn read_packet(&mut self, end: Instant) -> Result<Option<Packet>, String> {
+    pub fn read_packet(&mut self, end: Instant) -> Result<Option<Packet>, String> {
         loop {
             if let Some(packet) = take_packet(&mut self.buf, &mut self.skipped) {
                 return Ok(Some(packet));
@@ -105,29 +105,6 @@ impl<'a> Hci<'a> {
             match packet {
                 Packet::Event(code, data) => return Ok(Some((code, data))),
                 Packet::Data(data) => self.data.push_back(data),
-            }
-        }
-        Ok(None)
-    }
-
-    pub fn send_data(&mut self, handle: u16, data: &[u8]) -> Result<(), String> {
-        const START: u16 = 0x2000;
-        let mut packet = vec![ACL];
-        packet.extend((handle & 0x0fff | START).to_le_bytes());
-        packet.extend((data.len() as u16).to_le_bytes());
-        packet.extend_from_slice(data);
-        self.uart.write(&packet).map_err(|e| format!("write: {e}"))
-    }
-
-    /// The next data packet. Drops the events before it.
-    pub fn receive_data(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {
-        let end = Instant::now() + timeout;
-        if let Some(data) = self.data.pop_front() {
-            return Ok(Some(data));
-        }
-        while let Some(packet) = self.read_packet(end)? {
-            if let Packet::Data(data) = packet {
-                return Ok(Some(data));
             }
         }
         Ok(None)
@@ -168,37 +145,6 @@ impl<'a> Hci<'a> {
 
     pub fn command(&mut self, opcode: u16, params: &[u8]) -> Result<Vec<u8>, String> {
         self.command_within(opcode, params, Duration::from_secs(2))
-    }
-}
-
-/// A device's address and signal strength, for counting devices.
-pub type Found = ([u8; 6], Option<i8>);
-
-/// The devices in an inquiry result or LE advertising report; empty for other events.
-pub fn found_devices(code: u8, data: &[u8]) -> Vec<Found> {
-    let addr = |d: &[u8]| -> [u8; 6] { d[..6].try_into().unwrap() };
-    let count = data.first().copied().unwrap_or(0) as usize;
-    match code {
-        // Inquiry Result: address, 3 page scan bytes, class, clock offset.
-        0x02 => data.get(1..).unwrap_or_default().chunks_exact(14).take(count).map(|d| (addr(d), None)).collect(),
-        // With RSSI: one page scan byte less, RSSI last.
-        0x22 => data.get(1..).unwrap_or_default().chunks_exact(14).take(count).map(|d| (addr(d), Some(d[13] as i8))).collect(),
-        // Extended: always one device, its name and services follow.
-        0x2f if data.len() >= 15 => vec![(addr(&data[1..]), Some(data[14] as i8))],
-        // LE Meta, Advertising Report: event type, address type, address, data, RSSI.
-        0x3e if data.len() >= 2 && data[0] == 0x02 => {
-            let mut found = Vec::new();
-            let mut rest = &data[2..];
-            for _ in 0..data[1] {
-                let Some(&len) = rest.get(8) else { break };
-                let end = 9 + len as usize;
-                let Some(&rssi) = rest.get(end) else { break };
-                found.push((addr(&rest[2..]), Some(rssi as i8)));
-                rest = &rest[end + 1..];
-            }
-            found
-        }
-        _ => Vec::new(),
     }
 }
 
@@ -256,37 +202,11 @@ pub(crate) mod tests {
         assert_eq!(hci.skipped, 2);
         assert_eq!(hci.command(op::INQUIRY, &[1, 2, 3]).unwrap(), []);
         assert_eq!(hci.command(op::NXP_FIRMWARE, &[]).unwrap_err(), "status 01");
-        assert_eq!(hci.receive_data(Duration::ZERO).unwrap(), Some(vec![7, 7]));
-        assert_eq!(hci.receive_data(Duration::ZERO).unwrap(), None);
+        assert_eq!(hci.data, [[7, 7]]);
         let short = Duration::from_millis(20);
         assert_eq!(hci.command_within(op::RESET, &[], short).unwrap_err(), "no answer");
         assert_eq!(hci.event(short).unwrap(), Some((0x10, vec![0x42])));
         assert_eq!(hci.event(short).unwrap(), None);
-        hci.send_data(0x0123, &[5, 6]).unwrap();
         assert_eq!(port.sent[1], [1, 0x01, 0x04, 3, 1, 2, 3]);
-        assert_eq!(port.sent[4], [2, 0x23, 0x21, 2, 0, 5, 6]);
-    }
-
-    #[test]
-    fn devices_in_events() {
-        let a = [1, 2, 3, 4, 5, 6];
-        let mut rssi = vec![1];
-        rssi.extend(a);
-        rssi.extend([1, 0, 0, 0, 0, 0, 0, 0xc4]);
-        assert_eq!(found_devices(0x22, &rssi), [(a, Some(-60))]);
-        assert_eq!(found_devices(0x2f, &[rssi.clone(), vec![0; 240]].concat()), [(a, Some(-60))]);
-        assert_eq!(found_devices(0x02, &rssi), [(a, None)]);
-        let mut le = vec![2, 2, 0, 0];
-        le.extend(a);
-        le.extend([2, 0xaa, 0xbb, 0xb0, 3, 1]);
-        le.extend(a);
-        le.extend([0, 0xb1]);
-        assert_eq!(found_devices(0x3e, &le), [(a, Some(-80)), (a, Some(-79))]);
-        // Damaged events must not crash the tester.
-        for code in [0x02, 0x22, 0x2f, 0x3e] {
-            for n in 0..le.len() {
-                found_devices(code, &le[..n]);
-            }
-        }
     }
 }

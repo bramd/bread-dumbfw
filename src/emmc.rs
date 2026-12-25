@@ -8,10 +8,7 @@
 //! image in use. The old folder stays as a fallback until the next upgrade.
 use crate::{run, say, sys};
 use std::fs;
-use std::path::Path;
 
-pub const ON_STICK_INSTALL: &str = "dumbfw-emmc-install";
-pub const ON_STICK_UNINSTALL: &str = "dumbfw-emmc-uninstall";
 const PART: &str = "/dev/mmcblk0p2";
 const MNT: &str = "/emmc";
 /// The one folder of installs before folders per image.
@@ -386,10 +383,6 @@ pub fn boot_succeeded(cmdline: &str) {
         Ok(()) => say!("emmc: booted {booted}, set {}", names.join(", ")),
         Err(e) => say!("emmc: booted {booted}, setting {} failed: {e}", names.join(", ")),
     }
-}
-
-pub fn trigger(stick: &str) -> Option<&'static str> {
-    [ON_STICK_UNINSTALL, ON_STICK_INSTALL].into_iter().find(|f| Path::new(&format!("{stick}/{f}")).exists())
 }
 
 #[cfg(test)]

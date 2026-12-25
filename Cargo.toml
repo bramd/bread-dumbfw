@@ -7,6 +7,14 @@ description = "Dumb USB HID braille firmware for HumanWare/APH readers"
 license = "MIT"
 publish = false
 
+[[bin]]
+name = "bttest"
+path = "src/testers/bttest.rs"
+
+[[bin]]
+name = "keytest"
+path = "src/testers/keytest.rs"
+
 [dependencies]
 libc = "0.2"
 

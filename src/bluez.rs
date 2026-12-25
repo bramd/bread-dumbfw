@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::time::{Duration, Instant};
 
-const BTPROTO_L2CAP: libc::c_int = 0;
+pub const BTPROTO_L2CAP: libc::c_int = 0;
 const BTPROTO_HCI: libc::c_int = 1;
 
 /// Management commands.
@@ -85,11 +85,11 @@ pub fn name_in(mut data: &[u8]) -> Option<String> {
     None
 }
 
-pub(crate) fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+pub fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
-fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
+pub fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
     let fd = check(unsafe { libc::socket(libc::AF_BLUETOOTH, kind | libc::SOCK_CLOEXEC, protocol) })?;
     Ok(unsafe { File::from_raw_fd(fd) })
 }
@@ -289,7 +289,7 @@ pub fn key_kind(kind: u8) -> &'static str {
 pub const PSM_SDP: u16 = 1;
 
 #[repr(C)]
-struct L2capAddress {
+pub struct L2capAddress {
     family: u16,
     psm: u16,
     address: [u8; 6],
@@ -298,7 +298,7 @@ struct L2capAddress {
 }
 
 impl L2capAddress {
-    fn new(address: [u8; 6], psm: u16) -> Self {
+    pub fn new(address: [u8; 6], psm: u16) -> Self {
         L2capAddress { family: libc::AF_BLUETOOTH as u16, psm: psm.to_le(), address, cid: 0, address_type: 0 }
     }
 }
@@ -586,59 +586,6 @@ impl Listener {
     }
 }
 
-/// L2CAP echo requests over an existing connection, like l2ping.
-pub struct Echo {
-    socket: File,
-    ident: u8,
-}
-
-impl Echo {
-    pub fn new(peer: &Peer) -> io::Result<Echo> {
-        let s = socket(libc::SOCK_RAW, BTPROTO_L2CAP)?;
-        let limit = libc::timeval { tv_sec: 5, tv_usec: 0 };
-        let len = size_of::<libc::timeval>() as u32;
-        check(unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&raw const limit).cast(), len) })?;
-        let a = L2capAddress::new(peer[..6].try_into().unwrap(), 0);
-        check(unsafe { libc::connect(s.as_raw_fd(), (&raw const a).cast(), size_of::<L2capAddress>() as u32) })?;
-        Ok(Echo { socket: s, ident: 199 })
-    }
-
-    /// The round trip, or None when the answer did not come or was damaged.
-    pub fn ping(&mut self, data: &[u8], timeout: Duration) -> io::Result<Option<Duration>> {
-        const REQUEST: u8 = 0x08;
-        const ANSWER: u8 = 0x09;
-        // The kernel's own requests use the numbers below 129.
-        self.ident = if self.ident >= 254 { 200 } else { self.ident + 1 };
-        let mut packet = vec![REQUEST, self.ident];
-        packet.extend((data.len() as u16).to_le_bytes());
-        packet.extend_from_slice(data);
-        let begin = Instant::now();
-        (&self.socket).write_all(&packet)?;
-        while let Some(p) = receive(&self.socket, timeout.saturating_sub(begin.elapsed()))? {
-            if p.is_empty() {
-                return Err(io::ErrorKind::ConnectionReset.into());
-            }
-            if p.len() >= 4 && p[0] == ANSWER && p[1] == self.ident {
-                return Ok((p[4..] == *data).then(|| begin.elapsed()));
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// Answers a service discovery request as a device without services.
-pub fn sdp_nothing(request: &[u8]) -> Option<Vec<u8>> {
-    let (kind, body): (u8, &[u8]) = match request.first()? {
-        0x02 => (0x03, &[0, 0, 0, 0, 0]),       // service search: 0 in all, 0 here, no more
-        0x04 => (0x01, &[0, 2]),                // attributes: no such record
-        0x06 => (0x07, &[0, 2, 0x35, 0, 0]),    // both: 2 bytes, an empty list, no more
-        _ => (0x01, &[0, 3]),                   // error: bad request
-    };
-    let mut v = vec![kind, *request.get(1)?, *request.get(2)?, 0, body.len() as u8];
-    v.extend_from_slice(body);
-    Some(v)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -705,15 +652,5 @@ mod tests {
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
-    }
-
-    #[test]
-    fn sdp_answers() {
-        let request = [0x06, 0x12, 0x34, 0, 15, 0x35, 3, 0x19, 0x11, 0x24, 0xff, 0xff, 0x35, 5, 0x0a, 0, 0, 0xff, 0xff, 0];
-        assert_eq!(sdp_nothing(&request).unwrap(), [0x07, 0x12, 0x34, 0, 5, 0, 2, 0x35, 0, 0]);
-        assert_eq!(sdp_nothing(&[0x02, 0, 1]).unwrap(), [0x03, 0, 1, 0, 5, 0, 0, 0, 0, 0]);
-        assert_eq!(sdp_nothing(&[0x04, 0, 1]).unwrap(), [0x01, 0, 1, 0, 2, 0, 2]);
-        assert_eq!(sdp_nothing(&[0x06, 0]), None);
-        assert_eq!(sdp_nothing(&[]), None);
     }
 }

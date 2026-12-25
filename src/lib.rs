@@ -410,13 +410,6 @@ pub fn append_file(path: &str, data: &[u8]) -> io::Result<()> {
     f.sync_all()
 }
 
-pub fn dump_kernel_log(path: &str) {
-    if let Some(log) = sys::kernel_log() {
-        let _ = append_file(path, b"--- dmesg\n");
-        let _ = append_file(path, &log);
-    }
-}
-
 /// The kernel's log is a ring: once full, old lines drop off the front, so a position in it
 /// goes stale. The last lines saved find the place again; stamps alone don't, as the
 /// reader's clock ticks in 10 ms and many lines share one. Everything if they are gone.
