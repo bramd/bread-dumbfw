@@ -211,7 +211,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 
    **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
-   through the lines. A routing key or Home goes back to the status line.
+   through the lines. A routing key goes back to the status line, Home to the
+   braille.
    - The model, on the first or third line: its serial number, and the firmware's image on
      the eMMC, or `started from a stick`.
    - The battery: its charge and voltage.

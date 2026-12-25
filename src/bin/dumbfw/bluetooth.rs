@@ -501,6 +501,27 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_takes_over_meanwhile_keeps_its_slot() {
+        use dumbfw::keys::{Keys, COMMAND_KEYS, HOME_CODE};
+        const HOME: usize = 1;
+        const COMMAND6: usize = 2;
+        let _firmware = firmware();
+        for meanwhile in [false, true] {
+            with_two_devices();
+            let mut keys = Keys::default();
+            (keys.map[HOME], keys.map[COMMAND6]) = (HOME_CODE, *COMMAND_KEYS.end());
+            keys.handle_scan(&mut crate::Real, HOME, true, 1.0);
+            keys.handle_scan(&mut crate::Real, COMMAND6, true, 1.1);
+            if meanwhile {
+                Bluetooth.connected("two", true);
+            }
+            keys.held(&mut crate::Real, 3.2);
+            let st = state();
+            assert_eq!(["one", "two"].map(|a| st.hosts.slot_of(a).is_some()), [meanwhile, true]);
+        }
+    }
+
+    #[test]
     fn a_new_link_starts_with_no_keys_down() {
         const DOT1: u8 = 2;
         let _firmware = firmware();

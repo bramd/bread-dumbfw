@@ -78,6 +78,7 @@ struct Shared {
     cues: Vec<sound::Cue>, // for the main loop to play
     hosts: Hosts,       // USB is connected once a host has configured us, short drops ignored
     saving: slots::Saving, // of the slots and which one is active
+    pressed_on: Target, // what was active at the last key press
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     message: Option<Message>,
@@ -100,6 +101,7 @@ impl Shared {
             cues: Vec::new(),
             hosts: Hosts::default(),
             saving: slots::Saving::default(),
+            pressed_on: Target::Usb,
             on_status: false,
             line: 0,
             message: None,
@@ -398,6 +400,7 @@ struct Real;
 impl Firmware for Real {
     fn key_down(&mut self) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
+        st.pressed_on = st.hosts.active();
         (st.sleep.asleep(), st.activity())
     }
 
@@ -454,6 +457,9 @@ impl Firmware for Real {
     fn empty_slot(&mut self) {
         let mut st = fw().state.lock().unwrap();
         let active = st.hosts.active();
+        if active != st.pressed_on {
+            return; // another device took over while the keys were held
+        }
         let Target::Slot(slot) = active else { return st.notice(messages::NO_SLOT) };
         if !st.hosts.empty(slot) {
             return st.notice(&messages::slot(active.name(), messages::ALREADY_EMPTY));

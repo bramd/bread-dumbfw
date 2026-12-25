@@ -203,8 +203,7 @@ impl Hosts {
         let host = &mut self.hosts[target.index()];
         host.connected = connected;
         if !connected {
-            (host.cells, host.wrote) = (text_cells(messages::BRAILLE_DISPLAY), false);
-            host.protocol = None;
+            *host = Host::new();
         }
     }
 
@@ -613,6 +612,10 @@ mod tests {
         assert_eq!(h.cells(), text_cells(messages::BRAILLE_DISPLAY));
         h.select(Usb);
         assert_eq!(h.cells()[..3], [1, 2, 0]);
+        // The same braille on a new connection is news.
+        h.set_connected(Usb, false);
+        h.set_connected(Usb, true);
+        assert!(h.write(Usb, 0, &[1, 2]) && !h.write(Usb, 0, &[1, 2]));
     }
 
     #[test]
