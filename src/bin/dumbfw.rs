@@ -931,8 +931,7 @@ fn main() {
             let test = tests.deep_sleep_due(cable.attached, now());
             if !busy && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
                 // Closed, or the kernel keeps asking it for keys; opened again right after.
-                input.keypad = None;
-                keys.release_all(&mut Real);
+                input.close_keypad(&mut keys, &mut Real);
                 if test {
                     tests.deep_sleep(battery.gauge.as_ref());
                 } else {

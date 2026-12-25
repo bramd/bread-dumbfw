@@ -107,11 +107,15 @@ impl Input {
         }
     }
 
+    /// Lost, or closed for deep sleep: releases go unseen.
+    pub(super) fn close_keypad(&mut self, keys: &mut Keys, fw: &mut dyn Firmware) {
+        (self.keypad, self.confirm) = (None, None);
+        keys.release_all(fw);
+    }
+
     pub(super) fn read_keypad(&mut self, keys: &mut Keys, fw: &mut dyn Firmware, revents: i16) {
         if lost(revents) {
-            self.keypad = None;
-            keys.release_all(fw);
-            self.confirm = None;
+            self.close_keypad(keys, fw);
         }
         if revents & libc::POLLIN != 0 {
             let events = queued(&mut self.keypad);
