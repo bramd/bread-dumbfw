@@ -143,7 +143,6 @@ pub const EV_KEY: u16 = 1;
 pub const EV_MSC: u16 = 4;
 pub const SYN_DROPPED: u16 = 3;
 pub const MSC_SCAN: u16 = 4;
-pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;

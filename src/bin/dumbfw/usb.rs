@@ -12,14 +12,16 @@ const GADGET: &str = "/sys/kernel/config/usb_gadget/dumbfw";
 const FFS: &str = "/dev/ffs-hid";
 
 impl Shared {
-    /// For the PC on USB; with a slot in use that all are up. Nothing while the bus is suspended:
-    /// the kernel would take the report but might never send it, nor any later.
+    /// Nothing while the bus is suspended: the kernel would take the report but might never send
+    /// it, nor any later.
     pub(super) fn send_usb_keys(&mut self) {
         if self.hosts.connected(Target::Usb) && !self.usb_asleep {
-            let _ = fw().braille.send(hid::keys_in(self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare), &self.usb_keys(), cells()));
+            let keys = self.usb_keys();
+            let protocol = self.hosts.protocol(Target::Usb).unwrap_or(Protocol::HumanWare);
+            let _ = fw().braille.send(hid::keys_in(protocol, &keys, cells()));
             if let Some(keyboard) = &fw().keyboard {
-                let _ = keyboard.send(hid::keyboard_report(&self.usb_keys()));
-                let _ = fw().media.send(hid::media_report(&self.usb_keys()));
+                let _ = keyboard.send(hid::keyboard_report(&keys));
+                let _ = fw().media.send(hid::media_report(&keys));
             }
         }
     }
@@ -31,7 +33,7 @@ impl Shared {
         }
     }
 
-    /// The keys as the PC on USB may know them.
+    /// The keys as the PC on USB may know them: all up with a slot in use.
     fn usb_keys(&self) -> [u8; 256] {
         if self.hosts.active() == Target::Usb { self.pressed } else { [0; 256] }
     }
@@ -43,7 +45,7 @@ fn put(dir: &str, name: &str, value: &str) -> Option<()> {
 }
 
 /// Brings the gadget up, with the threads of its endpoints; returns endpoint 0, for
-/// `handle_events`. The receivers have the reports to send.
+/// `handle_events`.
 pub(super) fn start(m: &Model, braille: mpsc::Receiver<Vec<u8>>, keyboard: mpsc::Receiver<Vec<u8>>, media: mpsc::Receiver<Vec<u8>>) -> Option<File> {
     let ep0 = setup_gadget(m)?;
     std::thread::spawn(out_thread);
@@ -73,20 +75,10 @@ fn setup_gadget(m: &Model) -> Option<File> {
     put(&strings, "serialnumber", hid::SERIAL)?;
     put(&format!("{GADGET}/configs/c.1"), "MaxPower", "500")?;
     put(&format!("{GADGET}/configs/c.1/strings/0x409"), "configuration", "HID")?;
-    let link = format!("{GADGET}/configs/c.1/ffs.hid");
-    if let Err(e) = std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.hid"), &link) {
-        if e.kind() != std::io::ErrorKind::AlreadyExists {
-            say!("cannot link function: {e}");
-            return None;
-        }
-    }
+    std::os::unix::fs::symlink(format!("{GADGET}/functions/ffs.hid"), format!("{GADGET}/configs/c.1/ffs.hid"))
+        .map_err(|e| say!("cannot link function: {e}")).ok()?;
     let _ = fs::create_dir(FFS);
-    if let Err(e) = sys::mount("hid", FFS, "functionfs", 0, "") {
-        if e.raw_os_error() != Some(libc::EBUSY) {
-            say!("cannot mount functionfs: {e}");
-            return None;
-        }
-    }
+    sys::mount("hid", FFS, "functionfs", 0, "").map_err(|e| say!("cannot mount functionfs: {e}")).ok()?;
     let ep0 = OpenOptions::new().read(true).write(true).open(format!("{FFS}/ep0")).map_err(|e| say!("cannot open ep0: {e}")).ok()?;
     let descs = hid::ffs_descriptors(fw().report_desc.len(), fw().keyboard.is_some());
     let strs = hid::ffs_strings();
@@ -171,8 +163,7 @@ fn handle_setup(ep0: &File, req: &[u8]) {
     }
 }
 
-/// The controller's pull-up on or off, as if the cable came or went: the controller has no
-/// VBUS line, so it never sees that itself.
+/// The controller's pull-up on or off, as if the cable came or went.
 pub(super) fn soft_connect(on: bool) -> std::io::Result<()> {
     let udc = controller().ok_or(std::io::ErrorKind::NotFound)?;
     fs::write(udc.path().join("soft_connect"), if on { "connect" } else { "disconnect" })
@@ -365,5 +356,48 @@ mod tests {
         assert_eq!(written(&[1, 2, 3], false, 0), [1, 3]);
         assert_eq!(written(&[1, 2, 1], false, 0), [1, 1]);
         assert_eq!(written(&[1, 2, 1], true, 600), [1]);
+    }
+
+    #[test]
+    fn a_release_waits_until_the_bus_wakes() {
+        const A: u8 = KEYBOARD + 4;
+        let firmware = testing::firmware();
+        let (keyboard, _) = firmware.as_ref().unwrap();
+        let mut st = testing::state();
+        st.hosts.set_connected(Target::Usb, true);
+        st.count_key(A, true);
+        assert_eq!(keyboard.try_iter().last().unwrap()[2], 4);
+        st.note_usb_asleep(true);
+        st.count_key(A, false);
+        assert!(keyboard.try_recv().is_err());
+        st.note_usb_asleep(false);
+        assert_eq!(keyboard.try_iter().last().unwrap()[2], 0);
+        // What is held for a slot is not for the PC.
+        testing::pair_two(&mut st);
+        st.pressed[usize::from(A)] = 1;
+        st.send_usb_keys();
+        assert_eq!(keyboard.try_iter().last().unwrap()[2], 0);
+    }
+
+    #[test]
+    fn cells_by_control_request() {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+        let _firmware = testing::firmware();
+        // Datagrams keep a request and its data apart, as endpoint 0 does.
+        let (kernel, ep0) = UnixDatagram::pair().unwrap();
+        ep0.set_nonblocking(true).unwrap();
+        let ep0 = File::from(OwnedFd::from(ep0));
+        let set_report = |kind: u8, data: &[u8]| {
+            kernel.send(&[0x21, 0x09, data[0], kind, 0, 0, data.len() as u8, 0, 4, 0, 0, 0]).unwrap();
+            kernel.send(data).unwrap();
+            handle_events(&ep0, |_| {});
+            testing::state().hosts.cells()[..3].to_vec()
+        };
+        assert_eq!(set_report(2, &[hid::REP_CELLS, 0, 0, 2, 0x11, 0x22]), [0x11, 0x22, 0]);
+        // As a feature report it is read, but it isn't braille.
+        assert_eq!(set_report(3, &[hid::REP_CELLS, 0, 0, 2, 0x33, 0x44]), [0x11, 0x22, 0]);
+        // Not ours: its data is left unread, which makes FunctionFS stall.
+        set_report(2, &[hid::REP_KEYBOARD, 1]);
+        assert_eq!(raw_read(&ep0, &mut [0; 8]).unwrap(), 2);
     }
 }

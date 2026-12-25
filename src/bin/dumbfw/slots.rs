@@ -4,8 +4,7 @@
 
 use super::*;
 
-/// This long after starting, a PC that was there all along doesn't take over from the
-/// remembered slot.
+/// Seconds; see `usb_may_take_over`.
 const STARTING: f64 = 10.0;
 
 impl Shared {
@@ -31,6 +30,7 @@ impl Shared {
 }
 
 /// When the slots are to be written, and what is known of the file.
+#[derive(Default)]
 pub(super) struct Saving {
     due: Option<f64>,
     /// As read at boot or last saved: the same again isn't written. None when unknown, also
@@ -42,12 +42,6 @@ pub(super) struct Saving {
     failures: u32,
     /// The file was there at boot but couldn't be read: never saved over.
     unreadable: bool,
-}
-
-impl Default for Saving {
-    fn default() -> Saving {
-        Saving { due: None, on_disk: Some(Hosts::default().to_text()), unsaved: false, failures: 0, unreadable: false }
-    }
 }
 
 impl Saving {
@@ -252,6 +246,7 @@ mod tests {
         select(Target::Slot(1), 3.0);
         let due = state().saving.due_at();
         assert!((began + 5.0..began + 60.0).contains(&due), "not while going past slots");
+        assert!((began + 3.0..began + 60.0).contains(&state().hosts.look_at(began)));
         assert_eq!((active(), now_shown()), (Target::Slot(1), "bt2: empty".into()));
         assert!(state().saving.unsaved());
         // Again: its device is called again, and there is nothing new to save.
@@ -267,9 +262,9 @@ mod tests {
     #[test]
     fn usb_take_over() {
         // Bluetooth on: a PC there from the start waits for the slot's device.
-        assert!(!usb_may_take_over(3.0, Some(true), true));
-        assert!(!usb_may_take_over(3.0, None, true));
-        assert!(usb_may_take_over(11.0, Some(true), true));
+        assert!(!usb_may_take_over(9.9, Some(true), true));
+        assert!(!usb_may_take_over(9.9, None, true));
+        assert!(usb_may_take_over(10.0, Some(true), true));
         // Plugged in later, or with Bluetooth off: at once.
         assert!(usb_may_take_over(3.0, Some(false), true));
         assert!(usb_may_take_over(3.0, Some(true), false));

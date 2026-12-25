@@ -8,7 +8,7 @@ const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
 const KEYMAP_QT40: &str = "/etc/dumbfw/keymap-qt40.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
-/// Seconds to hold dot 8 or Enter to leave, without a known Home.
+/// Seconds to hold dot 8 to leave, without a known Home.
 const CONFIRM: f64 = 5.0;
 
 fn built_in(model: &Model) -> &'static str {
@@ -22,17 +22,20 @@ fn built_in(model: &Model) -> &'static str {
 /// The keys as in the key map `path`, or in the model's own; and whether one is known as Home.
 pub(super) fn load_keys(model: &Model, path: Option<String>) -> (Keys, bool) {
     let path = path.unwrap_or_else(|| built_in(model).into());
-    let text = fs::read_to_string(&path);
-    if text.is_err() {
-        say!("no keymap at {path}: keys are not reported");
-    }
-    let (map, n) = hid::parse_keymap(text.as_deref().unwrap_or_default());
-    if text.is_ok() {
-        say!("keymap {path}: {n} keys");
-    }
+    let map = match fs::read_to_string(&path) {
+        Ok(text) => {
+            let (map, n) = hid::parse_keymap(&text);
+            say!("keymap {path}: {n} keys");
+            map
+        }
+        Err(_) => {
+            say!("no keymap at {path}: keys are not reported");
+            [0; KEYPAD_SCANS]
+        }
+    };
     let (keys, home_known) = keys(model, &map, &path);
     if !home_known {
-        say("no key map with Home for this model: hold dot 8 or Enter for 5 s to leave");
+        say("no key map with Home for this model: hold dot 8 for 5 s to leave");
     }
     (keys, home_known)
 }
@@ -42,8 +45,8 @@ fn keys(model: &Model, map: &[u8; KEYPAD_SCANS], path: &str) -> (Keys, bool) {
     keys.map[..KEYPAD_SCANS].copy_from_slice(map);
     // The Mantis Q40's Home is the OK button (PE24), not a keypad key.
     let ok_is_home = model.product == "APH Mantis Q40";
-    // Without a known Home key, leaven's own mapping of dot 8 (Enter on QWERTY models) is the way
-    // back to stock. The built-in key maps are only right for the BI 40X and the BI 20X.
+    // Without a known Home, dot 8 is the way back to stock. Models without a key map of their own
+    // get the BI 40X's, whose Home needn't be theirs.
     let home_known = ok_is_home || map.contains(&HOME_CODE) && (path != built_in(model) || ["_HWBI40", "_HWBI20"].contains(&model.eeprom));
     // shortcut: OK does nothing, unless it is Home.
     let ok = if ok_is_home { HOME_CODE } else { 0 };
@@ -58,7 +61,7 @@ pub(super) struct Input {
     pub(super) keypad: Option<File>,
     pub(super) buttons: Option<File>,
     home_known: bool,
-    /// Since when dot 8 or Enter is down.
+    /// Without a known Home: since when dot 8 is down.
     confirm: Option<f64>,
 }
 
@@ -79,16 +82,13 @@ impl Input {
     }
 
     pub(super) fn open_missing(&mut self) {
-        if self.keypad.is_none() {
-            self.keypad = dumbfw::open_input(dumbfw::KEYPAD_NAME);
-            if self.keypad.is_some() {
-                say("keypad opened");
-            }
-        }
-        if self.buttons.is_none() {
-            self.buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
-            if self.buttons.is_some() {
-                say("buttons opened");
+        let (keypad, buttons) = (&mut self.keypad, &mut self.buttons);
+        for (device, name, opened) in [(keypad, dumbfw::KEYPAD_NAME, "keypad opened"), (buttons, dumbfw::BUTTONS_NAME, "buttons opened")] {
+            if device.is_none() {
+                *device = dumbfw::open_input(name);
+                if device.is_some() {
+                    say(opened);
+                }
             }
         }
     }
@@ -127,7 +127,7 @@ impl Input {
         for ev in events {
             match (ev.kind, ev.code) {
                 (EV_MSC, MSC_SCAN) => keys.handle_scan(fw, (ev.value & 0x7f) as usize, ev.value & 0x80 != 0, ev.time),
-                (EV_KEY, KEY_BRL_DOT8 | KEY_ENTER) => self.confirm = (ev.value != 0).then_some(ev.time),
+                (EV_KEY, KEY_BRL_DOT8) if !self.home_known => self.confirm = (ev.value != 0).then_some(ev.time),
                 (EV_SYN, SYN_DROPPED) => {
                     say("keypad events lost");
                     keys.release_all(fw);
@@ -142,9 +142,9 @@ impl Input {
         self.confirm.is_some()
     }
 
-    /// Whether to leave, without a known Home.
+    /// Whether to leave.
     pub(super) fn confirmed(&self, now: f64) -> bool {
-        !self.home_known && self.confirm.is_some_and(|since| now - since >= CONFIRM)
+        self.confirm.is_some_and(|since| now - since >= CONFIRM)
     }
 }
 
@@ -153,8 +153,8 @@ fn button_events(keys: &mut Keys, fw: &mut dyn Firmware, events: Vec<sys::InputE
         if ev.kind == EV_SYN && ev.code == SYN_DROPPED {
             keys.forget_buttons();
         }
-        let scan = BUTTONS.iter().find(|b| b.0 == ev.code && keys.map[b.1] != 0).map(|b| b.1);
-        if let Some(scan) = scan.filter(|_| ev.kind == EV_KEY && ev.value != 2) {
+        let Some(&(_, scan)) = BUTTONS.iter().find(|b| b.0 == ev.code) else { continue };
+        if ev.kind == EV_KEY && ev.value != 2 && keys.map[scan] != 0 {
             if ev.value == 1 {
                 say!("button {}", sys::key_name(ev.code));
             }
@@ -221,15 +221,15 @@ mod tests {
         let start = now();
         input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_BRL_DOT8, 1)]);
         assert!(input.confirming() && !input.confirmed(start + 4.9) && input.confirmed(now() + 5.0));
-        input.home_known = true;
-        assert!(!input.confirmed(now() + 5.0));
-        input.home_known = false;
+        let mut with_home = no_devices(true);
+        with_home.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_BRL_DOT8, 1)]);
+        assert!(!with_home.confirming());
         // Let go, events lost, or the keypad gone.
         input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_BRL_DOT8, 0)]);
         assert!(!input.confirming());
-        input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_ENTER, 1), event(EV_SYN, SYN_DROPPED, 0)]);
+        input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_BRL_DOT8, 1), event(EV_SYN, SYN_DROPPED, 0)]);
         assert!(!input.confirming());
-        input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_ENTER, 1)]);
+        input.keypad_events(&mut keys, &mut Real, vec![event(EV_KEY, KEY_BRL_DOT8, 1)]);
         input.read_keypad(&mut keys, &mut Real, libc::POLLHUP);
         assert!(!input.confirming() && input.none());
     }
@@ -269,5 +269,25 @@ mod tests {
         button_events(&mut keys, &mut Real, down());
         no_devices(true).read_buttons(&mut keys, &mut Real, libc::POLLHUP);
         assert_eq!(keys.held(&mut Real, now() + 60.0), None);
+    }
+
+    #[test]
+    fn each_button_is_its_own_key() {
+        let _firmware = firmware();
+        let press = |keys: &mut Keys, code| button_events(keys, &mut Real, vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)]);
+        let (mut bi40, _) = keys(&MODELS[0], &[0; KEYPAD_SCANS], STICKS);
+        state().bluetooth.on = Some(true);
+        press(&mut bi40, KEY_VOLUMEUP);
+        assert_eq!(state().hosts.active(), Target::Slot(0));
+        press(&mut bi40, KEY_VOLUMEDOWN);
+        assert_eq!(state().hosts.active(), Target::Usb);
+        // OK does nothing here, and is Home on the Mantis.
+        let presses = state().bluetooth.presses;
+        press(&mut bi40, KEY_OK);
+        assert_eq!(state().bluetooth.presses, presses);
+        let mantis = MODELS.iter().find(|m| m.product == "APH Mantis Q40").unwrap();
+        let (mut mantis, _) = keys(mantis, &[0; KEYPAD_SCANS], STICKS);
+        button_events(&mut mantis, &mut Real, vec![event(EV_KEY, KEY_OK, 1)]);
+        assert_eq!(mantis.held(&mut Real, now() + 60.0), Some(Held::Exit));
     }
 }

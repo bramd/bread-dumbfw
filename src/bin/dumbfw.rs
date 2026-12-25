@@ -6,7 +6,7 @@
 //! it only bridges the gadget.
 
 use dumbfw::hid::{self, Protocol, REP_CELLS, REP_KEEP_AWAKE, REP_STANDARD};
-use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_ENTER, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
+use dumbfw::sys::{self, raw_read, EV_KEY, EV_MSC, EV_SYN, KEY_BRL_DOT8, KEY_OK, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP, MSC_SCAN, SYN_DROPPED};
 use dumbfw::btchip;
 use dumbfw::bthid;
 use dumbfw::charging::{self, Charge, ChargerChip};
@@ -835,7 +835,7 @@ fn main() {
         }
         let cues = std::mem::take(&mut fw().state.lock().unwrap().cues);
         cues.into_iter().for_each(&beep);
-        // Exit: to stock. Without a known Home, dot 8 or Enter.
+        // Exit: to stock. Without a known Home, dot 8.
         let exit = held == Some(Held::Exit) || input.confirmed(now());
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");

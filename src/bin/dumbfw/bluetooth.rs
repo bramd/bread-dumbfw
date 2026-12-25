@@ -500,7 +500,7 @@ mod tests {
         let down = Bluetooth.reports();
         assert_eq!(down.iter().map(|(_, r)| r[0]).collect::<Vec<_>>(), [hid::REP_KEYS, hid::REP_KEYBOARD, hid::REP_MEDIA]);
         assert_eq!(Bluetooth.report("one", 1, hid::REP_KEYS), Some(down[0].1.clone()));
-        assert_eq!(Bluetooth.report("two", 1, hid::REP_KEYS), Some(hid::keys_report(&[0; 256]).to_vec()), "not in use");
+        assert_eq!(Bluetooth.report("two", 1, hid::REP_KEYS), Some(hid::keys_report(&[0; 256])), "not in use");
         Bluetooth.connected("one", false);
         Bluetooth.connected("one", true);
         assert_eq!(Bluetooth.reports(), [], "a view that changes releases them");
@@ -643,7 +643,7 @@ mod tests {
         Bluetooth.reports();
         Bluetooth.output("one", true, &[hid::REP_STANDARD]);
         let pressed = state().pressed;
-        assert_eq!(Bluetooth.reports(), [("one".into(), hid::standard_keys_report(&pressed, cells()))]);
+        assert_eq!(Bluetooth.reports(), [("one".into(), hid::keys_in(Protocol::Standard, &pressed, cells()))]);
         // A new link starts again with HumanWare's.
         Bluetooth.connected("one", false);
         Bluetooth.connected("one", true);

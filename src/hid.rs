@@ -3,18 +3,18 @@
 //! use it (report layouts from BRLTTY's brldefs-hw.h), the standard braille display
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
-use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, MEDIA, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, KEYPAD_SCANS, MEDIA, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
 
 const REP_CAPS: u8 = 1;
-pub const REP_SETTINGS: u8 = 2;
-pub const REP_CONFIG: u8 = 3;
+const REP_SETTINGS: u8 = 2;
+const REP_CONFIG: u8 = 3;
 pub const REP_KEYS: u8 = 4;
 pub const REP_CELLS: u8 = 5;
 pub const REP_KEEP_AWAKE: u8 = 6;
-pub const REP_POWERING_OFF: u8 = 7;
+const REP_POWERING_OFF: u8 = 7;
 /// BRLTTY's fixed pressedKeysReportSize for the BI 40X is 46, ID byte included.
-pub const KEYS_PAYLOAD: usize = 45;
-pub const CAPS_SIZE: usize = 39;
+const KEYS_PAYLOAD: usize = 45;
+const CAPS_SIZE: usize = 39;
 pub const SERIAL: &str = "DUMBFW0000000001";
 
 /// The standard braille display's one report ID: input (keys), output (cells) and feature
@@ -80,9 +80,9 @@ pub const KEYBOARD_DESCRIPTOR: [u8; 73] = [
 ];
 
 /// Stock's own, byte for byte. NVDA matches the X models on the usage page.
-pub fn humanware_descriptor(cells: usize) -> Vec<u8> {
-    #[rustfmt::skip]
-    let d = vec![
+#[rustfmt::skip]
+fn humanware_descriptor(cells: usize) -> Vec<u8> {
+    vec![
         0x05, 0x93, 0x09, 0x01, 0xa1, 0x01, // Usage Page (0x93), Collection (Application)
         // Feature: language, version, serial number, cells; 38 bytes.
         0x85, REP_CAPS, 0x09, 0x10, 0xa1, 0x10,
@@ -118,15 +118,12 @@ pub fn humanware_descriptor(cells: usize) -> Vec<u8> {
         0x85, REP_POWERING_OFF, 0x0a, 0x02, 0x80, 0xa1, 0x13,
         0x0a, 0x03, 0x80, 0x26, 0x00, 0xff, 0x95, 0x01, 0x75, 0x08, 0x81, 0x02, 0xc0,
         0xc0,
-    ];
-    d
+    ]
 }
 
-/// The standard braille display as stock declares it (see the test for the differences). Input: dots 1-8; space, left and
-/// right space, pan left and right, d-pad left and right; a routing key per cell. Output: an
-/// 8-dot cell per cell, usage 0x04 as stock and Apple use it (NVDA takes 0x03 too). Feature:
-/// the screen reader's identifier, 128 bits.
-pub fn standard_descriptor(cells: usize) -> Vec<u8> {
+/// The standard braille display, for 40 cells as stock declares it. The cells have usage 0x04 as
+/// with stock and Apple (NVDA takes 0x03 too).
+fn standard_descriptor(cells: usize) -> Vec<u8> {
     let mut d = vec![
         0x05, 0x41, 0x09, 0x01, 0xa1, 0x01, // Usage Page (Braille), Display, Collection (Application)
         0x85, REP_STANDARD,
@@ -153,8 +150,7 @@ pub fn standard_descriptor(cells: usize) -> Vec<u8> {
     }
     d.extend([0xc0]);
     d.extend([
-        // Screen Reader Controls, as stock: two collections, each with left and right
-        // controls. The command keys are the first one's six bits, as in stock 2.6.
+        // Screen Reader Controls, two collections. The command keys are the first one's six bits.
         0x05, 0x41, 0x09, 0x06, 0xa1, 0x02,
         0x05, 0x41, 0x0a, 0x0d, 0x02, 0xa1, 0x02, // Left Controls
         0x0a, 0x18, 0x02, 0x0a, 0x1a, 0x02, 0x75, 0x01, 0x95, 0x02, 0x15, 0x00, 0x25, 0x01, 0x81, 0x02,
@@ -181,7 +177,7 @@ pub fn standard_descriptor(cells: usize) -> Vec<u8> {
 
 /// The standard input report: ID, two bytes of buttons, a bit per routing key, two bytes of
 /// screen reader controls.
-pub fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
+fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     let routers = cells.div_ceil(8);
     let mut r = vec![0u8; 3 + routers + 2];
     r[0] = REP_STANDARD;
@@ -189,19 +185,17 @@ pub fn standard_keys_report(pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     for dot in 0..8 {
         r[1] |= u8::from(down(DOTS.start() + dot)) << dot;
     }
-    // In the descriptor's order: space, left space, right space, pan left, pan right,
-    // d-pad left, d-pad right. Both space bars are code 10, so only Space.
-    let thumb = |n: u8| Some(THUMB_KEYS.start() + n);
-    for (bit, code) in [Some(SPACE_CODE), None, None, thumb(1), thumb(2), thumb(0), thumb(3)].into_iter().enumerate() {
-        r[2] |= u8::from(code.is_some_and(down)) << bit;
+    // Bits 1 and 2 are left and right space, but both space bars are code 10, so only Space.
+    // Then pan left, pan right, d-pad left, d-pad right.
+    let thumb = |n: u8| THUMB_KEYS.start() + n;
+    for (bit, code) in [(0, SPACE_CODE), (3, thumb(1)), (4, thumb(2)), (5, thumb(0)), (6, thumb(3))] {
+        r[2] |= u8::from(down(code)) << bit;
     }
-    for cell in 0..cells.min(ROUTING_KEYS.len()) {
+    for cell in 0..cells {
         r[3 + cell / 8] |= u8::from(down(ROUTING_KEYS.start() + cell as u8)) << (cell % 8);
     }
-    // As stock 2.6's terminal: a key's bit is its code, and the command keys are the bits
-    // after the routing keys, so C1 to C6 fill the first screen reader controls byte: d-pad
-    // left, pan left and button 0x23, then d-pad right, pan right and button 0x24. The
-    // second byte stays empty.
+    // As stock 2.6: C1 to C3 are the left controls' d-pad left, pan left and button 0x23, C4 to
+    // C6 the right ones' d-pad right, pan right and button 0x24. The second byte stays 0.
     let controls = 3 + routers;
     for c in 0..6 {
         r[controls] |= u8::from(down(COMMAND_KEYS.start() + c)) << c;
@@ -231,7 +225,7 @@ pub fn media_report(pressed: &[u8; 256]) -> Vec<u8> {
 /// The keys that are down, in a protocol.
 pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     match protocol {
-        Protocol::HumanWare => keys_report(pressed).to_vec(),
+        Protocol::HumanWare => keys_report(pressed),
         Protocol::Standard => standard_keys_report(pressed, cells),
     }
 }
@@ -240,7 +234,7 @@ pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8>
 /// input, 3 feature. `keyboard`: whether we are one too.
 pub fn requested(kind: u8, id: u8, pressed: &[u8; 256], cells: usize, keyboard: bool) -> Option<Vec<u8>> {
     match (kind, id) {
-        (3, REP_CAPS) => Some(caps_report(cells).to_vec()),
+        (3, REP_CAPS) => Some(caps_report(cells)),
         (1, REP_KEYS) => Some(keys_in(Protocol::HumanWare, pressed, cells)),
         (1, REP_STANDARD) => Some(keys_in(Protocol::Standard, pressed, cells)),
         (1, REP_KEYBOARD) if keyboard => Some(keyboard_report(pressed)),
@@ -254,18 +248,18 @@ pub fn requested(kind: u8, id: u8, pressed: &[u8; 256], cells: usize, keyboard: 
 /// What the identifier of the standard protocol's feature report says, for the log only:
 /// Apple's two are published; anything else is just another screen reader.
 pub fn screen_reader(identifier: &[u8]) -> &'static str {
-    const IOS: [u8; 16] = [0xd2, 0x11, 0xec, 0x73, 0xae, 0x43, 0x4b, 0x2b, 0xa6, 0x91, 0x5f, 0x66, 0x20, 0xb4, 0xdb, 0xf6];
-    const MACOS: [u8; 16] = [0xbc, 0x4b, 0x74, 0xea, 0xb7, 0x87, 0x4a, 0x6d, 0xb5, 0x72, 0x4e, 0x2d, 0x74, 0x6a, 0x9a, 0xfd];
+    const IOS: &[u8] = &[0xd2, 0x11, 0xec, 0x73, 0xae, 0x43, 0x4b, 0x2b, 0xa6, 0x91, 0x5f, 0x66, 0x20, 0xb4, 0xdb, 0xf6];
+    const MACOS: &[u8] = &[0xbc, 0x4b, 0x74, 0xea, 0xb7, 0x87, 0x4a, 0x6d, 0xb5, 0x72, 0x4e, 0x2d, 0x74, 0x6a, 0x9a, 0xfd];
     match identifier {
-        i if i == IOS => "VoiceOver on iOS",
-        i if i == MACOS => "VoiceOver on macOS",
+        IOS => "VoiceOver on iOS",
+        MACOS => "VoiceOver on macOS",
         _ => "another screen reader",
     }
 }
 
 /// Field layout from BRLTTY's HW_CapabilitiesReport; version digits are ASCII.
-fn caps_report(cells: usize) -> [u8; CAPS_SIZE] {
-    let mut r = [0u8; CAPS_SIZE];
+fn caps_report(cells: usize) -> Vec<u8> {
+    let mut r = vec![0; CAPS_SIZE];
     r[0] = REP_CAPS;
     r[1..3].copy_from_slice(b"EN");
     r[3..7].copy_from_slice(b"0001");
@@ -276,8 +270,8 @@ fn caps_report(cells: usize) -> [u8; CAPS_SIZE] {
 
 /// The codes of all held keys, `pressed` being a hold count per HumanWare code. Not a
 /// keyboard's.
-pub fn keys_report(pressed: &[u8; 256]) -> [u8; 1 + KEYS_PAYLOAD] {
-    let mut r = [0u8; 1 + KEYS_PAYLOAD];
+pub fn keys_report(pressed: &[u8; 256]) -> Vec<u8> {
+    let mut r = vec![0; 1 + KEYS_PAYLOAD];
     r[0] = REP_KEYS;
     let held = (1..usize::from(KEYBOARD)).filter(|&c| pressed[c] > 0);
     for (slot, code) in r[1..].iter_mut().zip(held) {
@@ -334,19 +328,16 @@ pub fn ffs_strings() -> Vec<u8> {
     d
 }
 
-/// Key map lines: `<scan> <code> [name]`. Codes 1-255; 255 is Home, the exit key,
-/// 254 volume down and 251 Fn; a keyboard key is its HID usage plus 120,
-/// or for Ctrl, Shift, Alt and Windows just that.
-pub fn parse_keymap(text: &str) -> ([u8; 128], usize) {
-    let mut map = [0u8; 128];
+/// Key map lines: `<scan 1-127> <code 1-255> [name]`; # starts a comment line. Codes: HumanWare's
+/// or those in `keys`; a keyboard key is its HID usage plus 120, a modifier just its usage.
+pub fn parse_keymap(text: &str) -> ([u8; KEYPAD_SCANS], usize) {
+    let mut map = [0; KEYPAD_SCANS];
     let mut n = 0;
     for line in text.lines().filter(|l| !l.starts_with('#')) {
-        let mut f = line.split_whitespace().map(|w| w.parse::<u32>());
-        if let (Some(Ok(scan)), Some(Ok(code))) = (f.next(), f.next()) {
-            if (1..128).contains(&scan) && (1..256).contains(&code) {
-                map[scan as usize] = code as u8;
-                n += 1;
-            }
+        let mut f = line.split_whitespace().map(|w| w.parse::<u8>());
+        if let (Some(Ok(scan @ 1..=127)), Some(Ok(code @ 1..))) = (f.next(), f.next()) {
+            map[usize::from(scan)] = code;
+            n += 1;
         }
     }
     (map, n)
@@ -376,7 +367,7 @@ mod tests {
         for cells in [20, 40] {
             let desc = humanware_descriptor(cells);
             assert_eq!(desc, golden(cells, "report_desc"), "report descriptor, {cells} cells");
-            assert_eq!(caps_report(cells).to_vec(), golden(cells, "caps"), "caps, {cells} cells");
+            assert_eq!(caps_report(cells), golden(cells, "caps"), "caps, {cells} cells");
             let mut ffs = ffs_descriptors(desc.len(), false);
             ffs.extend(ffs_strings());
             assert_eq!(ffs, golden(cells, "ffs"), "FunctionFS blobs, {cells} cells");
@@ -386,10 +377,10 @@ mod tests {
         pressed[10] = 2;
         pressed[81] = 1;
         pressed[150] = 1; // 1 on a keyboard: not in it
-        assert_eq!(keys_report(&pressed).to_vec(), golden(0, "keys"));
+        assert_eq!(keys_report(&pressed), golden(0, "keys"));
     }
 
-    /// As in stock's S99hid, and the volume keys after it.
+    /// As in stock's S99hid.
     #[test]
     fn keyboard_descriptor_starts_with_stocks() {
         let stock = "05010906a1018510a100050719e029e715002501750195088102950875081500256505071900296581 00c0c0";
@@ -436,8 +427,8 @@ mod tests {
         identifier[0] = REP_STANDARD;
         for (cells, keyboard) in [(20, false), (40, true)] {
             let ask = |kind, id| requested(kind, id, &pressed, cells, keyboard);
-            assert_eq!(ask(3, REP_CAPS), Some(caps_report(cells).to_vec()));
-            assert_eq!(ask(1, REP_KEYS), Some(keys_report(&pressed).to_vec()));
+            assert_eq!(ask(3, REP_CAPS), Some(caps_report(cells)));
+            assert_eq!(ask(1, REP_KEYS), Some(keys_report(&pressed)));
             assert_eq!(ask(1, REP_STANDARD), Some(standard_keys_report(&pressed, cells)));
             assert_eq!(ask(3, REP_STANDARD), Some(identifier.clone()));
             assert_eq!(ask(1, REP_KEYBOARD), keyboard.then(|| keyboard_report(&pressed)));
@@ -480,24 +471,64 @@ mod tests {
 
     #[test]
     fn standard_keys() {
-        let mut pressed = [0u8; 256];
-        for code in [2, 9, 10, 17, 19, 80, 87, 88, 119] {
-            pressed[code] = 1;
+        let set = |code: usize, cells: usize| {
+            let mut pressed = [0u8; 256];
+            pressed[code] = 2; // a count, not a bit
+            let r = standard_keys_report(&pressed, cells);
+            assert_eq!((r[0], r.len()), (0x20, 5 + cells.div_ceil(8)));
+            (8..r.len() * 8).filter(|bit| r[bit / 8] & (1 << (bit % 8)) != 0).map(|bit| (bit / 8, bit % 8)).collect::<Vec<_>>()
+        };
+        for (code, at) in [(2, (1, 0)), (9, (1, 7)), (10, (2, 0)), (18, (2, 3)), (19, (2, 4)), (17, (2, 5)), (20, (2, 6))] {
+            assert_eq!((set(code, 20), set(code, 40)), (vec![at], vec![at]), "{code}");
         }
-        pressed[11] = 1; // command 1
-        pressed[15] = 1; // command 5
-        assert_eq!(standard_keys_report(&pressed, 40), [0x20, 0x81, 0b0011_0001, 0x81, 0x01, 0, 0, 0x80, 0b0001_0001, 0]);
-        assert_eq!(standard_keys_report(&[0; 256], 20), [0x20, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(keys_in(Protocol::HumanWare, &pressed, 40).len(), 1 + KEYS_PAYLOAD);
+        // The first and last routing key, commands 1 and 6.
+        for (cells, code, at) in [
+            (20, 80, (3, 0)), (20, 99, (5, 3)), (20, 11, (6, 0)), (20, 16, (6, 5)),
+            (40, 80, (3, 0)), (40, 119, (7, 7)), (40, 11, (8, 0)), (40, 16, (8, 5)),
+        ] {
+            assert_eq!(set(code, cells), [at], "{code} of {cells}");
+        }
+        assert!(set(100, 20).is_empty(), "no such routing key");
+    }
+
+    #[test]
+    fn protocol_of_a_report() {
         assert_eq!(Protocol::of(REP_CELLS), Some(Protocol::HumanWare));
         assert_eq!(Protocol::of(REP_STANDARD), Some(Protocol::Standard));
-        assert_eq!(Protocol::of(0x10), None);
+        assert_eq!(Protocol::of(REP_KEYBOARD), None);
+    }
+
+    #[test]
+    fn reports_are_as_long_as_the_descriptor_says() {
+        for cells in [20, 40] {
+            let d = [&report_descriptor(cells)[..], &KEYBOARD_DESCRIPTOR].concat();
+            let (mut at, mut id, mut size, mut count) = (0, 0, 0, 0);
+            let mut bits = std::collections::BTreeMap::new();
+            while at < d.len() {
+                let n = [0, 1, 2, 4][usize::from(d[at] & 3)];
+                let value = d[at + 1..][..n].iter().rev().fold(0, |v, &b| (v << 8) | usize::from(b));
+                match d[at] & 0xfc {
+                    0x74 => size = value,
+                    0x94 => count = value,
+                    0x84 => id = value as u8,
+                    // Input, output, feature.
+                    tag @ (0x80 | 0x90 | 0xb0) => *bits.entry((tag, id)).or_insert(0) += size * count,
+                    _ => {}
+                }
+                at += 1 + n;
+            }
+            for (kind, id) in [(3, REP_CAPS), (1, REP_KEYS), (1, REP_STANDARD), (3, REP_STANDARD), (1, REP_KEYBOARD), (1, REP_MEDIA)] {
+                let report = requested(kind, id, &[0; 256], cells, true).unwrap();
+                assert_eq!(bits[&(if kind == 1 { 0x80 } else { 0xb0 }, id)], 8 * (report.len() - 1), "{kind} {id:#x}, {cells} cells");
+            }
+            assert_eq!((bits[&(0x90, REP_CELLS)], bits[&(0x90, REP_STANDARD)]), (8 * (3 + cells), 8 * cells));
+        }
     }
 
     #[test]
     fn keymap_lines() {
-        let (map, n) = parse_keymap("# c\n48 9 dot8\n123 255 home\n0 5 x\n5 0 y\n200 3\nbad\n50 10\n");
-        assert_eq!(n, 3);
-        assert_eq!((map[48], map[123], map[50], map[5]), (9, 255, 10, 0));
+        let (map, n) = parse_keymap("# c\n48 9 dot8\n123 255 home\n0 5 x\n5 0 y\n200 3\nbad\n50 10\n127 1\n128 3\n7 256\n#41 2\n");
+        assert_eq!(n, 4);
+        assert_eq!([48, 123, 50, 127, 5, 7, 41].map(|scan| map[scan]), [9, 255, 10, 1, 0, 0, 0]);
     }
 }
