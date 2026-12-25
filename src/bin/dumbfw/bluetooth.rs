@@ -14,7 +14,7 @@ static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
 /// What the main loop and the service share.
 #[derive(Default)]
 pub(super) struct State {
-    /// Whether the chip is on; None without one we know.
+    /// Whether the chip is on; None until `set_up`.
     pub(super) on: Option<bool>,
     /// What a thread is doing with the chip.
     pub(super) busy: Option<ChipWork>,
@@ -75,8 +75,7 @@ fn start_service(chip: &mut Chip) -> Result<(), String> {
     }
 }
 
-/// Who switches the chip: what that does to connections is only told to the user when they
-/// asked for it. Hosts leaving by themselves are always told.
+/// Who switches the chip; see `tells_user`.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum By {
     User,
@@ -91,9 +90,9 @@ pub(super) struct ChipWork {
     by: By,
 }
 
-/// Whether a connection that comes or goes is told: with a sound, and the view, which wakes
-/// the cells. Not when the firmware switches the chip for itself: going into deep sleep that
-/// woke the cells, and power then turned them off instead of on.
+/// Whether a connection that comes or goes is told, with a sound and the view. Not when the
+/// firmware switches the chip: going into deep sleep that woke the cells, and power then turned
+/// them off instead of on.
 fn tells_user(work: Option<ChipWork>) -> bool {
     work.is_none_or(|w| w.by == By::User)
 }
@@ -128,14 +127,18 @@ pub(super) fn set_up(bi40x: bool) {
 
 /// As the user asks, and that is saved. The view goes to USB when it goes off.
 pub(super) fn set(on: bool) {
+    let (busy, done, cue) = if on {
+        (messages::BLUETOOTH_STARTING, messages::BLUETOOTH_ON, sound::Cue::BluetoothOn)
+    } else {
+        (messages::BLUETOOTH_STOPPING, messages::BLUETOOTH_OFF, sound::Cue::BluetoothOff)
+    };
     let mut st = fw().state.lock().unwrap();
     if let Some(text) = st.no_bluetooth() {
         return st.notice(text);
     }
     if st.bluetooth.on == Some(on) {
-        return st.notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
+        return st.notice(done);
     }
-    let busy = if on { messages::BLUETOOTH_STARTING } else { messages::BLUETOOTH_STOPPING };
     with_chip(&mut st, busy, By::User, move || {
         if on {
             message(busy, 60.0);
@@ -148,13 +151,12 @@ pub(super) fn set(on: bool) {
         if !on {
             slots::to_usb();
         }
-        if worked {
-            notice(if on { messages::BLUETOOTH_ON } else { messages::BLUETOOTH_OFF });
-            // Not at the start or around deep sleep.
-            fw().state.lock().unwrap().cues.push(if on { sound::Cue::BluetoothOn } else { sound::Cue::BluetoothOff });
-            wake_main();
-        } else {
-            notice(messages::BLUETOOTH_FAILED);
+        {
+            let mut st = fw().state.lock().unwrap();
+            st.notice(if worked { done } else { messages::BLUETOOTH_FAILED });
+            if worked {
+                st.cues.push(cue); // not at the start or around deep sleep
+            }
         }
         save(settings::BLUETOOTH, |s| s.bluetooth);
     });
@@ -178,7 +180,7 @@ pub(super) fn pair(slot: usize) {
     st.bluetooth.pairing_echo = now() + sound::PAIRING_ECHO;
 }
 
-/// The chip without power, as stock has it in deep sleep; returns whether that worked.
+/// The chip without power, as stock has it in deep sleep; returns whether it was done in time.
 pub(super) fn off_for_sleep() -> bool {
     {
         let mut st = fw().state.lock().unwrap();
@@ -262,15 +264,10 @@ impl Shared {
         }
     }
 
-    /// The protocol a device's keys go out in: the one it used last; HumanWare's until it
-    /// used one.
+    /// The protocol a device's keys go out in: the last it used in this connection,
+    /// HumanWare's before that.
     fn protocol_of(&self, address: &str) -> Protocol {
         self.hosts.slot_of(address).and_then(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
-    }
-
-    /// The keys as a Bluetooth device may know them.
-    fn bluetooth_keys(&self, address: &str) -> [u8; 256] {
-        if self.hosts.active_address() == Some(address) { self.pressed } else { [0; 256] }
     }
 
     /// Why the Bluetooth chip can't be used now.
@@ -320,7 +317,11 @@ impl bthid::Reader for Bluetooth {
     }
 
     fn report(&self, address: &str, kind: u8, id: u8) -> Option<Vec<u8>> {
-        let keys = fw().state.lock().unwrap().bluetooth_keys(address);
+        let keys = {
+            let st = fw().state.lock().unwrap();
+            // Only the device in use knows of keys.
+            if st.hosts.active_address() == Some(address) { st.pressed } else { [0; 256] }
+        };
         let report = hid::requested(kind, id, &keys, cells(), fw().keyboard.is_some());
         if report.is_none() {
             say_seldom!("bluetooth: report {id} of kind {kind} not supported");
@@ -477,6 +478,8 @@ mod tests {
     fn a_device_that_connects_takes_over_only_from_an_idle_slot() {
         let _firmware = firmware();
         with_two_devices();
+        Bluetooth.connected("two", false);
+        assert_eq!(state().hosts.active(), Target::Slot(0), "one that leaves doesn't");
         Bluetooth.connected("two", true);
         assert_eq!(state().hosts.active(), Target::Slot(1));
         assert_eq!((now_shown(), cues()), ("bt2: two".into(), vec![Cue::BluetoothConnected]));
@@ -579,11 +582,28 @@ mod tests {
         wait_for_chip();
         assert_eq!((now_shown(), cues()), (messages::BLUETOOTH_FAILED.into(), vec![]));
         assert!(!state().settings.bluetooth);
+        assert_eq!(state().bluetooth.on, Some(false));
+    }
+
+    #[test]
+    fn switching_off_fails() {
+        let _firmware = firmware();
+        with_two_devices();
+        state().settings.bluetooth = true;
+        set(false); // there is no chip
+        wait_for_chip();
+        let st = state();
+        assert_eq!((st.bluetooth.on, st.settings.bluetooth, st.hosts.active()), (Some(false), false, Target::Usb));
+        drop(st);
+        assert!(cues().is_empty());
     }
 
     #[test]
     fn off_for_deep_sleep() {
         let _firmware = firmware();
+        state().bluetooth.on = Some(false);
+        assert!(off_for_sleep());
+        assert!(!state().bluetooth.after_sleep, "it was off already");
         with_two_devices();
         Bluetooth.connected("one", true);
         for _ in 0..2 {
@@ -604,19 +624,6 @@ mod tests {
     }
 
     #[test]
-    fn switching_off_fails() {
-        let _firmware = firmware();
-        with_two_devices();
-        state().settings.bluetooth = true;
-        set(false); // there is no chip
-        wait_for_chip();
-        let st = state();
-        assert_eq!((st.bluetooth.on, st.settings.bluetooth, st.hosts.active()), (Some(false), false, Target::Usb));
-        drop(st);
-        assert!(cues().is_empty());
-    }
-
-    #[test]
     fn a_stop_that_fails_counts_as_off() {
         let _firmware = firmware();
         with_two_devices();
@@ -624,5 +631,23 @@ mod tests {
         assert!(!switch(false)); // there is no chip
         assert_eq!(state().bluetooth.on, Some(false));
         assert!(!state().hosts.connected(Target::Slot(0)));
+    }
+
+    #[test]
+    fn keys_go_out_in_the_protocol_the_host_used() {
+        const DOT1: u8 = 2;
+        let _firmware = firmware();
+        with_two_devices();
+        Bluetooth.connected("one", true);
+        state().count_key(DOT1, true);
+        Bluetooth.reports();
+        Bluetooth.output("one", true, &[hid::REP_STANDARD]);
+        let pressed = state().pressed;
+        assert_eq!(Bluetooth.reports(), [("one".into(), hid::standard_keys_report(&pressed, cells()))]);
+        // A new link starts again with HumanWare's.
+        Bluetooth.connected("one", false);
+        Bluetooth.connected("one", true);
+        state().count_key(DOT1, true);
+        assert_eq!(Bluetooth.reports()[0].1[0], hid::REP_KEYS);
     }
 }

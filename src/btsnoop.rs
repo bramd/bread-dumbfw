@@ -1,10 +1,9 @@
 //! Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick. What is
-//! typed or read stays out: data keeps only its headers, except channel signalling, and so do
-//! commands and events not known to be safe. Keys, PINs, passkeys and names are blanked;
-//! device addresses become 01:00:00:00:00:00, 02:….
+//! typed or read stays out: data keeps only its headers, except channel signalling. Events not
+//! known to be safe, and commands known to be unsafe, keep only their headers. Keys, PINs, passkeys and
+//! names are blanked; device addresses become 01:00:00:00:00:00, 02:….
 
-use crate::bluez::half as h16;
-use crate::hci::op::READ_ADDRESS;
+use crate::bluez::{half as h16, READ_ADDRESS};
 use std::fs::File;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +30,7 @@ pub fn tracing() -> bool {
 }
 
 const TRACE_MAX: usize = 8 << 20;
-/// btsnoop counts µs from year 0; the time since boot is kept as it is.
+/// 1970 in btsnoop's µs since year 0. The time since boot is added, so a trace starts in 1970.
 const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;
 /// More devices than this get one shared stand-in address.
 const ADDRESSES_MAX: usize = 200;
@@ -47,18 +46,14 @@ pub fn write(path: &str) -> io::Result<()> {
         return Ok(());
     }
     let mut f = File::create(path)?;
-    f.write_all(&header())?;
+    f.write_all(HEADER)?;
     f.write_all(&t.data)?;
     drop(t); // Bluetooth goes on meanwhile
     f.sync_all()
 }
 
-fn header() -> Vec<u8> {
-    let mut h = b"btsnoop\0".to_vec();
-    h.extend(1u32.to_be_bytes());
-    h.extend(2001u32.to_be_bytes());
-    h
-}
+/// Version 1, type 2001: Linux monitor.
+const HEADER: &[u8] = b"btsnoop\0\0\0\0\x01\0\0\x07\xd1";
 
 /// Commands that start with a device's address. A Command Complete that repeats it has it after the status.
 fn has_address(op: u16) -> bool {
@@ -71,7 +66,7 @@ fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
     let at = match opcode {
         2 if p.len() >= 3 && has_address(h16(p, 0)) => 3,
         3 if p.len() >= 2 => match p[0] {
-            0x04 | 0x16 | 0x17 | 0x18 | 0x20 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x3b | 0x3c | 0x3d => 2,
+            0x04 | 0x16..=0x18 | 0x20 | 0x31..=0x35 | 0x3b..=0x3d => 2,
             0x07 | 0x12 | 0x36 => 3,
             0x03 | 0x2c => 5,
             // Command Complete: our own, or the one the command had.
@@ -83,7 +78,7 @@ fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
     (p.len() >= at + 6).then_some(at)
 }
 
-/// Events kept whole: they carry no address, key or name.
+/// Events kept whole: no key or name in them, and an address only in 0x0e (see `address_at`).
 const SAFE_EVENTS: [u8; 20] = [0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38, 0x09, 0x0a];
 
 impl Trace {
@@ -115,8 +110,7 @@ impl Trace {
             3 if p.len() >= 2 => match p[0] {
                 0x07 => keep = keep.min(9),
                 0x18 => blank(p, 8, 24),
-                0x33 => blank(p, 8, 12),
-                0x3b => blank(p, 8, 12),
+                0x33 | 0x3b => blank(p, 8, 12),
                 // Our name read back: the answer's header and status only.
                 0x0e if p.len() >= 6 && h16(p, 3) == 0x0c14 => keep = 6,
                 c if SAFE_EVENTS.contains(&c) || address_at(3, p).is_some() => {}
@@ -245,76 +239,11 @@ mod tests {
     }
 
     #[test]
-    fn ssp_numeric_comparison_passkey_is_blankable() {
+    fn a_later_fragment_keeps_no_text() {
+        // Its text looks like the signalling channel's header.
         let mut t = Trace::new();
-        // User Confirmation Request (0x33) and its sibling User Passkey Notification
-        // (0x3b) both carry a 4-byte passkey after the BD_ADDR, at packet bytes 8..12.
-        // 123456, as the fake chip sends it (vm/fakechip.c).
-        let passkey: [u8; 4] = 123_456u32.to_le_bytes();
-        let mut confirm = vec![0x33, 10];
-        confirm.extend(ADDRESS);
-        confirm.extend(passkey);
-        t.add(3, 0, &confirm, 1);
-        let mut notify = vec![0x3b, 10];
-        notify.extend(ADDRESS);
-        notify.extend(passkey);
-        t.add(3, 0, &notify, 2);
-        // Neither event leaves the passkey in the trace, yet both are kept whole
-        // (header and BD_ADDR slot) with the address replaced by the stand-in.
-        assert!(!contains(&t.data, &passkey), "SSP passkey survived scrubbing");
-        assert!(!contains(&t.data, &ADDRESS));
-        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
-    }
-
-    #[test]
-    fn the_trace_is_btsnoop() {
-        assert_eq!(header(), [b"btsnoop\0".as_slice(), &[0, 0, 0, 1], &[0, 0, 0x07, 0xd1]].concat());
-        let mut t = Trace::new();
-        t.add(5, 3, &acl(0x40, &[1, 2, 3, 4]), 1_500_000);
-        // Original length 12, kept 8, flags: index 3, opcode 5, no drops, time.
-        assert_eq!(&t.data[..16], &[0, 0, 0, 12, 0, 0, 0, 8, 0, 3, 0, 5, 0, 0, 0, 0]);
-        assert_eq!(u64::from_be_bytes(t.data[16..24].try_into().unwrap()), BTSNOOP_EPOCH + 1_500_000);
-        assert_eq!(t.data.len(), 24 + 8);
-        // Nothing for other kinds, or nothing at all.
-        t.add(0, 3, &[1, 2, 3], 0);
-        t.add(3, 3, &[], 0);
-        assert_eq!(t.data.len(), 32);
-    }
-
-    #[test]
-    fn the_trace_stops_when_full() {
-        let mut t = Trace::new();
-        let signal = acl(1, &vec![0; 1000]);
-        while !t.full {
-            t.add(5, 0, &signal, 0);
-        }
-        assert!(t.data.len() <= TRACE_MAX);
-    }
-
-    #[test]
-    fn a_crowd_of_devices_leaves_no_address() {
-        let mut t = Trace::new();
-        let asks = |n: u16| [&[0x04, 10, n as u8, (n >> 8) as u8][..], &[0x77; 4], &[0, 0, 0, 1]].concat();
-        for n in 0..=ADDRESSES_MAX as u16 {
-            t.add(3, 0, &asks(n), 0);
-        }
-        assert_eq!(t.addresses.len(), ADDRESSES_MAX);
-        assert!(!contains(&t.data, &[0x77; 4]));
-        assert!(contains(&t.data, &[0xff, 0, 0, 0, 0, 0]));
-    }
-
-    #[test]
-    fn written_with_its_header_once_there_is_something() {
-        let path = std::env::temp_dir().join(format!("dumbfw-btsnoop-{}", std::process::id()));
-        let path = path.to_str().unwrap();
-        write(path).unwrap();
-        assert!(!std::path::Path::new(path).exists());
-        record(3, 0, &[0x05, 4, 0, 1, 0, 0x13], 0);
-        write(path).unwrap();
-        let file = std::fs::read(path).unwrap();
-        std::fs::remove_file(path).unwrap();
-        assert!(file.starts_with(&header()));
-        assert!(file.ends_with(&[0x05, 4, 0, 1, 0, 0x13]));
+        t.add(5, 0, b"\x01\x10\x08\x00ab\x01\x00text", 0);
+        assert_eq!(t.data[24..], [1, 0x10, 8, 0]);
     }
 
     #[test]
@@ -341,5 +270,63 @@ mod tests {
             let hidden = [before, &[1, 0, 0, 0, 0, 0], between, &[0; 16][..secret]].concat();
             assert_eq!(t.data[24..], hidden, "{before:x?}");
         }
+    }
+
+    #[test]
+    fn the_trace_is_btsnoop() {
+        // Version 1, type 2001.
+        assert_eq!(HEADER, [&b"btsnoop\0"[..], &1u32.to_be_bytes(), &2001u32.to_be_bytes()].concat());
+        let mut t = Trace::new();
+        t.add(5, 3, &acl(0x40, &[1, 2, 3, 4]), 1_500_000);
+        // Original length 12, kept 8, flags: index 3, opcode 5, no drops, time.
+        assert_eq!(&t.data[..16], &[0, 0, 0, 12, 0, 0, 0, 8, 0, 3, 0, 5, 0, 0, 0, 0]);
+        assert_eq!(u64::from_be_bytes(t.data[16..24].try_into().unwrap()), BTSNOOP_EPOCH + 1_500_000);
+        assert_eq!(t.data.len(), 24 + 8);
+        // Nothing for other kinds, or nothing at all.
+        t.add(0, 3, &[1, 2, 3], 0);
+        t.add(3, 3, &[], 0);
+        assert_eq!(t.data.len(), 32);
+    }
+
+    #[test]
+    fn the_trace_stops_when_full() {
+        let mut t = Trace::new();
+        let signal = acl(1, &vec![0; 1000]);
+        while !t.full {
+            t.add(5, 0, &signal, 0);
+        }
+        assert!(t.data.len() <= TRACE_MAX);
+        // Nor one that would still fit: no gap in the trace.
+        let len = t.data.len();
+        t.add(3, 0, &[0x05, 4, 0, 1, 0, 0x13], 0);
+        assert_eq!(t.data.len(), len);
+    }
+
+    #[test]
+    fn a_crowd_of_devices_leaves_no_address() {
+        let mut t = Trace::new();
+        let asks = |n: u16| [&[0x04, 10, n as u8, (n >> 8) as u8][..], &[0x77; 4], &[0, 0, 0, 1]].concat();
+        for n in 0..=ADDRESSES_MAX as u16 {
+            t.add(3, 0, &asks(n), 0);
+        }
+        // One more, in the answer to a Link Key Request Reply.
+        t.add(3, 0, &[0x0e, 10, 1, 0x0b, 0x04, 0, 0xfe, 0xfe, 0x77, 0x77, 0x77, 0x77], 0);
+        assert_eq!(t.addresses.len(), ADDRESSES_MAX);
+        assert!(!contains(&t.data, &[0x77; 4]));
+        assert!(contains(&t.data, &[0xff, 0, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn written_with_its_header_once_there_is_something() {
+        let path = std::env::temp_dir().join(format!("dumbfw-btsnoop-{}", std::process::id()));
+        let path = path.to_str().unwrap();
+        write(path).unwrap();
+        assert!(!std::path::Path::new(path).exists());
+        record(3, 0, &[0x05, 4, 0, 1, 0, 0x13], 0);
+        write(path).unwrap();
+        let file = std::fs::read(path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(file.starts_with(HEADER));
+        assert!(file.ends_with(&[0x05, 4, 0, 1, 0, 0x13]));
     }
 }

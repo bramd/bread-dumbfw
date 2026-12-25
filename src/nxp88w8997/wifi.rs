@@ -2,7 +2,7 @@
 //! Has the chip's WiFi half sleep.
 
 use super::firmware::status;
-use super::sdio::{poll, reg, Sdio, CMD_ANSWERED, CMD_PORT};
+use super::sdio::{poll, reg, Sdio, CMD_PORT};
 use std::time::{Duration, Instant};
 
 /// lrdmwl's host_int_enable: data and command port, both ways.
@@ -10,47 +10,42 @@ const INT_ALL: u8 = 0xc3;
 const TYPE_CMD: u16 = 1;
 const TYPE_EVENT: u16 = 3;
 const CMD_DEEPSLEEP: u16 = 0x1209;
-const CMD_ANSWER: u16 = 0x8000;
+const DEEPSLEEP_ANSWER: u16 = CMD_DEEPSLEEP | 0x8000;
 /// Events read before a command's answer, at most.
 const EVENTS_MAX: usize = 8;
 
-/// WiFi is never used, but its firmware runs once loaded. This sends it the command
-/// Laird's driver sends a second after WiFi falls idle: deep sleep (lrdmwl's
-/// HOSTCMD_CMD_DEEPSLEEP). Bluetooth goes on, over the serial port. Gives the firmware's
-/// result, 0 when it took the command.
+/// Sends WiFi's half of the firmware to deep sleep, as Laird's driver (lrdmwl,
+/// HOSTCMD_CMD_DEEPSLEEP) does a second after WiFi falls idle. Bluetooth goes on, over the
+/// serial port. Gives the firmware's result, 0 when it took the command.
 pub fn deep_sleep(sdio: &mut dyn Sdio) -> Result<u16, String> {
-    // The firmware only reports an answer through a status bit the host allows, as
-    // lrdmwl does before its first command; taken back afterwards, so nothing is pending.
+    // As lrdmwl does before its first command: the firmware only reports an answer the host
+    // allows. Taken back afterwards, so nothing is pending.
     sdio.write(reg::INT_MASK, INT_ALL).map_err(|e| format!("mask: {e}"))?;
-    let result = command(sdio, CMD_DEEPSLEEP, &[1]);
+    let result = command(sdio);
     let _ = sdio.write(reg::INT_MASK, 0);
     result
 }
 
-/// Sends a command to WiFi's firmware and waits for its answer: the firmware's result.
-fn command(sdio: &mut dyn Sdio, code: u16, body: &[u8]) -> Result<u16, String> {
-    // A status left over from the boot loader: read once, which clears it.
+/// Sends the command and waits for its answer: the firmware's result.
+fn command(sdio: &mut dyn Sdio) -> Result<u16, String> {
+    // Reading clears what the boot loader left, so that the log has only this command's bits.
     sdio.read(reg::INT_STATUS).map_err(|e| format!("status: {e}"))?;
-    // A 4-byte SDIO header (whole length, type), then the command: code, length, sequence
-    // number, MAC id, result, and its one byte, 1 = enter.
-    let mut block = vec![0u8; 256];
-    block[0..2].copy_from_slice(&256u16.to_le_bytes());
-    block[2..4].copy_from_slice(&TYPE_CMD.to_le_bytes());
-    block[4..6].copy_from_slice(&code.to_le_bytes());
-    block[6..8].copy_from_slice(&(8 + body.len() as u16).to_le_bytes());
-    block[8] = 1;
-    block[12..12 + body.len()].copy_from_slice(body);
+    // The SDIO header (whole length, type), then the command: code, length, sequence number
+    // and MAC id, result, 1 = enter.
+    let mut block = [0u8; 256];
+    for (to, word) in block.chunks_exact_mut(2).zip([256, TYPE_CMD, CMD_DEEPSLEEP, 9, 1, 0, 1]) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
     sdio.send(CMD_PORT, &block).map_err(|e| format!("sending: {e}"))?;
     let begin = Instant::now();
     let mut events = 0;
     loop {
-        // The length too: an answer whose status bit was missed still has one.
+        // The length tells, not the status bit, which can be missed.
         let mut seen = 0u8;
         let waited = poll("answer", Duration::from_secs(2).saturating_sub(begin.elapsed()), || {
-            let status = sdio.read(reg::INT_STATUS)?;
+            seen |= sdio.read(reg::INT_STATUS)?;
             let len = u16::from_le_bytes([sdio.read(reg::CMD_LEN_0)?, sdio.read(reg::CMD_LEN_1)?]) as usize;
-            seen |= status;
-            Ok((status & CMD_ANSWERED != 0 || len > 0).then_some(len))
+            Ok((len > 0).then_some(len))
         });
         let len = waited.map_err(|e| {
             let card = sdio.read(reg::CARD_STATUS).map_or("?".into(), |c| format!("{c:02x}"));
@@ -63,10 +58,10 @@ fn command(sdio: &mut dyn Sdio, code: u16, body: &[u8]) -> Result<u16, String> {
         sdio.recv(CMD_PORT, &mut answer).map_err(|e| format!("reading the answer: {e}"))?;
         let word = |at: usize| u16::from_le_bytes([answer[at], answer[at + 1]]);
         match (word(2), word(4)) {
-            (TYPE_CMD, answered) if answered == code | CMD_ANSWER => return Ok(word(10)),
+            (TYPE_CMD, DEEPSLEEP_ANSWER) => return Ok(word(10)),
             // An event the firmware had waiting; the answer comes after it. Not forever:
             // the same event read again and again would keep Bluetooth from starting.
-            (TYPE_EVENT, _) if events < EVENTS_MAX && begin.elapsed() < Duration::from_secs(2) => events += 1,
+            (TYPE_EVENT, _) if events < EVENTS_MAX => events += 1,
             (TYPE_EVENT, _) => return Err(format!("only events, {} of them", events + 1)),
             (kind, code) => return Err(format!("unexpected answer: type {kind}, code {code:04x}")),
         }
@@ -87,7 +82,7 @@ mod tests {
     }
 
     #[test]
-    fn wifi_deep_sleep_after_an_event() {
+    fn wifi_deep_sleep() {
         let mut chip = SdioRom { answers: vec![answer(TYPE_EVENT, 5, 0), answer(TYPE_CMD, 0x9209, 0)], ..Default::default() };
         assert_eq!(deep_sleep(&mut chip), Ok(0));
         let c = &chip.commands[0];
@@ -102,5 +97,17 @@ mod tests {
         let mut chatty = SdioRom { answers: vec![answer(TYPE_EVENT, 5, 0); EVENTS_MAX + 2], ..Default::default() };
         assert_eq!(deep_sleep(&mut chatty), Err(format!("only events, {} of them", EVENTS_MAX + 1)));
         assert_eq!(chatty.regs[&reg::INT_MASK], 0);
+    }
+
+    #[test]
+    fn wifi_answers_that_make_no_sense() {
+        for (wrong, error) in [
+            (answer(TYPE_CMD, 0x9210, 0), "unexpected answer: type 1, code 9210"),
+            (vec![0; 11], "answer of 11 bytes"),
+            (vec![0; 4097], "answer of 4097 bytes"),
+        ] {
+            let mut chip = SdioRom { answers: vec![wrong], ..Default::default() };
+            assert_eq!(deep_sleep(&mut chip), Err(error.into()));
+        }
     }
 }

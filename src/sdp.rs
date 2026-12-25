@@ -84,7 +84,7 @@ impl Services {
             (0x0006, List(vec![U16(0x656e), U16(0x006a), U16(0x0100)])), // English, UTF-8
             (0x0009, List(vec![List(vec![Uuid(HID_SERVICE), U16(0x0100)])])),
             (0x000d, List(vec![channel(hid::PSM_INTERRUPT)])),
-            // NVDA looks for these two names.
+            // Name, description and provider. NVDA goes by the name.
             (0x0100, text(product)),
             (0x0101, text("Humanware")),
             (0x0102, text("Humanware")),
@@ -123,14 +123,17 @@ impl Services {
     /// The answer to a request, of at most `mtu` bytes. None if there is nothing to answer.
     pub fn answer(&self, request: &[u8], mtu: usize) -> Option<Vec<u8>> {
         let &[kind, t0, t1, _, _, ref params @ ..] = request else { return None };
-        let (kind, body) = self.body(kind, params, mtu).unwrap_or_else(|error| (0x01, vec![0, error]));
+        let (kind, body) = match self.body(kind, params, mtu) {
+            Ok(body) => (kind + 1, body), // each answer's kind follows its request's
+            Err(error) => (0x01, vec![0, error]),
+        };
         let mut answer = vec![kind, t0, t1];
         answer.extend((body.len() as u16).to_be_bytes());
         answer.extend(body);
         Some(answer)
     }
 
-    fn body(&self, kind: u8, params: &[u8], mtu: usize) -> Result<(u8, Vec<u8>), u8> {
+    fn body(&self, kind: u8, params: &[u8], mtu: usize) -> Result<Vec<u8>, u8> {
         let mut r = Reader(params);
         match kind {
             0x02 => {
@@ -141,14 +144,14 @@ impl Services {
                 let mut body = [count, count].concat();
                 found.iter().for_each(|h| body.extend(h.to_be_bytes()));
                 body.push(0);
-                Ok((0x03, body))
+                Ok(body)
             }
             0x04 => {
                 let wanted = r.number(4).ok_or(BAD_REQUEST)?;
                 let max = r.number(2).ok_or(BAD_REQUEST)? as usize;
                 let ranges = r.ranges().ok_or(BAD_REQUEST)?;
                 let record = self.0.iter().find(|rec| handle(rec) == wanted).ok_or(BAD_HANDLE)?;
-                part(0x05, &attributes(record, &ranges), max, mtu, r.0)
+                part(&attributes(record, &ranges), max, mtu, r.0)
             }
             0x06 => {
                 let uuids = r.uuids().ok_or(BAD_REQUEST)?;
@@ -157,7 +160,7 @@ impl Services {
                 let records: Vec<u8> = self.find(&uuids).flat_map(|rec| attributes(rec, &ranges)).collect();
                 let mut all = Vec::new();
                 put_long(&mut all, 0x35, &records);
-                part(0x07, &all, max, mtu, r.0)
+                part(&all, max, mtu, r.0)
             }
             _ => Err(BAD_REQUEST),
         }
@@ -190,13 +193,13 @@ fn attributes(record: &Record, ranges: &[(u16, u16)]) -> Vec<u8> {
 
 /// The part of a long answer that fits, and where the next one starts. The host sends that
 /// back to us, so nothing has to be remembered.
-fn part(kind: u8, all: &[u8], max: usize, mtu: usize, continuation: &[u8]) -> Result<(u8, Vec<u8>), u8> {
+fn part(all: &[u8], max: usize, mtu: usize, continuation: &[u8]) -> Result<Vec<u8>, u8> {
     let start = match *continuation {
         [0, ..] => 0,
         [2, a, b, ..] => u16::from_be_bytes([a, b]) as usize,
         _ => return Err(BAD_CONTINUATION),
     };
-    if start > 0 && start >= all.len() {
+    if start >= all.len() {
         return Err(BAD_CONTINUATION);
     }
     // Header 5, length 2, continuation 3.
@@ -209,14 +212,14 @@ fn part(kind: u8, all: &[u8], max: usize, mtu: usize, continuation: &[u8]) -> Re
     } else {
         body.push(0);
     }
-    Ok((kind, body))
+    Ok(body)
 }
 
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, tail) = (self.0.get(..n)?, self.0.get(n..)?);
+        let (head, tail) = self.0.split_at_checked(n)?;
         self.0 = tail;
         Some(head)
     }
@@ -351,7 +354,29 @@ mod tests {
         for bad in [&[0x06, 0, 1, 0, 0][..], &[0x06, 0, 1, 0, 3, 0x35, 200, 1], &[0x09, 0, 1, 0, 0], &[0x02, 0, 1, 0, 5, 0x35, 0, 0, 9, 0]] {
             assert_eq!(services().answer(bad, 672).unwrap(), [0x01, 0, 1, 0, 2, 0, 3]);
         }
-        let past_the_end = [0x04, 0, 2, 0, 14, 0, 1, 0, 1, 0, 100, 0x35, 3, 0x09, 2, 5, 2, 0xff, 0xff];
+        let past_the_end = [0x04, 0, 2, 0, 14, 0, 1, 0, 1, 0, 100, 0x35, 3, 0x09, 2, 5, 2, 0, 7];
         assert_eq!(services().answer(&past_the_end, 672).unwrap()[..7], [0x01, 0, 2, 0, 2, 0, 5]);
+    }
+
+    #[test]
+    fn several_uuids_and_records() {
+        // A record must have all of them: HID with L2CAP is one, HID with device ID none.
+        let count = |uuid: u16| {
+            let [high, low] = uuid.to_be_bytes();
+            let request = [0x02, 0, 1, 0, 11, 0x35, 6, 0x19, 0x11, 0x24, 0x19, high, low, 0, 9, 0];
+            services().answer(&request, 672).unwrap()[5..7].to_vec()
+        };
+        assert_eq!(count(L2CAP), [0, 1]);
+        assert_eq!(count(DEVICE_ID), [0, 0]);
+        // HID as 32 bits, in a list with a long length.
+        let request = [0x02, 0, 1, 0, 11, 0x36, 0, 5, 0x1a, 0, 0, 0x11, 0x24, 0, 9, 0];
+        assert_eq!(services().answer(&request, 672).unwrap()[5..7], [0, 1]);
+        // Attribute 0 (a range of one) and one that is not there, of both public records.
+        let request = [0x06, 0, 1, 0, 18, 0x35, 3, 0x19, 0x10, 0x02, 0, 100, 0x35, 8, 0x0a, 0, 0, 0, 0, 0x09, 0xff, 0xff, 0];
+        let mut answer = vec![0x07, 0, 1, 0, 25, 0, 22, 0x35, 20];
+        answer.extend([0x35, 8, 0x09, 0, 0, 0x0a, 0, 1, 0, 0]);
+        answer.extend([0x35, 8, 0x09, 0, 0, 0x0a, 0, 1, 0, 1]);
+        answer.push(0);
+        assert_eq!(services().answer(&request, 672).unwrap(), answer);
     }
 }

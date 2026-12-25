@@ -12,14 +12,16 @@ use sdio::{poll, reg, Radio, Sdio as _};
 use std::time::{Duration, Instant};
 
 pub mod firmware;
-pub mod sdio;
+mod sdio;
 mod wifi;
 
 /// Laird's firmware, put in the image by device/build.sh.
 const FIRMWARE: &str = "/etc/dumbfw/bluetooth.bin";
 
+/// Attaches or detaches the chip's SDIO controller, so that the kernel looks for the chip
+/// again. The eMMC has another one.
 fn bind_sdio(on: bool) {
-    if let Err(e) = sdio::bind_sdio(on) {
+    if let Err(e) = sys::bind("atmel_mci", "f8000000.mmc", on) {
         say!("bluetooth: sdio controller: {e}");
     }
 }
@@ -60,11 +62,10 @@ impl Module for Nxp88w8997 {
         let loaded = firmware::load(&mut sdio, &image)?;
         say!("bluetooth: firmware runs, {loaded:?}");
         let late = hci::reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
-        // WiFi is never used: its half of the firmware sleeps from now on. Without the SDIO
-        // side (unbound next) nothing wakes it. Sent only once both halves are up: the
-        // firmware status said ready (WiFi, in `firmware::load`) and Bluetooth answered its
-        // reset. Tested on the reader: asleep within a millisecond at every start. If it
-        // fails, Bluetooth still comes on: no answer costs at most 2 s, and the log says why.
+        // WiFi is never used: its half of the firmware sleeps from here on, and without the SDIO
+        // side (unbound next) nothing wakes it. Only once both halves are up: `firmware::load`
+        // saw WiFi ready, and Bluetooth answered its reset. Measured: asleep within 1 ms at
+        // every start. If it fails, Bluetooth still comes on, at most 2 s later.
         let asleep = Instant::now();
         match wifi::deep_sleep(&mut sdio) {
             Ok(0) => say!("bluetooth: wifi asleep after {} ms", asleep.elapsed().as_millis()),

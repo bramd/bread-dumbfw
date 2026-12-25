@@ -35,10 +35,12 @@ const CALL_AFTER: [Duration; 4] =
 const AFTER_PAIRING: Duration = Duration::from_secs(15);
 /// For a device that opened one channel, or that we are connecting to.
 const SLOW: Duration = Duration::from_secs(20);
-/// Service searches at a time: anyone in range may ask, without pairing. The oldest goes
-/// when there are more, and one that asks nothing for a while.
+/// Service searches at a time: anyone in range may ask, without pairing. One that asks nothing
+/// for a while goes.
 const ASKERS: usize = 4;
 const ASKER_IDLE: Duration = Duration::from_secs(5);
+/// One quiet for this long may make room for a newer one.
+const ASKER_QUIET: Duration = Duration::from_secs(1);
 /// After a failed accept, as when out of file descriptors, the listeners rest this long.
 const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 const SENT_AWAY: Duration = Duration::from_secs(60);
@@ -49,8 +51,6 @@ const MGMT_ERRORS: u32 = 5;
 /// Shunned devices kept in mind; the one we want waits at least this long.
 const SHUNNED: usize = 16;
 const SHUNNED_TARGET: Duration = Duration::from_secs(1);
-/// An SDP channel that may make room for a newer one.
-const ASKER_QUIET: Duration = Duration::from_secs(1);
 
 #[derive(PartialEq)]
 pub struct Wanted {
@@ -167,6 +167,14 @@ impl Client {
     fn new(address: String, control: File, stage: Stage) -> Client {
         Client { address, control, stage, since: Instant::now(), to_control: Outbox::default(), to_interrupt: Outbox::default(), told_up: false, handle: None }
     }
+
+    fn opening(&self) -> bool {
+        matches!(self.stage, Stage::OpeningControl | Stage::OpeningInterrupt(_))
+    }
+
+    fn is_up(&self) -> bool {
+        matches!(self.stage, Stage::Up(_))
+    }
 }
 
 /// An SDP channel: who, when it last asked something, and its answers still to go.
@@ -207,8 +215,10 @@ struct Outbox {
 }
 
 /// How long a channel may take nothing before the device is dropped: time enough to renew
-/// encryption. And how much may wait for it.
+/// encryption.
 const STUCK: Duration = Duration::from_secs(1);
+/// Packets that may wait for a channel that takes nothing.
+const WAITING: usize = 64;
 /// While channels open, devices ask or output waits: how often the thread looks, as their
 /// own timers are not counted.
 const BUSY_WAIT: Duration = Duration::from_millis(250);
@@ -219,7 +229,6 @@ fn until_beat() -> Duration {
     // A millisecond after it, so that the beat has passed when it wakes.
     Duration::from_secs_f64(crate::next_beat(now, crate::BEAT) - now) + Duration::from_millis(1)
 }
-const WAITING: usize = 64;
 
 impl Outbox {
     fn push(&mut self, packet: Vec<u8>) {
@@ -303,8 +312,8 @@ struct Session {
     control: Listener,
     interrupt: Listener,
     askers: Vec<Asker>,
-    /// What the chip says and knows about links, logged, to see what makes keys and
-    /// braille slow with two devices.
+    /// The chip's link events: logged, and how we learn that a link was made, timed out or failed
+    /// the key check.
     links: Option<linklog::LinkLog>,
     tuning: Option<bluez::LinkTuning>,
     /// Links tuned.
@@ -404,14 +413,20 @@ impl Session {
         }
         let mut hid = vec![0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0, 0, 0, 0, 0];
         hid[12..14].copy_from_slice(&sdp::HID_SERVICE.to_le_bytes());
-        let ours = [
+        const NO_INPUT_OUTPUT: u8 = 3; // pairing without comparing numbers
+        let setup = [
+            ("simple pairing", op::SET_SIMPLE_PAIRING, vec![1]),
+            ("secure connections", op::SET_SECURE_CONNECTIONS, vec![1]),
+            ("not pairing", op::SET_BONDABLE, vec![0]),
+            ("io capability", op::SET_IO_CAPABILITY, vec![NO_INPUT_OUTPUT]),
+            ("name", op::SET_NAME, bluez::name_params(&visible_name(product))),
             ("no services", op::REMOVE_UUID, vec![0; 16]), // of the last time
             ("service", op::ADD_UUID, hid),
             ("class", op::SET_CLASS, bluez::CLASS_KEYBOARD.to_vec()),
             ("keys", op::LOAD_LINK_KEYS, key_params(&wanted.keys)),
             ("connectable", op::SET_CONNECTABLE, vec![1]),
         ];
-        for (what, opcode, params) in bluez::peripheral_setup(&visible_name(product)).into_iter().chain(ours) {
+        for (what, opcode, params) in setup {
             if let Err(e) = mgmt.command(opcode, &params) {
                 // Without the others, something still works.
                 if matches!(opcode, op::LOAD_LINK_KEYS | op::SET_CONNECTABLE | op::SET_BONDABLE) {
@@ -508,10 +523,8 @@ impl Session {
         }
     }
 
-    /// False when it failed: that is logged, seldom because some are tried again and again.
-    /// Command failures count toward the give-up threshold, as a dead or wedged chip fails
-    /// here — with a management status error or the "no answer from the kernel" timeout —
-    /// while its management socket stays readable-clean.
+    /// False when it failed: logged seldom, as some are tried again and again. Counts toward
+    /// giving up: a hung chip fails here, while its management socket still reads well.
     fn command(&mut self, what: &str, opcode: u16, params: &[u8]) -> bool {
         let result = self.mgmt.command(opcode, params);
         match &result {
@@ -600,7 +613,7 @@ impl Session {
                 self.call(Calls::at_once(&t, now));
             }
             let calls = &self.calls;
-            self.clients.retain(|c| !matches!(c.stage, Stage::OpeningControl | Stage::OpeningInterrupt(_)) || calls.iter().any(|k| k.address == c.address));
+            self.clients.retain(|c| !c.opening() || calls.iter().any(|k| k.address == c.address));
         }
         if wanted.presses != self.presses {
             self.presses = wanted.presses;
@@ -618,7 +631,7 @@ impl Session {
             keys.iter().any(|k| k.0 == c.address) && !done
         });
         // One at a time: the chip pages one device anyway.
-        if self.clients.iter().any(|c| matches!(c.stage, Stage::OpeningControl | Stage::OpeningInterrupt(_))) {
+        if self.clients.iter().any(Client::opening) {
             return;
         }
         let (clients, reader, target) = (&self.clients, &self.reader, self.target.as_deref());
@@ -652,18 +665,14 @@ impl Session {
         let idle = nobody && self.links.is_some() && self.clients.is_empty() && self.askers.is_empty() && self.known_links.is_empty();
         if !idle {
             self.nobody_since = None;
-            self.reachable();
+            if self.unreachable && self.switch_connectable(true) {
+                say_seldom!("bluetooth: connectable again");
+            }
             return;
         }
         let since = *self.nobody_since.get_or_insert_with(Instant::now);
         if !self.unreachable && since.elapsed() >= UNREACHABLE_AFTER && self.switch_connectable(false) {
             say("bluetooth: no slots: not connectable");
-        }
-    }
-
-    fn reachable(&mut self) {
-        if self.unreachable && self.switch_connectable(true) {
-            say_seldom!("bluetooth: connectable again");
         }
     }
 
@@ -774,7 +783,7 @@ impl Session {
     /// firmware come through `wake`. `looked`: from when on the timers were looked at.
     fn until_next(&self, looked: Instant) -> Duration {
         let busy = !self.askers.is_empty()
-            || self.clients.iter().any(|c| !matches!(c.stage, Stage::Up(_)) || c.to_control.waiting() || c.to_interrupt.waiting());
+            || self.clients.iter().any(|c| !c.is_up() || c.to_control.waiting() || c.to_interrupt.waiting());
         if busy {
             return BUSY_WAIT;
         }
@@ -792,11 +801,9 @@ impl Session {
     fn send(&mut self) {
         for (address, report) in self.reader.reports() {
             let Some(i) = self.client(&address) else { continue };
-            // The report is already off the queue, so don't drop it. When `told_up` is set
-            // (silent replacement, before the interrupt channel is up), park it in
-            // `to_interrupt` until `flush` sends it. On first connect `told_up` is unset and
-            // `up()` resyncs via `connected(true)`, so we don't park.
-            if matches!(self.clients[i].stage, Stage::Up(_)) || self.clients[i].told_up {
+            // A device that connects again (told_up) gets these once its new channel is up. On a
+            // first connection `connected` has the firmware start afresh, so they are left out.
+            if self.clients[i].is_up() || self.clients[i].told_up {
                 self.clients[i].to_interrupt.push([&[0xa1], &report[..]].concat());
             }
         }
@@ -853,11 +860,12 @@ impl Session {
         }
     }
 
-    /// Logs what the chip says about links: news at once, answers to `diagnose` together.
+    /// What the chip says about links: acts on it and logs it, news at once, answers to
+    /// `diagnose` together.
     fn link_events(&mut self) {
-        let Some(links) = &self.links else { return };
+        let Some(links) = &mut self.links else { return };
         let mut notes = Vec::new();
-        while let Some(note) = links.next() {
+        while let Some(note) = links.next_note() {
             notes.push(note);
         }
         let signals = self.monitor.as_mut().map(|m| m.read()).unwrap_or_default();
@@ -949,7 +957,7 @@ impl Session {
     /// Each link of ours, once it is up: what keeps a second device from slowing the first.
     fn tune(&mut self) {
         let Some(tuning) = &self.tuning else { return };
-        let handles: Vec<u16> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| c.handle).collect();
+        let handles: Vec<u16> = self.clients.iter().filter_map(|c| c.handle).collect();
         for h in &handles {
             if !self.tuned.contains(h) {
                 tuning.link(*h);
@@ -967,7 +975,7 @@ impl Session {
             say!("bluetooth: {line}");
         }
         let Some(links) = &self.links else { return };
-        let up: Vec<(u16, String)> = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).filter_map(|c| Some((c.handle?, self.reader.label(&c.address)))).collect();
+        let up: Vec<(u16, String)> = self.clients.iter().filter_map(|c| Some((c.handle?, self.reader.label(&c.address)))).collect();
         if !self.diagnosis.due(now, &up) {
             return;
         }
@@ -983,7 +991,7 @@ impl Session {
     }
 
     fn next_event(&mut self) -> Option<(u16, Vec<u8>)> {
-        match self.mgmt.event(Duration::ZERO) {
+        match self.mgmt.event() {
             Ok(Some(event)) => {
                 self.mgmt_errors = 0;
                 Some(event)
@@ -1012,7 +1020,6 @@ impl Session {
         let at = (code == ev::NEW_LINK_KEY) as usize;
         let Some(peer) = data.get(at..at + 7) else { return };
         let address = bluez::address_text(peer);
-        let detail = data.get(at + 7).copied().unwrap_or(0);
         match code {
             ev::CONNECTED => {
                 if let Some(name) = data.get(13..).and_then(bluez::name_in) {
@@ -1049,7 +1056,7 @@ impl Session {
             }
             // Failed key checks on our links are logged from the chip's event.
             ev::PAIRING_FAILED if self.known_links.iter().any(|l| l.1 == address) => {}
-            ev::PAIRING_FAILED => say_seldom!("bluetooth: pairing with {} failed, status {detail:02x}", self.reader.label(&address)),
+            ev::PAIRING_FAILED => say_seldom!("bluetooth: pairing with {} failed, status {:02x}", self.reader.label(&address), data.get(7).copied().unwrap_or(0)),
             // The link's end and its reason are logged from the chip's own event.
             ev::DISCONNECTED => self.names.retain(|n| n.0 != address),
             _ => {}
@@ -1062,7 +1069,7 @@ impl Session {
         }
         let mut failed = false;
         let mut next = |l: &Listener| {
-            l.accept(Duration::ZERO).unwrap_or_else(|e| {
+            l.accept().unwrap_or_else(|e| {
                 say_seldom!("bluetooth: accept: {e}");
                 failed = true;
                 None
@@ -1102,14 +1109,14 @@ impl Session {
             }
         }
         if let Some((interrupt, address)) = interrupt {
-            match self.client(&address) {
+            match self.client(&address).filter(|&i| matches!(self.clients[i].stage, Stage::Waiting)) {
+                None => say_seldom!("bluetooth: a second channel without the first: refused"),
                 // Asked again: the device in use may have connected since the first channel.
-                Some(i) if matches!(self.clients[i].stage, Stage::Waiting) && !self.reader.welcome(&address) => {
+                Some(i) if !self.reader.welcome(&address) => {
                     say_seldom!("bluetooth: {} wants to connect: refused, another device is in use", self.reader.label(&address));
                     self.remove(i);
                 }
-                Some(i) if matches!(self.clients[i].stage, Stage::Waiting) => self.up(i, interrupt),
-                _ => say_seldom!("bluetooth: a second channel without the first: refused"),
+                Some(i) => self.up(i, interrupt),
             }
         }
     }
@@ -1122,8 +1129,6 @@ impl Session {
         self.calls.retain(|c| c.address != address);
         // It was there: the next key may call at once.
         self.last_call = None;
-        // Who leads the link and who called: with two devices that once made keys and
-        // braille slow, before every link asked for 10 ms (see diagnose).
         self.diagnosis.soon(Instant::now());
         let role = match bluez::link(self.mgmt.device(), &address) {
             Ok(l) => {
@@ -1142,7 +1147,7 @@ impl Session {
         if !told {
             self.reader.connected(&address, true);
         }
-        while self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_))).count() > CONNECTIONS {
+        while self.clients.iter().filter(|c| c.is_up()).count() > CONNECTIONS {
             let Some(old) = self.victim(&address) else { break };
             let gone = self.remove(old);
             // Also if it keeps another channel open. A device that keeps reconnecting
@@ -1155,14 +1160,14 @@ impl Session {
     /// The one to go when there are too many: one that sits idle before one in use, the
     /// oldest of those; never the newcomer, nor the active slot's (which `keep` says).
     fn victim(&self, newcomer: &str) -> Option<usize> {
-        let up = self.clients.iter().enumerate().filter(|(_, c)| matches!(c.stage, Stage::Up(_)) && c.address != newcomer);
+        let up = self.clients.iter().enumerate().filter(|(_, c)| c.is_up() && c.address != newcomer);
         let (keep, i) = up.map(|(i, c)| (self.reader.keep(&c.address), i)).min()?;
         (keep < 2).then_some(i)
     }
 
     fn serve(&mut self, i: usize) -> Fate {
         let client = &self.clients[i];
-        if !matches!(client.stage, Stage::Up(_)) && client.since.elapsed() > SLOW {
+        if !client.is_up() && client.since.elapsed() > SLOW {
             let address = client.address.clone();
             self.not_reached(&address, "takes too long");
             return Fate::Leaves;
@@ -1289,6 +1294,7 @@ fn wait_until(looked: Instant, now: Instant, most: Duration, deadlines: impl Int
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     /// When each try of a series is made, in seconds from `start`.
     fn tries(mut c: Calls, start: Instant) -> Vec<u64> {
@@ -1334,8 +1340,6 @@ mod tests {
         assert_eq!(wait_until(now, now + s(2), s(10), [Some(now + s(1))]), s(0));
     }
 
-    use super::*;
-
     #[test]
     fn control_channel() {
         let mut written = Vec::new();
@@ -1355,7 +1359,10 @@ mod tests {
         assert_eq!(ask(&[0x51, 5, 1]), send(&[4])); // an input report
         assert_eq!(ask(&[0x52]), send(&[4]));
         assert_eq!(ask(&[0x52, 0x30, 1]), send(&[2]));
-        assert_eq!(written, [(false, vec![5, 1, 0, 1, 0xff]), (true, vec![0x20, 9])]);
+        assert_eq!(ask(&[0x4b, 1, 2]), send(&[0xa3, 1, 2, 3])); // half a size: the whole report
+        assert_eq!((ask(&[0x80]), ask(&[0x90, 0])), (send(&[0xa0, 0]), send(&[0])));
+        assert_eq!(ask(&[0xa2, 5, 1]), Answer::Nothing);
+        assert_eq!(written, [(false, vec![5, 1, 0, 1, 0xff]), (true, vec![0x20, 9]), (false, vec![5, 1])]);
     }
 
     #[test]
@@ -1383,31 +1390,22 @@ mod tests {
         out.push(vec![4; 64]);
         out.stuck = Some(Instant::now() - STUCK - Duration::from_millis(1));
         assert!(out.flush(&f).is_err());
-    }
-
-    #[test]
-    fn wakes_once() {
-        let (read, write) = sys::wake_pipe().unwrap();
-        let ready = || {
-            let mut p = libc::pollfd { fd: read.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            unsafe { libc::poll(&mut p, 1, 0) == 1 }
-        };
-        assert!(!ready());
-        // Also when nobody reads for long.
-        (0..100_000).for_each(|_| drop(sys::raw_write(&write, &[0])));
-        assert!(ready());
-        while sys::raw_read(&read, &mut [0; 4096]).is_ok_and(|n| n > 0) {}
-        assert!(!ready());
+        // Too many wait: at once.
+        let mut out = Outbox::default();
+        (0..WAITING).for_each(|_| out.push(vec![5; 64]));
+        assert!(out.flush(&f).is_ok());
+        out.push(vec![5; 64]);
+        assert!(out.flush(&f).is_err());
     }
 
     #[test]
     fn keys_for_the_kernel() {
-        let key = LinkKey { kind: 7, value: [9; 16], pin_len: 0 };
-        let v = key_params(&[("00:00:5E:00:53:01".into(), key)]);
-        assert_eq!((v.len(), &v[..11]), (3 + 25, &[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..]));
+        let key = LinkKey { kind: 7, value: [9; 16], pin_len: 4 };
+        let good = ("00:00:5E:00:53:01".to_string(), key);
+        let v = key_params(std::slice::from_ref(&good));
+        assert_eq!(v, [&[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..], &[9; 16], &[4]].concat());
         // One the kernel would refuse, with all others, and a debug key: left out.
         let bad = |kind| ("00:00:5E:00:53:02".to_string(), LinkKey { kind, ..key });
-        let v = key_params(&[bad(9), ("00:00:5E:00:53:01".into(), key), bad(DEBUG_KEY)]);
-        assert_eq!((v.len(), v[1]), (3 + 25, 1));
+        assert_eq!(key_params(&[bad(9), good, bad(DEBUG_KEY)]), v);
     }
 }

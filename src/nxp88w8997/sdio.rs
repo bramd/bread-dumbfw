@@ -9,9 +9,8 @@ use std::time::{Duration, Instant};
 pub trait Sdio {
     fn read(&mut self, addr: u32) -> io::Result<u8>;
     fn write(&mut self, addr: u32, value: u8) -> io::Result<()>;
-    /// Whole 256-byte blocks.
+    /// send and recv: whole 256-byte blocks, at most 4096 bytes.
     fn send(&mut self, port: u32, data: &[u8]) -> io::Result<()>;
-    /// Whole 256-byte blocks, from the chip.
     fn recv(&mut self, port: u32, data: &mut [u8]) -> io::Result<()>;
 }
 
@@ -33,12 +32,6 @@ const RADIO_READ: u32 = ioc(3, b'r' as u32, 2, size_of::<RadioReg>());
 const RADIO_WRITE: u32 = ioc(1, b'r' as u32, 3, size_of::<RadioReg>());
 const RADIO_SEND: u32 = ioc(1, b'r' as u32, 4, size_of::<RadioBlock>());
 const RADIO_RECV: u32 = ioc(1, b'r' as u32, 5, size_of::<RadioBlock>());
-
-/// Attaches or detaches the chip's SDIO controller, so that the kernel looks for the chip
-/// again. The eMMC has another one.
-pub fn bind_sdio(on: bool) -> io::Result<()> {
-    crate::sys::bind("atmel_mci", "f8000000.mmc", on)
-}
 
 pub struct Radio(File);
 
@@ -95,15 +88,13 @@ pub mod reg {
 pub(super) const DATA_PORT: u32 = 0x10000;
 /// Commands and their answers, once the firmware runs (Laird's lrdmwl driver, sdio.c).
 pub(super) const CMD_PORT: u32 = DATA_PORT | 0x8000;
-/// In INT_STATUS.
-pub(super) const CMD_ANSWERED: u8 = 0x40;
 
 /// Polls until `check` gives a value. The kernel's tick makes every sleep 10 ms or more,
 /// and the chip is ready far sooner, so this only sleeps once the chip is slow.
 pub(super) fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
     let begin = Instant::now();
     loop {
-        // Looked at before the check, so a slow check still counts once after the deadline.
+        // Taken before the check: the last check always starts after the deadline.
         let waited = begin.elapsed();
         if let Some(v) = check().map_err(|e| format!("{what}: {e}"))? {
             return Ok(v);
@@ -132,6 +123,7 @@ pub(super) mod testing {
         pub sends: usize,
         /// Not ready for more after this many blocks.
         pub refuses_after: Option<usize>,
+        pub fails_at: Option<usize>,
         pub wanted: Vec<usize>,
         /// Answers waiting on the command port.
         pub answers: Vec<Vec<u8>>,
@@ -148,7 +140,7 @@ pub(super) mod testing {
                 reg::WANTED_1 => want.to_le_bytes()[1],
                 reg::FW_STATUS_0 if done => 0xdc,
                 reg::FW_STATUS_1 if done => 0xfe,
-                reg::INT_STATUS => if self.answers.is_empty() { 0 } else { CMD_ANSWERED },
+                reg::INT_STATUS => if self.answers.is_empty() { 0 } else { 0x40 },
                 reg::CMD_LEN_0 => self.answers.first().map_or(0, |a| a.len() as u8),
                 reg::CMD_LEN_1 => self.answers.first().map_or(0, |a| (a.len() >> 8) as u8),
                 _ => self.regs.get(&addr).copied().unwrap_or(0),
@@ -160,11 +152,16 @@ pub(super) mod testing {
         }
         fn send(&mut self, port: u32, data: &[u8]) -> io::Result<()> {
             if port == CMD_PORT {
+                // Without the mask the firmware reports no answer.
+                assert_eq!(self.regs.get(&reg::INT_MASK), Some(&0xc3));
                 self.commands.push(data.to_vec());
                 return Ok(());
             }
             assert_eq!((port, data.len() % 256), (0x10000, 0));
             self.sends += 1;
+            if self.fails_at == Some(self.sends) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             self.erred = self.bad.contains(&self.sends);
             if !self.erred {
                 let want = self.wanted.remove(0);
@@ -200,6 +197,14 @@ mod tests {
         assert_eq!(third, Ok(3));
         let limit = Duration::from_millis(20);
         assert_eq!(poll::<()>("it", limit, || Ok(None)), Err("it: timeout".into()));
-        assert!(poll::<()>("it", limit, || Err(io::ErrorKind::NotFound.into())).unwrap_err().starts_with("it: "));
+        assert_eq!(poll::<()>("it", limit, || Err(io::ErrorKind::NotFound.into())), Err("it: entity not found".into()));
+        // A check that outlasts the deadline gets another one.
+        let mut tries = 0;
+        let second = poll("it", limit, || {
+            tries += 1;
+            std::thread::sleep(limit * 2);
+            Ok((tries == 2).then_some(()))
+        });
+        assert_eq!(second, Ok(()));
     }
 }

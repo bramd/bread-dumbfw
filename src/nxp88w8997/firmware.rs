@@ -3,8 +3,8 @@
 //!
 //! An image is a row of blocks: a 16-byte header (command, address, payload
 //! length, checksum; little-endian) and the payload. The last block has command 4. The
-//! chip's boot loader asks for the pieces by length, and for the same piece again when
-//! the checksum is wrong.
+//! chip's boot loader asks for the pieces by length; with bit 0 set it wants the last piece
+//! again, because the checksum was wrong.
 
 use super::sdio::{poll, reg, Sdio, DATA_PORT};
 use std::io;
@@ -61,7 +61,7 @@ impl Image {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Loaded {
     pub bytes: usize,
     pub pieces: usize,
@@ -191,10 +191,12 @@ mod tests {
         let image = Image::parse(good.clone()).unwrap();
         assert_eq!(image.starts, [0, 16, 32, 2080, 2096, 2196]);
         assert_eq!([image.piece(0), image.piece(16), image.piece(32), image.piece(2196)], [16, 16, 2048, 16]);
-        assert!(Image::parse(good[..good.len() - 1].to_vec()).is_err());
-        assert!(Image::parse(good[..good.len() - 16].to_vec()).is_err());
-        assert!(Image::parse(Vec::new()).is_err());
-        assert!(Image::parse(b"<html>this is not firmware</html>".to_vec()).is_err());
+        let error = |data: &[u8]| Image::parse(data.to_vec()).err().unwrap();
+        assert_eq!(error(&good[..good.len() - 1]), "cut off in the header at 2196");
+        assert_eq!(error(&good[..good.len() - 16]), "no closing block");
+        assert_eq!(error(&good[..2100]), "no firmware block at 2080");
+        assert_eq!(error(&[]), "no closing block");
+        assert_eq!(error(b"<html>this is not firmware</html>"), "no firmware block at 0");
     }
 
     #[test]
@@ -202,11 +204,13 @@ mod tests {
         let data = image_bytes(&[2048, 300], true);
         let image = Image::parse(data.clone()).unwrap();
         let rom = || SdioRom { image: data.clone(), wanted: vec![16, 16, 2048, 16, 300, 16], ..Default::default() };
-        let mut chip = SdioRom { bad: vec![1, 4, 5], ..rom() };
+        // Bits already set in the registers stay.
+        let regs = [reg::CONFIG_2_1, reg::CMD_CONFIG_0, reg::CMD_CONFIG_1, reg::INT_RESET, reg::MISC_CONFIG];
+        let mut chip = SdioRom { bad: vec![1, 4, 5], regs: regs.map(|r| (r, 0x20)).into(), ..rom() };
         let stats = load(&mut chip, &image).unwrap();
         assert_eq!(chip.got, data);
-        assert_eq!((stats.bytes, stats.resent, stats.pieces, stats.odd_lengths), (data.len(), 3, 9, 0));
-        assert_eq!(chip.regs[&reg::MISC_CONFIG], 0x10);
+        assert_eq!((stats.resent, stats.pieces, stats.odd_lengths), (3, 9, 0));
+        assert_eq!(regs.map(|r| chip.regs[&r]), [0x21, 0x24, 0x21, 0xff, 0x30]);
         // Loaders that take a header and its payload in one go work too.
         let mut chip = SdioRom { wanted: vec![16, 2064, 316, 16], ..rom() };
         assert_eq!(load(&mut chip, &image).unwrap().odd_lengths, 2);
@@ -227,6 +231,10 @@ mod tests {
         let mut chip = SdioRom { refuses_after: Some(2), ..rom() };
         assert_eq!(load(&mut chip, &image).unwrap_err(), "ready for data at 32 of 2412: timeout");
         assert_eq!(chip.sends, 2);
+        // A transfer that fails is ended on the chip's side too.
+        let mut chip = SdioRom { fails_at: Some(2), ..rom() };
+        assert!(load(&mut chip, &image).unwrap_err().starts_with("sending at 16 of 2412: "));
+        assert_eq!((chip.sends, chip.regs[&reg::CONFIG]), (2, 0x04));
         let mut chip = SdioRom { wanted: vec![16, 4096], ..rom() };
         assert_eq!(load(&mut chip, &image).unwrap_err(), "chip wants 4096 bytes at 16 of 2412");
     }

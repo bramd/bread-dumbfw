@@ -484,4 +484,19 @@ mod tests {
         assert_eq!(super::BLKROSET, 0x125d);
         assert_eq!([super::HCIUARTSETPROTO, super::HCIUARTGETDEVICE], [0x4004_55c8, 0x8004_55ca]);
     }
+
+    #[test]
+    fn a_wake_pipe_never_blocks() {
+        let (read, write) = super::wake_pipe().unwrap();
+        let ready = || {
+            let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&read), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, 0) == 1 }
+        };
+        assert!(!ready());
+        // Also when nobody reads for long.
+        (0..100_000).for_each(|_| drop(super::raw_write(&write, &[0])));
+        assert!(ready());
+        while super::raw_read(&read, &mut [0; 4096]).is_ok_and(|n| n > 0) {}
+        assert!(!ready());
+    }
 }

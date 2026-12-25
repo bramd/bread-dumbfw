@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: MIT
-//! Bluetooth HCI: the reset that shows a chip answers, straight over its serial port (H4)
-//! before the kernel gets that, and the commands the logs know.
+//! The Bluetooth reset that shows the chip answers, straight over its serial port (H4) before
+//! the kernel gets that.
 
 use crate::uart::Uart;
 use std::time::{Duration, Instant};
-
-/// Command opcodes, group << 10 | command.
-pub mod op {
-    pub const READ_LE_HOST: u16 = 0x0c6c;
-    pub const READ_FEATURES: u16 = 0x1003;
-    pub const READ_BUFFERS: u16 = 0x1005;
-    pub const READ_ADDRESS: u16 = 0x1009;
-}
 
 const RESET: [u8; 4] = [1, 0x03, 0x0c, 0];
 
@@ -32,7 +24,7 @@ pub fn reset(uart: &mut dyn Uart, limit: Duration) -> Result<bool, String> {
             // Only what may be the start of an answer, however much noise comes.
             input.drain(..input.len().saturating_sub(6));
             let mut part = [0u8; 256];
-            let n = uart.read(&mut part, left.as_millis() as u64 + 1).map_err(|e| format!("read: {e}"))?;
+            let n = uart.read(&mut part, left).map_err(|e| format!("read: {e}"))?;
             input.extend_from_slice(&part[..n]);
             if input.windows(7).any(is_done) {
                 return Ok(attempt > 1);
@@ -67,9 +59,9 @@ mod tests {
     }
 
     impl Uart for Canned {
-        fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize> {
+        fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
             if self.out.is_empty() {
-                std::thread::sleep(Duration::from_millis(timeout_ms));
+                std::thread::sleep(timeout);
             }
             let n = self.out.len().min(buf.len()).min(4);
             buf[..n].iter_mut().for_each(|b| *b = self.out.pop_front().unwrap());
@@ -92,7 +84,7 @@ mod tests {
         assert_eq!(reset(&mut port, limit), Ok(false));
         let mut port = Canned::new([vec![], DONE.to_vec()]);
         assert_eq!(reset(&mut port, limit), Ok(true));
-        assert_eq!(port.sent, [RESET; 2]);
+        assert_eq!(port.sent, [[1, 0x03, 0x0c, 0]; 2]);
         // The answer to the first try comes in two parts, the last one late.
         let mut port = Canned::new([DONE[..5].to_vec(), DONE[5..].to_vec()]);
         assert_eq!(reset(&mut port, limit), Ok(true));

@@ -2,13 +2,14 @@
 //! The kernel's Bluetooth stack without BlueZ's daemon: its management socket
 //! (include/net/bluetooth/mgmt.h) and L2CAP sockets.
 
+use crate::sys::ioctl;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::time::{Duration, Instant};
 
-pub const BTPROTO_L2CAP: libc::c_int = 0;
+const BTPROTO_L2CAP: libc::c_int = 0;
 const BTPROTO_HCI: libc::c_int = 1;
 
 /// Management commands.
@@ -36,8 +37,8 @@ pub mod op {
     pub const SET_DEF_SYSTEM_CONFIG: u16 = 0x004c;
 }
 
-/// Management events. After each comes the peer: address and address type, 7 bytes.
-/// In NEW_LINK_KEY one byte goes before it.
+/// Management events. All but the two about commands start with the peer: address and address
+/// type, 7 bytes. In NEW_LINK_KEY one byte goes before it.
 pub mod ev {
     pub const COMMAND_COMPLETE: u16 = 0x0001;
     pub const COMMAND_STATUS: u16 = 0x0002;
@@ -80,16 +81,16 @@ pub fn name_in(mut data: &[u8]) -> Option<String> {
     None
 }
 
-pub fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
-pub fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
+fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
     let fd = check(unsafe { libc::socket(libc::AF_BLUETOOTH, kind | libc::SOCK_CLOEXEC, protocol) })?;
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn readable(f: &File, timeout: Duration) -> io::Result<bool> {
+pub(crate) fn readable(f: &File, timeout: Duration) -> io::Result<bool> {
     let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     match check(unsafe { libc::poll(&mut p, 1, timeout.as_micros().div_ceil(1000) as libc::c_int) }) {
         Ok(n) => Ok(n > 0),
@@ -140,17 +141,7 @@ impl AsRawFd for Mgmt {
 impl Mgmt {
     /// For hci device number `device`.
     pub fn open(device: u16) -> io::Result<Mgmt> {
-        #[repr(C)]
-        struct Address {
-            family: u16,
-            device: u16,
-            channel: u16,
-        }
-        let socket = socket(libc::SOCK_RAW, BTPROTO_HCI)?;
-        // No device, control channel.
-        let a = Address { family: libc::AF_BLUETOOTH as u16, device: 0xffff, channel: 3 };
-        check(unsafe { libc::bind(socket.as_raw_fd(), (&raw const a).cast(), size_of::<Address>() as u32) })?;
-        Ok(Mgmt { socket, device, events: VecDeque::new() })
+        Ok(Mgmt { socket: hci_socket(0xffff, 3, 0)?, device, events: VecDeque::new() })
     }
 
     pub fn device(&self) -> u16 {
@@ -181,11 +172,11 @@ impl Mgmt {
         !self.events.is_empty()
     }
 
-    /// The next event that does not answer a command.
-    pub fn event(&mut self, timeout: Duration) -> Result<Option<(u16, Vec<u8>)>, String> {
+    /// The next event, if there is one now.
+    pub fn event(&mut self) -> Result<Option<(u16, Vec<u8>)>, String> {
         match self.events.pop_front() {
             Some(e) => Ok(Some(e)),
-            None => self.read(timeout),
+            None => self.read(Duration::ZERO),
         }
     }
 
@@ -243,19 +234,6 @@ pub fn serial_in(record: &[u8]) -> Option<&str> {
 /// A keyboard's class of device, as stock.
 pub const CLASS_KEYBOARD: [u8; 2] = [5, 0x40];
 
-/// How Bluetooth starts: pairing without comparing numbers, as a
-/// peripheral with no way to show or enter them.
-pub fn peripheral_setup(name: &str) -> [(&'static str, u16, Vec<u8>); 5] {
-    const NO_INPUT_OUTPUT: u8 = 3;
-    [
-        ("simple pairing", op::SET_SIMPLE_PAIRING, vec![1]),
-        ("secure connections", op::SET_SECURE_CONNECTIONS, vec![1]),
-        ("not pairing", op::SET_BONDABLE, vec![0]),
-        ("io capability", op::SET_IO_CAPABILITY, vec![NO_INPUT_OUTPUT]),
-        ("name", op::SET_NAME, name_params(name)),
-    ]
-}
-
 /// SET_NAME's parameters: the name, and an empty short one.
 pub fn name_params(name: &str) -> Vec<u8> {
     let mut v = name.as_bytes().to_vec();
@@ -282,7 +260,7 @@ pub fn key_kind(kind: u8) -> &'static str {
 pub const PSM_SDP: u16 = 1;
 
 #[repr(C)]
-pub struct L2capAddress {
+struct L2capAddress {
     family: u16,
     psm: u16,
     address: [u8; 6],
@@ -291,7 +269,7 @@ pub struct L2capAddress {
 }
 
 impl L2capAddress {
-    pub fn new(address: [u8; 6], psm: u16) -> Self {
+    fn new(address: [u8; 6], psm: u16) -> Self {
         L2capAddress { family: libc::AF_BLUETOOTH as u16, psm: psm.to_le(), address, cid: 0, address_type: 0 }
     }
 }
@@ -313,11 +291,12 @@ struct HciAddress {
 }
 
 /// A raw socket on hci `device`, for what the management API doesn't tell.
-pub fn hci_raw(device: u16) -> io::Result<File> {
+fn hci_raw(device: u16) -> io::Result<File> {
     hci_socket(device, 0, 0)
 }
 
-/// An HCI socket on a `channel` of `device`: 0 raw, 2 the monitor (device 0xffff, all of them).
+/// An HCI socket on a `channel` of `device`: 0 raw, 2 the monitor, 3 management (those two
+/// with device 0xffff: all).
 pub(crate) fn hci_socket(device: u16, channel: u16, flags: libc::c_int) -> io::Result<File> {
     let s = socket(libc::SOCK_RAW | flags, BTPROTO_HCI)?;
     let a = HciAddress { family: libc::AF_BLUETOOTH as u16, device, channel };
@@ -353,7 +332,7 @@ pub const AFH_MAP: u16 = 0x1406;
 pub const QOS_SETUP: u16 = 0x0807;
 pub const FLOW_SPEC: u16 = 0x0810;
 pub const PACKET_TYPE: u16 = 0x040f;
-pub const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
+pub const READ_ADDRESS: u16 = 0x1009;
 /// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
 /// which may NOT be used.)
 const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
@@ -362,8 +341,8 @@ const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
 pub const LATENCY_US: u32 = 10_000;
 const TOKEN_RATE: u32 = 8000;
 
-/// What keeps a second device from slowing the first. Not part of the link log: it must
-/// stay when the log goes.
+/// Keeps a second device from slowing the first. Not part of the link log: it must stay when
+/// that goes.
 pub struct LinkTuning(File);
 
 impl LinkTuning {
@@ -371,8 +350,8 @@ impl LinkTuning {
         hci_raw(device).map(LinkTuning)
     }
 
-    /// Single-slot packets, and a turn every 10 ms (best effort): a device can't take
-    /// the radio for 3 ms at a time.
+    /// Packets of one slot, so that a device can't take the radio for 3 ms at a time, and a turn
+    /// every `LATENCY_US`.
     pub fn link(&self, handle: u16) {
         let h = handle.to_le_bytes();
         let t = ONE_SLOT.to_le_bytes();
@@ -413,7 +392,7 @@ pub fn lead(device: u16) -> io::Result<()> {
         let mut req = [0u8; 8];
         req[..2].copy_from_slice(&device.to_le_bytes());
         req[4..].copy_from_slice(&option.to_le_bytes());
-        check(unsafe { libc::ioctl(s.as_raw_fd(), request as _, req.as_ptr()) })?;
+        ioctl(&s, request, req.as_mut_ptr())?;
     }
     Ok(())
 }
@@ -440,7 +419,7 @@ pub fn link(device: u16, address: &str) -> io::Result<Link> {
     req[..6].copy_from_slice(&address_bytes(address));
     req[6] = 1;
     const HCIGETCONNINFO: u32 = 0x8004_48d5;
-    check(unsafe { libc::ioctl(s.as_raw_fd(), HCIGETCONNINFO as _, req.as_mut_ptr()) })?;
+    ioctl(&s, HCIGETCONNINFO, req.as_mut_ptr())?;
     let link_mode = u32::from_le_bytes(req[20..24].try_into().unwrap());
     Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
 }
@@ -553,7 +532,7 @@ impl AsRawFd for Listener {
 impl Listener {
     /// `secure`: only for devices we have a key of.
     pub fn with(psm: u16, secure: bool) -> io::Result<Listener> {
-        // Non-blocking: a channel can go between poll and accept, and accept must not wait then.
+        // Non-blocking: accept must not wait.
         let s = socket(libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK, BTPROTO_L2CAP)?;
         if secure {
             require_key(&s)?;
@@ -565,10 +544,7 @@ impl Listener {
     }
 
     /// The connection and the device's address.
-    pub fn accept(&self, timeout: Duration) -> io::Result<Option<(File, String)>> {
-        if !readable(&self.0, timeout)? {
-            return Ok(None);
-        }
+    pub fn accept(&self) -> io::Result<Option<(File, String)>> {
         let (mut a, mut len) = (L2capAddress::new([0; 6], 0), size_of::<L2capAddress>() as u32);
         let fd = match check(unsafe { libc::accept4(self.0.as_raw_fd(), (&raw mut a).cast(), &mut len, libc::SOCK_CLOEXEC) }) {
             Err(e) if matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ECONNABORTED)) => return Ok(None),
@@ -608,11 +584,50 @@ mod tests {
         assert_eq!(channels(&[0; 11]), 79, "none left out");
     }
 
+    fn pair() -> (File, UnixDatagram) {
+        let (ours, theirs) = UnixDatagram::pair().unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        (File::from(OwnedFd::from(ours)), theirs)
+    }
+
+    fn sent(theirs: &UnixDatagram) -> Vec<u8> {
+        let mut p = [0; 64];
+        let n = theirs.recv(&mut p).unwrap();
+        p[..n].to_vec()
+    }
+
     #[test]
-    fn link_tuning_is_what_was_measured() {
-        assert_eq!(ONE_SLOT, 0x3318);
-        assert_eq!(LATENCY_US, 10_000);
-        assert_eq!((LINK_MODE_LEAD, LINK_POLICY_LEAD), (0x8001, 0x0006));
+    fn commands_and_events() {
+        let (socket, theirs) = pair();
+        let mut mgmt = Mgmt { socket, device: 1, events: VecDeque::new() };
+        let tell = |code: u16, device: u16, data: &[u8]| {
+            let mut p: Vec<u8> = [code, device, data.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
+            p.extend(data);
+            theirs.send(&p).unwrap();
+        };
+        tell(ev::CONNECTED, 1, &[7]);
+        tell(ev::COMMAND_COMPLETE, 2, &[5, 0, 0, 9]); // another chip's
+        tell(ev::COMMAND_COMPLETE, 1, &[0x14, 0, 2]); // of a disconnect before
+        tell(ev::COMMAND_COMPLETE, 1, &[5, 0, 0, 1, 2]);
+        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Ok(vec![1, 2]));
+        assert_eq!(sent(&theirs), [5, 0, 1, 0, 1, 0, 1]);
+        assert!(mgmt.has_events());
+        assert_eq!(mgmt.event(), Ok(Some((ev::CONNECTED, vec![7]))));
+        assert_eq!(mgmt.event(), Ok(Some((ev::COMMAND_COMPLETE, vec![0x14, 0, 2]))));
+        assert_eq!(mgmt.event(), Ok(None));
+        tell(ev::COMMAND_STATUS, 1, &[5, 0, 0x0b]);
+        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Err("management status 0b".into()));
+    }
+
+    #[test]
+    fn link_tuning_packets() {
+        let (socket, theirs) = pair();
+        LinkTuning(socket).link(11);
+        assert_eq!(sent(&theirs), [1, 0x0f, 0x04, 4, 11, 0, 0x18, 0x33]);
+        assert_eq!(sent(&theirs), [1, 0x07, 0x08, 20, 11, 0, 0, 1, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        for direction in [0, 1] {
+            assert_eq!(sent(&theirs), [1, 0x10, 0x08, 21, 11, 0, 0, direction, 1, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0]);
+        }
     }
 
     #[test]
@@ -646,40 +661,5 @@ mod tests {
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
-    }
-
-    fn pair() -> (File, UnixDatagram) {
-        let (ours, theirs) = UnixDatagram::pair().unwrap();
-        theirs.set_nonblocking(true).unwrap();
-        (File::from(OwnedFd::from(ours)), theirs)
-    }
-
-    fn sent(theirs: &UnixDatagram) -> Vec<u8> {
-        let mut p = [0; 64];
-        let n = theirs.recv(&mut p).unwrap();
-        p[..n].to_vec()
-    }
-
-    #[test]
-    fn commands_and_events() {
-        let (socket, theirs) = pair();
-        let mut mgmt = Mgmt { socket, device: 1, events: VecDeque::new() };
-        let tell = |code: u16, device: u16, data: &[u8]| {
-            let mut p: Vec<u8> = [code, device, data.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
-            p.extend(data);
-            theirs.send(&p).unwrap();
-        };
-        tell(ev::CONNECTED, 1, &[7]);
-        tell(ev::COMMAND_COMPLETE, 2, &[5, 0, 0, 9]); // another chip's
-        tell(ev::COMMAND_COMPLETE, 1, &[0x14, 0, 2]); // of a disconnect before
-        tell(ev::COMMAND_COMPLETE, 1, &[5, 0, 0, 1, 2]);
-        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Ok(vec![1, 2]));
-        assert_eq!(sent(&theirs), [5, 0, 1, 0, 1, 0, 1]);
-        assert!(mgmt.has_events());
-        assert_eq!(mgmt.event(Duration::ZERO), Ok(Some((ev::CONNECTED, vec![7]))));
-        assert_eq!(mgmt.event(Duration::ZERO), Ok(Some((ev::COMMAND_COMPLETE, vec![0x14, 0, 2]))));
-        assert_eq!(mgmt.event(Duration::ZERO), Ok(None));
-        tell(ev::COMMAND_STATUS, 1, &[5, 0, 0x0b]);
-        assert_eq!(mgmt.command(op::SET_POWERED, &[1]), Err("management status 0b".into()));
     }
 }

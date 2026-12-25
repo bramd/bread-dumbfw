@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The serial port of the BI 40X's Bluetooth chip. dumbfw only uses it until the kernel gets it.
 
+use crate::bluez::readable;
 use crate::sys::ioctl;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -11,8 +12,8 @@ use std::time::{Duration, Instant};
 pub const PORT: &str = "/dev/ttyS1";
 
 pub trait Uart {
-    /// Up to `buf.len()` bytes; 0 when nothing came within `timeout_ms`.
-    fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize>;
+    /// Up to `buf.len()` bytes; 0 when nothing came within `timeout`.
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize>;
     /// Returns once the bytes have left the port.
     fn write(&mut self, data: &[u8]) -> io::Result<()>;
     fn discard_input(&mut self);
@@ -58,34 +59,16 @@ impl Tty {
         ioctl(&self.0, libc::TCSETS as u32, &mut t)
     }
 
-    fn wait(&self, events: i16, timeout: Duration) -> io::Result<bool> {
-        let mut p = libc::pollfd { fd: self.0.as_raw_fd(), events, revents: 0 };
-        // Rounded up, so a wait never turns into a busy loop.
-        let ms = timeout.as_micros().div_ceil(1000) as libc::c_int;
-        match unsafe { libc::poll(&mut p, 1, ms) } {
-            n if n >= 0 => Ok(n > 0),
-            _ => match io::Error::last_os_error() {
-                e if e.kind() == io::ErrorKind::Interrupted => Ok(false),
-                e => Err(e),
-            },
-        }
-    }
-
     fn unsent(&self) -> i32 {
         let mut n: libc::c_int = 0;
         let _ = ioctl(&self.0, libc::TIOCOUTQ as u32, &mut n);
         n
     }
-
-    fn held_off(&self) -> io::Error {
-        unsafe { libc::tcflush(self.0.as_raw_fd(), libc::TCOFLUSH) };
-        io::Error::new(io::ErrorKind::TimedOut, "the chip does not let us send (CTS)")
-    }
 }
 
 impl Uart for Tty {
-    fn read(&mut self, buf: &mut [u8], timeout_ms: u64) -> io::Result<usize> {
-        if !self.wait(libc::POLLIN, Duration::from_millis(timeout_ms))? {
+    fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<usize> {
+        if !readable(&self.0, timeout)? {
             return Ok(0);
         }
         match (&self.0).read(buf) {
@@ -94,25 +77,15 @@ impl Uart for Tty {
         }
     }
 
-    /// Never waits for a chip that holds us off for good: both the write and the
-    /// draining have a deadline.
-    fn write(&mut self, mut data: &[u8]) -> io::Result<()> {
+    /// A few bytes at a time, which always fit the kernel's buffer. Never waits for good for a
+    /// chip that holds us off.
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        (&self.0).write_all(data)?;
         let end = Instant::now() + Duration::from_secs(3);
-        while !data.is_empty() {
-            match (&self.0).write(data) {
-                Ok(n) => data = &data[n..],
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
-                    self.wait(libc::POLLOUT, Duration::from_millis(50))?;
-                }
-                Err(e) => return Err(e),
-            }
-            if Instant::now() > end && !data.is_empty() {
-                return Err(self.held_off());
-            }
-        }
         while self.unsent() > 0 {
             if Instant::now() > end {
-                return Err(self.held_off());
+                unsafe { libc::tcflush(self.0.as_raw_fd(), libc::TCOFLUSH) };
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "the chip does not let us send (CTS)"));
             }
             std::thread::sleep(Duration::from_micros(200));
         }
@@ -151,11 +124,11 @@ mod tests {
         // These a terminal would change or act on.
         let bytes = [b'\n', b'\r', 3, 4, 0x11, 0x13, 0x7f, 0xff, 0];
         let mut buf = [0; 32];
-        assert_eq!(port.read(&mut buf, 10).unwrap(), 0);
+        assert_eq!(port.read(&mut buf, Duration::from_millis(10)).unwrap(), 0);
         other.write_all(&bytes).unwrap();
         let mut got: Vec<u8> = Vec::new();
         while got.len() < bytes.len() {
-            let n = port.read(&mut buf, 5000).unwrap();
+            let n = port.read(&mut buf, Duration::from_secs(5)).unwrap();
             assert!(n > 0);
             got.extend(&buf[..n]);
         }
@@ -168,9 +141,9 @@ mod tests {
             sent.join().unwrap().unwrap();
         });
         other.write_all(b"x").unwrap();
-        assert!(port.wait(libc::POLLIN, Duration::from_secs(5)).unwrap());
+        assert!(readable(&port.0, Duration::from_secs(5)).unwrap());
         port.discard_input();
-        assert_eq!(port.read(&mut buf, 10).unwrap(), 0);
+        assert_eq!(port.read(&mut buf, Duration::from_millis(10)).unwrap(), 0);
     }
 
     #[test]

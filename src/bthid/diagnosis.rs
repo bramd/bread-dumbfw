@@ -73,7 +73,7 @@ impl Diagnosis {
 
     pub fn add(&mut self, who: String, text: String) {
         match self.answers.iter_mut().find(|a| a.0 == who) {
-            // The kernel asks some of the same, at link setup.
+            // The kernel asks and sets some of the same.
             Some(a) if a.1.contains(&text) => {}
             Some(a) => a.1.push(text),
             None => self.answers.push((who, vec![text])),
@@ -91,8 +91,7 @@ impl Diagnosis {
         }
     }
 
-    /// The answers, a line per device: only what changed, measurements aside, as a line each
-    /// time would fill the log.
+    /// A line per device, only when more than its measurements changed: they would fill the log.
     pub fn lines(&mut self, now: Instant) -> Vec<String> {
         if self.asked.is_none_or(|t| now < t + ANSWERED) {
             return Vec::new();
@@ -144,8 +143,9 @@ impl Diagnosis {
 
     /// Adds how busy we were since the last time, and counts anew.
     pub fn add_load(&mut self, now: Instant) {
-        let (ticks, seconds) = (cpu_ticks(), self.since.map_or(0.0, |s| now.duration_since(s).as_secs_f64()));
-        let cpu = if seconds > 0.0 { format!("{:.0}%", ticks.saturating_sub(self.ticks) as f64 / 100.0 / seconds * 100.0) } else { "?".into() };
+        let ticks = cpu_ticks();
+        // Ticks of 10 ms: per second they are percents.
+        let cpu = self.since.map_or("?".into(), |s| format!("{:.0}%", ticks.saturating_sub(self.ticks) as f64 / now.duration_since(s).as_secs_f64()));
         let load = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split(' ').next().map(String::from)).unwrap_or_default();
         self.add_chip(format!("this thread woke {} times, firmware cpu {cpu}, load {load}", self.woke));
         self.sent.clear();
@@ -153,13 +153,11 @@ impl Diagnosis {
     }
 }
 
-/// Parts of a line that change all the time: they don't make it worth a line.
+/// A line's parts, in order, without what changes all the time: that isn't worth a line.
 fn steady(parts: &[String]) -> String {
     const MEASURED: [&str; 6] = ["rssi ", "quality ", "failed contacts ", "hops on ", "sends at ", "this thread woke "];
     let keep = parts.iter().filter(|p| !MEASURED.iter().any(|m| p.starts_with(m)));
-    // Answers come in any order.
-    let mut keep: Vec<&str> = keep.map(|p| if p.starts_with("link ") { p.split(',').next().unwrap_or(p) } else { p }).collect();
-    keep.sort_unstable();
+    let keep: Vec<&str> = keep.map(|p| if p.starts_with("link ") { p.split(',').next().unwrap_or(p) } else { p }).collect();
     keep.join(", ")
 }
 
@@ -239,8 +237,11 @@ mod tests {
         assert_eq!(round(&mut d, now, "bt1", &["we lead", "rssi -40"]), ["bt1: rssi -40, we lead"]);
         assert!(round(&mut d, now, "bt1", &["we lead", "rssi -62"]).is_empty());
         assert_eq!(round(&mut d, now, "bt1", &["it leads", "rssi -62"]), ["bt1: it leads, rssi -62"]);
+        // The same in another order is no change.
+        assert_eq!(round(&mut d, now, "bt1", &["key 16 bytes", "it leads"]), ["bt1: it leads, key 16 bytes"]);
+        assert!(round(&mut d, now, "bt1", &["it leads", "key 16 bytes"]).is_empty());
         d.add_chip("scans page".into());
-        assert_eq!(round(&mut d, now, "bt1", &["it leads"]), ["chip: scans page"]);
+        assert_eq!(round(&mut d, now, "bt1", &["it leads", "key 16 bytes"]), ["chip: scans page"]);
         assert!(!d.due(now, &[]));
         // The chip stays.
         d.add_chip("scans page".into());
@@ -288,13 +289,13 @@ mod tests {
     }
 
     #[test]
-    fn measurements_and_order_make_no_change() {
+    fn measurements_make_no_change() {
         let parts = |rssi: &str, sent: &str, role: &str| -> Vec<String> { [format!("link 12, {sent} packets sent, hid interrupt in 3/40 B"), role.into(), format!("rssi {rssi}"), "quality 255".into()].into() };
         assert_eq!(steady(&parts("-40", "100", "we lead")), steady(&parts("-62", "7", "we lead")));
         assert_ne!(steady(&parts("-40", "100", "we lead")), steady(&parts("-40", "100", "it leads")));
         assert_eq!(steady(&parts("-40", "1", "we lead")), "link 12, we lead");
-        let chip = |a: &str, b: &str| -> Vec<String> { ["this thread woke 66 times, firmware cpu 0%".into(), a.into(), b.into(), "sends at 6 dBm".into()].into() };
-        assert_eq!(steady(&chip("page scan set", "scans page")), steady(&chip("scans page", "page scan set")), "order and power aside");
+        let measured = ["rssi -40", "quality 255", "failed contacts 3", "hops on 79 of 79 channels (afh 1)", "sends at 6 dBm", "this thread woke 66 times, firmware cpu 0%, load 0.10"];
+        assert_eq!(steady(&measured.map(String::from)), "");
         assert!(is_mode("asleep, wakes every 30 ms (status 00)") && is_mode("awake (status 00)"));
         assert!(!is_mode("link made, encrypted 0"));
     }

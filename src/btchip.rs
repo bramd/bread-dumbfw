@@ -75,7 +75,6 @@ pub(crate) trait Module: Send {
 
 pub struct Chip {
     chip: Box<dyn Module>,
-    /// The kernel's number for the running chip.
     hci: Option<u16>,
 }
 
@@ -91,10 +90,6 @@ impl Chip {
     /// The kernel's number for the chip, once it runs.
     pub fn number(&self) -> Option<u16> {
         self.hci
-    }
-
-    fn set_radio(number: u16, on: bool) -> Result<(), String> {
-        Mgmt::open(number).map_err(|e| e.to_string())?.command(op::SET_POWERED, &[on as u8]).map(|_| ())
     }
 
     /// Loads the firmware, which takes a while: off took the chip's power.
@@ -128,11 +123,11 @@ impl Chip {
         Ok(())
     }
 
-    /// Off as if it never was on: links end properly, then the chip loses its power and
-    /// firmware. On again loads it again.
+    /// Off as if it never was on: links end properly, then the chip loses its power and firmware.
     pub fn stop(&mut self) -> Result<(), String> {
         if let Some(number) = self.hci {
-            if let Err(e) = Self::set_radio(number, false) {
+            let off = Mgmt::open(number).map_err(|e| e.to_string()).and_then(|mut mgmt| mgmt.command(op::SET_POWERED, &[0]));
+            if let Err(e) = off {
                 say!("bluetooth: off: {e}");
             }
         }
@@ -141,7 +136,7 @@ impl Chip {
         Ok(())
     }
 
-    /// Off counts when the power is off, however the rest went. `start` loads the firmware again.
+    /// Off counts when the power is off, however the rest went.
     fn unload(&mut self) -> Result<(), String> {
         self.hci = None;
         self.chip.release();
