@@ -86,7 +86,7 @@ fn sleep_for(off_in: Option<f64>) -> u32 {
 
 /// Returns after waking, with the seconds slept. No time slept is an error: the kernel also
 /// says it worked when it found a clock still running and didn't sleep.
-fn suspend(seconds: u32) -> Result<f64, String> {
+pub(super) fn suspend(seconds: u32) -> Result<f64, String> {
     // Without USB's own clock off the kernel doesn't sleep, and it can't wake the reader then.
     for udc in fs::read_dir("/sys/class/udc").into_iter().flatten().flatten() {
         write_file(&format!("{}/device/power/wakeup", udc.path().display()), "disabled").map_err(|e| format!("USB wake-up: {e}"))?;
@@ -104,14 +104,14 @@ fn suspend(seconds: u32) -> Result<f64, String> {
 }
 
 /// Seconds the reader slept, as the clock counts them: whole ones.
-fn enter() -> Result<f64, String> {
+pub(super) fn enter() -> Result<f64, String> {
     let (with_sleep, without) = (now(), Instant::now());
     write_file("/sys/power/state", "mem").map_err(|e| e.to_string())?;
     Ok(now() - with_sleep - without.elapsed().as_secs_f64())
 }
 
 /// Voltage and charge as the gauge has them, to measure what the sleep took.
-fn gauge_words(gauge: Option<&Rt9428>) -> String {
+pub(super) fn gauge_words(gauge: Option<&Rt9428>) -> String {
     format!("{:04x?}", gauge.map(|g| [g.voltage(), g.charge()].map(|w| w.unwrap_or(0))).unwrap_or_default())
 }
 
@@ -142,64 +142,6 @@ fn no_sleep() {
     let mut st = fw().state.lock().unwrap();
     st.sleep.deep_again(3600.0, now());
     st.bluetooth_back();
-}
-
-/// What `/sys/power/pm_test` can try, each going further than the one before, and none really
-/// sleeping: the kernel comes back by itself after 5 s.
-/// Without "processors": with only one, that is the same as "platform".
-const TEST_LEVELS: [&str; 4] = ["freezer", "devices", "platform", "core"];
-
-fn try_level(level: &str) -> Result<(), String> {
-    write_file("/sys/power/pm_test", level).map_err(|e| e.to_string())?;
-    let result = enter();
-    write_file("/sys/power/pm_test", "none").map_err(|e| e.to_string())?;
-    result.map(|_| ())
-}
-
-/// Asked by a file on the stick: each part of going to sleep by itself, and then a
-/// minute for real. The log is saved before each, to show where the reader hung.
-pub(super) fn test_deep_sleep(gauge: Option<&Rt9428>) {
-    let save = |title: &str| {
-        for _ in 0..100 {
-            feed_watchdog();
-            if dumbfw::mount_stick() {
-                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
-                sys::umount(STICK);
-                return sys::sync();
-            }
-            msleep(100);
-        }
-        say("deep sleep test: no stick to save the log on");
-    };
-    if !bluetooth::off_for_sleep() {
-        return notice(messages::SLEEP_TEST_FAILED);
-    }
-    for level in TEST_LEVELS {
-        announce(&messages::sleep_test(level));
-        save(&format!("before sleep test {level}"));
-        feed_watchdog();
-        let result = try_level(level);
-        say!("deep sleep test: {level}: {result:?}");
-        if result.is_err() {
-            save("after the sleep test");
-            return notice(messages::SLEEP_TEST_FAILED);
-        }
-    }
-    announce(messages::SLEEPING);
-    save("before sleeping");
-    fw().state.lock().unwrap().cells_off();
-    say!("deep sleep test: gauge {}", gauge_words(gauge));
-    feed_watchdog();
-    let slept = suspend(60);
-    feed_watchdog();
-    say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
-    {
-        let mut st = fw().state.lock().unwrap();
-        st.sleep.back(now());
-        st.shown = None;
-    }
-    save("after the sleep test");
-    notice(if slept.is_ok() { messages::SLEEP_TEST_OK } else { messages::SLEEP_TEST_FAILED });
 }
 
 #[cfg(test)]

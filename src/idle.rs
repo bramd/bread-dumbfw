@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! How much of the time the CPU is idle, for the log. The wakeups and the battery are logged
-//! elsewhere (`power_test`, the gauge line).
+//! elsewhere (`wakeups`, the gauge line).
 
 use crate::{read_file, say};
 

@@ -36,6 +36,7 @@ pub mod sys;
 pub mod tusb320;
 pub mod uart;
 mod usb3751;
+pub mod wakeups;
 
 pub use braille::{cells, read_cells, show, text_cells, DISPLAY_DEV};
 pub use log::{after, last_lines, log_text, log_to, save_log, say, say_seldom};

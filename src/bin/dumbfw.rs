@@ -15,17 +15,16 @@ use dumbfw::tusb320::Tusb320;
 use dumbfw::hosts::{self, Hosts, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::messages::{self, Message};
-use dumbfw::power_test::{self, PowerTest};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::status::{self, Info, Link, Power, Switch};
+use dumbfw::wakeups::Wakeups;
 use dumbfw::{cells, clock, emmc, msleep, now, say, say_seldom, sound, STICK};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 
 #[path = "dumbfw/battery.rs"]
 mod battery;
@@ -35,6 +34,8 @@ mod bluetooth;
 mod cable;
 #[path = "dumbfw/install.rs"]
 mod install;
+#[path = "dumbfw/measure.rs"]
+mod measure;
 #[path = "dumbfw/shutdown.rs"]
 mod shutdown;
 #[path = "dumbfw/slots.rs"]
@@ -47,9 +48,6 @@ const KEYMAP_BI20: &str = "/etc/dumbfw/keymap-bi20.txt";
 const KEYMAP_QT40: &str = "/etc/dumbfw/keymap-qt40.txt";
 /// The buttons as scan codes, so that they go through the same chords as the keypad's keys.
 const BUTTONS: [(u16, usize); 4] = [(KEY_OK, KEYPAD_SCANS), (KEY_VOLUMEUP, KEYPAD_SCANS + 1), (KEY_VOLUMEDOWN, KEYPAD_SCANS + 2), (KEY_POWER, KEYPAD_SCANS + 3)];
-/// On the stick: try deep sleep, once, this long after starting.
-const SLEEP_TEST: &str = "dumbfw-sleep-test";
-const SLEEP_TEST_AFTER: f64 = 20.0;
 
 struct Model {
     eeprom: &'static str, // the name in model.rs
@@ -316,26 +314,6 @@ fn save(name: &str, get: fn(&Settings) -> bool) {
     if let Err(e) = settings::save(name, || get(&fw().state.lock().unwrap().settings)) {
         say!("settings: {name} not saved: {e}");
         notice(messages::SETTING_NOT_SAVED);
-    }
-}
-
-/// Puts the reader in the state for a step of the power test, without saving any setting.
-/// None ends the test.
-fn power_test_state(wanted: Option<&power_test::Wanted>) {
-    let mut st = fw().state.lock().unwrap();
-    let (cells, bt) = match wanted {
-        Some(w) => (w.cells, w.bluetooth),
-        None => (true, st.settings.bluetooth),
-    };
-    if cells {
-        st.wake();
-    } else if st.sleep.turn_off(now()) {
-        st.cells_off();
-    }
-    if st.bluetooth.on.is_some_and(|on| on != bt) {
-        bluetooth::with_chip(&mut st, messages::BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
-            bluetooth::switch(bt);
-        });
     }
 }
 
@@ -614,19 +592,6 @@ fn pick_model(forced: Option<&str>) -> &'static Model {
         .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
 }
 
-/// Appends the log to the stick if one is in, with the state of the hardware in a file of its
-/// own; returns whether it did.
-fn log_to_stick(title: &str) -> bool {
-    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
-        return false;
-    }
-    save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
-    let _ = fs::write(format!("{STICK}/dumbfw-hardware.txt"), power_test::hardware_state());
-    sys::umount(STICK);
-    sys::sync();
-    true
-}
-
 /// The Bluetooth trace, if the stick asks for it. The marker stays: it asks again each time.
 fn trace_if_asked() {
     if !dumbfw::btsnoop::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::btsnoop::MARKER)).exists() {
@@ -740,11 +705,9 @@ fn main() {
     };
     let mut buttons = dumbfw::open_input(dumbfw::BUTTONS_NAME);
     say(if buttons.is_some() { "buttons opened" } else { "no buttons device yet" });
-    let mut sleep_test = false;
+    let mut tests = measure::Tests::default();
     if have_stick {
-        // Deleted first: a reader that hangs must not do it again at the next start.
-        let asked = format!("{STICK}/{SLEEP_TEST}");
-        sleep_test = Path::new(&asked).exists() && fs::remove_file(&asked).map_err(|e| say!("{SLEEP_TEST}: {e}")).is_ok();
+        tests.ask_deep_sleep(STICK);
         trace_if_asked();
         install::emmc_job(model);
         save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
@@ -765,6 +728,8 @@ fn main() {
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
     let ready = now();
+    // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
+    tests.ready(ready, arg("--power-test").and_then(|s| s.parse().ok()));
     if is_reader {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
@@ -783,10 +748,7 @@ fn main() {
     // hurry; each second the clock while it shows. Minute and beat fall on whole multiples
     // since boot, so the CPU wakes once for both and the Bluetooth thread.
     let (mut next_minute, mut next_house, mut next_tick) = (0.0, 0.0, 0.0);
-    let mut wakeups = power_test::Wakeups::default();
-    // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
-    let mut power_test = arg("--power-test").and_then(|s| s.parse().ok()).map(|half| PowerTest::new(now(), half));
-    let mut cpu_load: Option<Arc<AtomicBool>> = None;
+    let mut wakeups = Wakeups::default();
     // Once more when Bluetooth has started too.
     let mut boot_stats_due = true;
     let mut last_state = None;
@@ -835,10 +797,7 @@ fn main() {
         };
         let battery_due = battery.due();
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
-        // Only while ahead: a cable can hold it off, and then any pass looks again.
-        let sleep_test_due = if sleep_test && ready + SLEEP_TEST_AFTER > now() { ready + SLEEP_TEST_AFTER } else { f64::INFINITY };
-        let power_test_due = power_test.as_ref().map_or(f64::INFINITY, |t| t.due());
-        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, sleep_test_due, power_test_due].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, tests.due(now())].into_iter().fold(f64::INFINITY, f64::min);
         let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
         let timed = now() >= next;
@@ -1026,23 +985,11 @@ fn main() {
             } else if !log_saved && dumbfw::mount_stick() {
                 save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
                 trace_if_asked();
-                let marker = format!("{STICK}/dumbfw-power-test");
-                let wanted = Path::new(&marker).exists();
-                // On a charger there is no drain to measure. Deleting the marker makes the test run once.
-                let start_test = wanted && !battery.has_power() && fs::remove_file(&marker).is_ok();
+                let asked = measure::power_asked(STICK, || battery.has_power());
                 sys::umount(STICK);
                 sys::sync();
                 log_saved = true;
-                if start_test {
-                    let test = PowerTest::new(now(), power_test::HALF);
-                    power_test_state(Some(&test.wanted()));
-                    power_test = Some(test);
-                    notice(messages::POWER_TEST_STARTED);
-                } else if wanted {
-                    notice(messages::UNPLUG_CHARGER);
-                } else {
-                    notice(messages::LOG_SAVED);
-                }
+                notice(asked.map_or(messages::LOG_SAVED, |a| tests.start_power(a)));
             }
         }
         // Battery and charger: each minute, when the status line that has them appears, on the
@@ -1060,14 +1007,11 @@ fn main() {
             beep(cue);
         }
         settling = (connected && !usb_up) || usb_up != beeped_up || charger_cue.waiting();
-        let step_over = power_test.as_ref().is_some_and(|t| t.over(now()));
-        if let Some(t) = power_test.as_mut().filter(|t| t.sample_due(now())) {
-            t.sample(now(), battery.voltage());
-        }
+        let step_over = tests.sample(|| battery.voltage());
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
         // voltage. Each minute and when the state changes, or one per step while the power test
         // switches a load.
-        let switching = power_test.as_ref().is_some_and(|t| t.load().is_some());
+        let switching = tests.switching();
         let state = {
             let st = fw().state.lock().unwrap();
             let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
@@ -1076,7 +1020,7 @@ fn main() {
         let state_changed = last_state.replace(state) != Some(state);
         if let Some(gauge) = battery.gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
             let (asleep, bt, bt_host, pairing, attach, power) = state;
-            let label = power_test.as_ref().map_or("off", |t| t.label());
+            let label = tests.label();
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
             let word = |w: Option<u16>| w.map_or("----".into(), |v| format!("{v:04x}"));
             say!(
@@ -1087,38 +1031,10 @@ fn main() {
         if is_reader && (step_over || minute && !switching) {
             say(&wakeups.report(now()));
         }
-        if let Some(t) = power_test.as_mut().filter(|_| step_over) {
-            if let Some((_, name, on)) = t.load() {
-                say!("volts load={name} on={on} power={:?} 02={}", battery.last_power, t.volts());
-            }
-            if let Some(stop) = cpu_load.take() {
-                stop.store(true, Ordering::Relaxed);
-            }
-            // A stick left in gets the log after each load, in case the battery runs out before the end.
-            let load_done = t.load_done();
-            let more = t.next(now());
-            if !more {
-                say("power test: done");
-            }
-            let saved = load_done && log_to_stick("power test");
-            if more {
-                let wanted = t.wanted();
-                say!("power test: {} {}", t.label(), if t.load().is_some_and(|l| l.2) { "on" } else { "off" });
-                power_test_state(Some(&wanted));
-                cpu_load = wanted.cpu.then(power_test::keep_cpu_busy);
-            } else {
-                power_test = None;
-                // All saved: off, so nobody comes back to an empty battery.
-                if saved {
-                    shutdown::power_off(messages::POWER_TEST_DONE, route);
-                }
-                power_test_state(None);
-                notice(messages::POWER_TEST_DONE);
-            }
+        if step_over {
+            tests.next(battery.last_power, route);
         }
-        if power_test.as_ref().is_some_and(|t| t.wanted().cells) {
-            fw().state.lock().unwrap().activity(); // no sleep timeout
-        }
+        tests.keep_awake();
         {
             let mut st = fw().state.lock().unwrap();
             if !st.sleep.asleep() {
@@ -1132,14 +1048,13 @@ fn main() {
                 let st = fw().state.lock().unwrap();
                 (st.sleep.deep_due(now()), st.bluetooth.busy.is_some())
             };
-            let test = sleep_test && cable.attached != 2 && now() - ready >= SLEEP_TEST_AFTER;
+            let test = tests.deep_sleep_due(cable.attached, now());
             if !busy && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
                 // Closed, or the kernel keeps asking it for keys; opened again right after.
                 keypad = None;
                 keys.release_all(&mut Real);
                 if test {
-                    sleep_test = false;
-                    shutdown::test_deep_sleep(battery.gauge.as_ref());
+                    tests.deep_sleep(battery.gauge.as_ref());
                 } else {
                     shutdown::deep_sleep(battery.gauge.as_ref());
                 }
