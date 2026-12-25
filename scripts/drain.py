@@ -117,7 +117,8 @@ def power_test(lines):
         halves.append((float(m[1]), m[2], m[3] == "true", sum(mv) / len(mv) if usable else None))
     drops = defaultdict(list)
     for before, on, after in zip(halves, halves[1:], halves[2:]):
-        one_test = before[0] < on[0] < after[0] and before[1] == on[1] == after[1]
+        # Minutes that follow each other.
+        one_test = before[0] < on[0] < after[0] < before[0] + 180 and before[1] == on[1] == after[1]
         if one_test and (before[2], on[2], after[2]) == (False, True, False) and None not in (before[3], on[3], after[3]):
             drops[on[1]].append((before[3] + after[3]) / 2 - on[3])
     return drops
@@ -198,6 +199,10 @@ def test():
     drops = power_test(lines + lines)
     assert {k: len(v) for k, v in drops.items()} == {"cpu": 10, "keypad": 10}, drops
     assert abs(sum(drops["cpu"]) / 10 - 2) < 0.2 and abs(sum(drops["keypad"]) / 10) < 0.2, drops
+    # A test broken off, and another one 17 minutes later: no time on spans the two.
+    again = [line.replace(f"[{i * 60 + 60:8.3f}]", f"[{i * 60 + 1260:8.3f}]") for i, line in enumerate(lines[:21])]
+    drops = power_test(lines[:4] + again)["cpu"]
+    assert len(drops) == 11, drops
     # The stick pulled out halfway through a minute off: the times on around it don't count.
     start, words = lines[4].rsplit("02=", 1)
     words = words.strip().split(",")
