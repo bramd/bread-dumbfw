@@ -40,6 +40,8 @@ mod measure;
 mod shutdown;
 #[path = "dumbfw/slots.rs"]
 mod slots;
+#[path = "dumbfw/stick.rs"]
+mod stick;
 #[path = "dumbfw/usb.rs"]
 mod usb;
 
@@ -592,20 +594,6 @@ fn pick_model(forced: Option<&str>) -> &'static Model {
         .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
 }
 
-/// The Bluetooth trace, if the stick asks for it. The marker stays: it asks again each time.
-fn trace_if_asked() {
-    if !dumbfw::btsnoop::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::btsnoop::MARKER)).exists() {
-        dumbfw::btsnoop::start();
-        say("bluetooth: trace asked for by the stick");
-    }
-}
-
-fn save_stick_log(path: &str, title: &str) {
-    dumbfw::save_log(path, title);
-    // Every Bluetooth packet of the session, for Wireshark; a new one each time.
-    let _ = dumbfw::btsnoop::write(&format!("{STICK}/dumbfw-hci.btsnoop"));
-}
-
 fn main() {
     let is_reader = std::process::id() == 1;
     dumbfw::log_to("dumbfw", !is_reader);
@@ -642,13 +630,7 @@ fn main() {
         // shortcut: from eMMC the built-in key map is used; a stick's map would need copying at install.
         say("booted from eMMC: no stick wait");
     } else if is_reader {
-        for _ in 0..300 {
-            have_stick = dumbfw::mount_stick();
-            if have_stick {
-                break;
-            }
-            msleep(50);
-        }
+        have_stick = stick::wait();
         let stick_map = format!("{STICK}/dumbfw-keymap.txt");
         if !have_stick {
             say("no stick with the leaven marker: built-in key map, no log saved");
@@ -708,11 +690,10 @@ fn main() {
     let mut tests = measure::Tests::default();
     if have_stick {
         tests.ask_deep_sleep(STICK);
-        trace_if_asked();
+        stick::trace_if_asked();
         install::emmc_job(model);
-        save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "boot");
-        sys::umount(STICK);
-        sys::sync();
+        stick::save_log("boot");
+        stick::unmount();
     }
 
     let Some(ep0) = usb::start(model, braille_reports, keyboard_reports, media_reports) else {
@@ -739,7 +720,6 @@ fn main() {
     }
 
     let mut keypad: Option<File> = None;
-    let mut log_saved = have_stick;
     // BRLTTY resets the device right after finding it, so beep only once the USB
     // state has held for half a second.
     let (mut usb_up, mut beeped_up, mut usb_changed) = (false, false, 0.0);
@@ -764,13 +744,7 @@ fn main() {
     let mut last_wanted = None;
     cable.listen();
     battery.listen();
-    // A stick plugged in later: the kernel says when a disk comes or goes. Without that, on
-    // the beat. Once at the start too, for one that came during boot.
-    let uevents = if is_reader { sys::Uevents::open() } else { None };
-    if is_reader && uevents.is_none() {
-        say("no uevents: a stick is looked for on the beat");
-    }
-    let mut stick_check = true;
+    let mut later_stick = stick::Later::listen(is_reader, have_stick);
     let mut settling = false;
     let mut first_line_shown = false;
     loop {
@@ -786,7 +760,7 @@ fn main() {
             libc::pollfd { fd: cable.irq().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: main_wake_pipe().map_or(-1, |w| w.0.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: fd(&battery.irq), events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: uevents.as_ref().map_or(-1, |u| u.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: later_stick.fd(), events: libc::POLLIN, revents: 0 },
         ];
         // Until the next thing to do; a quarter of a second while timers or USB need
         // watching.
@@ -811,7 +785,7 @@ fn main() {
         }
         let charger_changed = p[5].revents != 0 && battery.interrupt();
         if p[6].revents & libc::POLLIN != 0 {
-            stick_check |= uevents.as_ref().is_some_and(|u| u.take_block());
+            later_stick.event();
         }
         let minute = now() >= next_minute;
         if minute {
@@ -975,22 +949,10 @@ fn main() {
                 }
             }
             idle.step(now());
-            stick_check |= uevents.is_none();
+            later_stick.beat();
         }
-        // A stick plugged in later gets the whole session's log, so what happened while a
-        // PC was connected can be read too.
-        if is_reader && std::mem::take(&mut stick_check) {
-            if !dumbfw::any_usb_disk() {
-                log_saved = false;
-            } else if !log_saved && dumbfw::mount_stick() {
-                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), "session");
-                trace_if_asked();
-                let asked = measure::power_asked(STICK, || battery.has_power());
-                sys::umount(STICK);
-                sys::sync();
-                log_saved = true;
-                notice(asked.map_or(messages::LOG_SAVED, |a| tests.start_power(a)));
-            }
+        if let Some(asked) = later_stick.save_log(|| measure::power_asked(STICK, || battery.has_power())) {
+            notice(asked.map_or(messages::LOG_SAVED, |a| tests.start_power(a)));
         }
         // Battery and charger: each minute, when the status line that has them appears, on the
         // interrupts, for the charger's report, and again soon when the battery seems empty.

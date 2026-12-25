@@ -50,16 +50,15 @@ pub(super) fn upgrade(model: &Model, route: Option<sound::Route>) {
     if !allowed(model) {
         return;
     }
-    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
-        return notice(messages::NO_STICK);
-    }
-    announce(messages::CHECKING);
-    let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE)).and_then(|_| {
+    let work = || {
+        announce(messages::CHECKING);
+        emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE))?;
         announce(messages::UPGRADING);
         emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::UPGRADE_FAILED))
-    });
-    sys::umount(STICK);
-    sys::sync();
+    };
+    let Some(result) = dumbfw::any_usb_disk().then(|| stick::mounted(work)).flatten() else {
+        return notice(messages::NO_STICK);
+    };
     match result {
         Ok(()) => {
             say("emmc: upgraded");

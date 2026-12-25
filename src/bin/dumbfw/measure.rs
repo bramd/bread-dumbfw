@@ -104,7 +104,7 @@ impl Tests {
         if !more {
             say("power test: done");
         }
-        let saved = load_done && log_to_stick("power test");
+        let saved = load_done && save_log();
         if more {
             let wanted = t.wanted();
             say!("power test: {} {}", t.label(), if t.load().is_some_and(|l| l.2) { "on" } else { "off" });
@@ -159,17 +159,13 @@ fn set_state(wanted: Option<&Wanted>) {
     }
 }
 
-/// Appends the log to the stick if one is in, with the state of the hardware in a file of its
-/// own; returns whether it did.
-fn log_to_stick(title: &str) -> bool {
-    if !dumbfw::any_usb_disk() || !dumbfw::mount_stick() {
-        return false;
-    }
-    save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
-    let _ = fs::write(format!("{STICK}/dumbfw-hardware.txt"), power_test::hardware_state());
-    sys::umount(STICK);
-    sys::sync();
-    true
+/// With the state of the hardware in a file of its own; returns whether it was saved.
+fn save_log() -> bool {
+    let save = || {
+        stick::save_log("power test");
+        let _ = fs::write(format!("{STICK}/dumbfw-hardware.txt"), power_test::hardware_state());
+    };
+    dumbfw::any_usb_disk() && stick::mounted(save).is_some()
 }
 
 /// What `/sys/power/pm_test` can try, each going further than the one before, and none really
@@ -190,10 +186,8 @@ fn test_deep_sleep(gauge: Option<&Rt9428>) {
     let save = |title: &str| {
         for _ in 0..100 {
             feed_watchdog();
-            if dumbfw::mount_stick() {
-                save_stick_log(&format!("{STICK}/dumbfw-log.txt"), title);
-                sys::umount(STICK);
-                return sys::sync();
+            if stick::mounted(|| stick::save_log(title)).is_some() {
+                return;
             }
             msleep(100);
         }
