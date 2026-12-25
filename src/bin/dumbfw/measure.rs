@@ -29,11 +29,17 @@ pub(super) enum Asked {
     UnplugFirst,
 }
 
-/// Whether the stick asks for the power test. The file is deleted, so that it runs once.
+/// Whether the stick asks for the power test. Starting deletes the file, so that it runs once.
 pub(super) fn power_asked(stick: &str, has_power: impl FnOnce() -> bool) -> Option<Asked> {
     let file = format!("{stick}/{POWER}");
+    if !Path::new(&file).exists() {
+        return None;
+    }
     // On a charger there is no drain to measure.
-    Path::new(&file).exists().then(|| if !has_power() && fs::remove_file(&file).is_ok() { Asked::Start } else { Asked::UnplugFirst })
+    if has_power() {
+        return Some(Asked::UnplugFirst);
+    }
+    fs::remove_file(&file).map_err(|e| say!("{POWER}: {e}")).ok().map(|()| Asked::Start)
 }
 
 impl Tests {
@@ -63,6 +69,7 @@ impl Tests {
         if asked == Asked::UnplugFirst {
             return messages::UNPLUG_CHARGER;
         }
+        self.stop_cpu_load(); // of a test that still ran
         let test = PowerTest::new(now(), power_test::HALF);
         set_state(Some(&test.wanted()));
         self.power = Some(test);
@@ -89,14 +96,18 @@ impl Tests {
         self.power.as_ref().map_or("off", |t| t.label())
     }
 
+    fn stop_cpu_load(&mut self) {
+        if let Some(stop) = self.cpu_load.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Logs the step of the power test that is over, and starts the next one.
     pub(super) fn next(&mut self, power: Option<bool>, route: Option<sound::Route>) {
+        self.stop_cpu_load();
         let Some(t) = &mut self.power else { return };
         if let Some((_, name, on)) = t.load() {
             say!("volts load={name} on={on} power={power:?} 02={}", t.volts());
-        }
-        if let Some(stop) = self.cpu_load.take() {
-            stop.store(true, Ordering::Relaxed);
         }
         // A stick left in gets the log after each load, in case the battery runs out before the end.
         let load_done = t.load_done();
@@ -244,6 +255,9 @@ mod tests {
         assert_eq!(power_asked(&stick, || true), Some(Asked::UnplugFirst));
         assert_eq!(power_asked(&stick, || false), Some(Asked::Start));
         assert_eq!(power_asked(&stick, || false), None);
+        // One that cannot be deleted would start it each time.
+        fs::create_dir(format!("{stick}/{POWER}")).unwrap();
+        assert_eq!(power_asked(&stick, || false), None);
         fs::remove_dir_all(&stick).unwrap();
     }
 
@@ -299,5 +313,14 @@ mod tests {
         let mut tests = Tests::default();
         tests.ready(10.0, Some(1.0));
         assert_eq!((tests.label(), tests.due(10.0)), ("warmup", 25.0));
+    }
+
+    #[test]
+    fn starting_again_stops_the_load_of_the_test_before() {
+        let _firmware = firmware();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut tests = Tests { cpu_load: Some(stop.clone()), ..Tests::default() };
+        tests.start_power(Asked::Start);
+        assert!(stop.load(Ordering::Relaxed) && tests.cpu_load.is_none());
     }
 }

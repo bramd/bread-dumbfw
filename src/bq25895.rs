@@ -257,6 +257,9 @@ impl Control {
         };
         let Some(v) = chip.read(REG_INPUT) else { return };
         let have = v & IINLIM;
+        if self.target.is_some_and(|ma| have != input_code(ma)) {
+            self.own_limit = self.own_limit.map(|own| own.min(have));
+        }
         if want != self.target {
             let from = std::mem::replace(&mut self.target, want);
             self.retries = 0;
@@ -365,13 +368,14 @@ mod tests {
         regs: [u8; 0x15],
         writes: Vec<(u8, u8)>,
         broken: bool,
+        read_only: bool,
     }
 
     const DEFAULTS: [u8; 0x15] = [0x48, 0x05, 0x3d, 0x3a, 0x20, 0x13, 0x5e, 0x9d, 0x03, 0x44, 0x93, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x39];
 
     impl Fake {
         fn new() -> Fake {
-            Fake { regs: DEFAULTS, writes: Vec::new(), broken: false }
+            Fake { regs: DEFAULTS, writes: Vec::new(), broken: false, read_only: false }
         }
         /// A PC's port, found by D+/D-: 500 mA.
         fn plug_pc(&mut self) {
@@ -385,6 +389,9 @@ mod tests {
             if self.broken { None } else { self.regs.get(reg as usize).copied() }
         }
         fn write(&mut self, reg: u8, value: u8) -> bool {
+            if self.read_only {
+                return false;
+            }
             self.writes.push((reg, value));
             self.regs[reg as usize] = value;
             !self.broken
@@ -715,5 +722,32 @@ mod tests {
             (regs[0x0b], regs[0x14], regs[0x12], regs[0x00]) = ((source << 5) | (2 << 3) | POWER_GOOD, 0x39, 0x7f, 0x3f);
             assert!(facts(|i| regs.get(i as usize).copied(), false).iter().all(|f| f.len() < 20));
         }
+    }
+
+    #[test]
+    fn the_limit_put_back_is_the_lowest_the_chip_chose() {
+        let mut c = Control::default();
+        let mut chip = Fake::new();
+        chip.regs[0] = 0x40 | 63; // left by an earlier charger
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        chip.plug_pc();
+        c.step(&mut chip, 0.2, (2, Some(0x30)), false, true);
+        // Our own limit, when lowering it fails, is not the chip's.
+        chip.read_only = true;
+        c.step(&mut chip, 0.5, (2, Some(0x10)), false, false);
+        c.step(&mut chip, 0.6, (2, Some(0x10)), false, false);
+        chip.read_only = false;
+        c.step(&mut chip, 0.7, (2, Some(0x10)), true, false);
+        assert_eq!(input_ma(chip.regs[0]), 1500);
+        c.step(&mut chip, 1.0, (2, Some(0x00)), false, false);
+        assert_eq!(input_ma(chip.regs[0]), 500);
+        // Its own limit and another offer seen in the same step.
+        let mut c = Control::default();
+        chip.regs[0] = 0x40 | 63;
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        chip.plug_pc();
+        c.step(&mut chip, 0.2, (2, Some(0x10)), false, true);
+        c.step(&mut chip, 1.0, (2, Some(0x00)), false, false);
+        assert_eq!(input_ma(chip.regs[0]), 500);
     }
 }

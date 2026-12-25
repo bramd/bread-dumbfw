@@ -69,7 +69,11 @@ impl Tusb320 {
             Step::Nothing => {}
             Step::SetMode(v) => say!("USB-C: device only: {:?}", sys::i2c_write_byte(&self.0, REG_CONTROL, v)),
             Step::LetGo => say!("USB-C: host, letting go of the cable for the device-only mode: {:?}", self.set_terminations(false)),
-            Step::Reconnect => say!("USB-C: host, taking back the cable for the device-only mode: {:?}", self.set_terminations(true)),
+            Step::Reconnect => {
+                // Twice if need be: while they are off, no cable attaches.
+                let r = self.set_terminations(true).or_else(|_| self.set_terminations(true));
+                say!("USB-C: host, taking back the cable for the device-only mode: {r:?}");
+            }
         }
     }
 
@@ -195,11 +199,10 @@ impl DeviceOnly {
     /// register 0x0A, if it could be read.
     fn step(&mut self, now: f64, state: i32, control: Option<u8>) -> Step {
         self.again = f64::INFINITY;
-        let Some(control) = control else { return Step::Nothing };
         if state == 0 {
             self.gave_up = false;
         }
-        let set = is_device_only(control);
+        let set = control.is_some_and(is_device_only);
         if set {
             self.set_tries = 0;
         }
@@ -210,8 +213,9 @@ impl DeviceOnly {
                 return Step::Reconnect;
             }
             self.again = now + SOON;
-            return if state == 0 { Step::SetMode(ufp_mode(control)) } else { Step::Nothing };
+            return control.filter(|_| state == 0).map_or(Step::Nothing, |c| Step::SetMode(ufp_mode(c)));
         }
+        let Some(control) = control else { return Step::Nothing };
         match (set, state) {
             (true, _) => Step::Nothing,
             (false, 0) => {
@@ -328,5 +332,14 @@ mod tests {
     fn back_to_the_port_pin() {
         assert_eq!(port_mode(0x50), 0x40);
         assert!(is_device_only(0x50) && !is_device_only(0x40) && !is_device_only(0x30));
+    }
+
+    #[test]
+    fn a_failed_read_while_letting_go_doesnt_leave_the_cable_off() {
+        let mut d = DeviceOnly::default();
+        assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
+        assert_eq!(d.step(1.5, 0, None), Step::Nothing);
+        assert_eq!(d.due(), 1.5 + SOON);
+        assert_eq!(d.step(2.0, 0, None), Step::Reconnect);
     }
 }
