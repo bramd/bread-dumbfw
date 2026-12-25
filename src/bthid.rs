@@ -1076,8 +1076,9 @@ impl Session {
             })
         };
         let asker = next(&self.sdp);
-        let control = next(&self.control);
+        // A device opens the control channel first: looked at last, it is there too.
         let interrupt = next(&self.interrupt);
+        let control = next(&self.control);
         if failed {
             self.accept_pause = Instant::now() + ACCEPT_PAUSE;
         }
