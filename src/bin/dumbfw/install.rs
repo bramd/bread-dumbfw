@@ -5,6 +5,8 @@ use super::*;
 
 const INSTALL: &str = "dumbfw-emmc-install";
 const UNINSTALL: &str = "dumbfw-emmc-uninstall";
+/// Our target readers, by their EEPROM: the BI 40X, the BI 20X and the Mantis.
+const TARGETS: [&str; 4] = ["_HWBI40", "_HWBI20", "_APHQT40", "_HWQT40"];
 
 fn asked(stick: &str) -> Option<&'static str> {
     [UNINSTALL, INSTALL].into_iter().find(|f| Path::new(&format!("{stick}/{f}")).exists())
@@ -12,12 +14,11 @@ fn asked(stick: &str) -> Option<&'static str> {
 
 /// What to show if this model may not.
 fn refused(model: &Model) -> Option<Text> {
-    // shortcut: BI 40X only, until a tester's model has booted this way.
-    if model.is_bi40x() {
+    if TARGETS.contains(&model.eeprom) {
         return None;
     }
-    say("emmc: only tried on the BI 40X");
-    Some(messages::JOB_ONLY_ON_BI40X)
+    say("emmc: not on this model");
+    Some(messages::JOB_NOT_ON_THIS_MODEL)
 }
 
 /// Installs or removes the eMMC boot, as asked by a file on the stick, which is deleted
@@ -94,9 +95,9 @@ mod tests {
     }
 
     #[test]
-    fn only_on_the_bi40x() {
-        for model in MODELS {
-            assert_eq!(refused(model), (model.product != "Brailliant BI 40X").then_some(messages::JOB_ONLY_ON_BI40X));
-        }
+    fn only_on_the_target_readers() {
+        let allowed: Vec<&str> = MODELS.iter().filter(|m| refused(m).is_none()).map(|m| m.product).collect();
+        assert_eq!(allowed, ["Brailliant BI 40X", "Brailliant BI 20X", "APH Mantis Q40", "APH Mantis Q40"]);
+        assert!(MODELS.iter().filter_map(refused).all(|t| t == messages::JOB_NOT_ON_THIS_MODEL));
     }
 }

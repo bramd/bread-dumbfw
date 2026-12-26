@@ -14,8 +14,8 @@ const PART: &str = "/dev/mmcblk0p2";
 const MNT: &str = "/emmc";
 /// The one folder of installs before folders per image.
 const LEGACY_DIR: &str = "dumbfw";
-/// Files an image must have to boot on the BI 40X; the rest is what `SHA256SUMS` lists.
-const REQUIRED: [&str; 3] = ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.dtb"];
+/// Files an image must have to boot on each target reader; the rest is what `SHA256SUMS` lists.
+const REQUIRED: [&str; 5] = ["zImage", "rootfs.cpio.uboot", "bread-sama5d3_bi40.dtb", "bread-sama5d3_br20.dtb", "bread-sama5d3_qt40.dtb"];
 
 /// The one stock variable we change; its else branch is a plain power-on.
 const STOCK_HOOK: &str = "if gpio input ${gpioBR20VolUpButton} || gpio input ${gpioQT40HomeButton}; then run bootToRecovery; else run bootToOSNormal; fi";
@@ -484,13 +484,15 @@ mod tests {
     #[test]
     fn sums_list_the_files_and_need_those_to_boot() {
         let h = |c: char| c.to_string().repeat(64);
-        let text = format!("{}  zImage\n{}  rootfs.cpio.uboot\n{}  ./bread-sama5d3_bi40.dtb\n{} *./bread-sama5d3_br20.dtb\n{}  ./extra.txt\n", h('a'), h('b'), h('c'), h('d'), h('E'));
+        let text = format!("{}  zImage\n{}  rootfs.cpio.uboot\n{}  ./bread-sama5d3_bi40.dtb\n{} *./bread-sama5d3_br20.dtb\n{}  bread-sama5d3_qt40.dtb\n{}  ./extra.txt\n", h('a'), h('b'), h('c'), h('d'), h('f'), h('E'));
         let got = sums(&text).unwrap();
-        assert_eq!(got.len(), 5);
+        assert_eq!(got.len(), 6);
         assert_eq!(got[0], ("zImage".to_string(), h('a')));
         assert_eq!(got[3].1, h('d'));
-        assert_eq!(got[4], ("extra.txt".to_string(), h('e')));
-        assert_eq!(sums(&text.replace("  zImage", "  zImage2")).unwrap_err(), "zImage not in SHA256SUMS");
+        assert_eq!(got[5], ("extra.txt".to_string(), h('e')));
+        for f in REQUIRED {
+            assert_eq!(sums(&text.replace(f, "other")).unwrap_err(), format!("{f} not in SHA256SUMS"));
+        }
         assert!(sums(&text.replace(&h('b'), "abc")).is_err());
         assert!(sums(&text.replace("./extra.txt", "../etc/passwd")).is_err());
         assert!(sums(&text.replace("./extra.txt", "sub/extra.txt")).is_err());
@@ -509,8 +511,8 @@ mod tests {
         fs::write(dir.join("SHA256SUMS"), &text).unwrap();
         let d = dir.to_str().unwrap();
         let fed = Cell::new(0);
-        assert_eq!(check_image(d, &|| fed.set(fed.get() + 1)).unwrap().1.len(), 3);
-        assert_eq!(fed.get(), 3, "the watchdog, for every file");
+        assert_eq!(check_image(d, &|| fed.set(fed.get() + 1)).unwrap().1.len(), REQUIRED.len());
+        assert_eq!(fed.get(), REQUIRED.len(), "the watchdog, for every file");
         fs::write(dir.join("zImage"), b"damaged").unwrap();
         assert_eq!(check_image(d, &|| {}).unwrap_err(), "zImage doesn't match SHA256SUMS");
         fs::remove_file(dir.join("zImage")).unwrap();

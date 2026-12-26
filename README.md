@@ -676,7 +676,7 @@ under **Home, volume and power** above.
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick (not yet) |
+| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
@@ -815,7 +815,9 @@ Not chosen, for later:
   lists PC2, the DS1337's alarm, among them. Most pins already have their pull-up from reset.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
-## Booting from the reader's own storage (BI 40X)
+## Booting from the reader's own storage
+
+On the BI 40X, BI 20X and Mantis Q40; other models show `not on this model`.
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
 The cells show `installing`, then `log saved, installed`, and the file is deleted. From
@@ -824,10 +826,11 @@ then on:
 - **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
   both from U-Boot, and boots dumbfw from the eMMC in about a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
-- **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
+- **Power + volume up** (power + Home on the Mantis) at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
-  hold **Home with volume up for 2 s**, pressed in either order. The cells show `checking`,
+  hold **Home with volume up for 2 s**, pressed in either order (on the Mantis Fn + Backspace, Fn first).
+  The cells show `checking`,
   then `upgrading`, then `upgraded: power off`, and the reader turns off: the next power-on
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
