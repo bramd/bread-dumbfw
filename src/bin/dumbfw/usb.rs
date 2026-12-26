@@ -239,9 +239,11 @@ pub(super) struct Link {
 }
 
 impl Link {
-    /// Counts from `since`.
+    /// A change counts from `since`.
     pub(super) fn set(&mut self, up: bool, since: f64) {
-        (self.up, self.changed) = (up, since);
+        if up != self.up {
+            (self.up, self.changed) = (up, since);
+        }
     }
 
     fn held(&self, now: f64) -> bool {
@@ -302,8 +304,8 @@ mod tests {
         let mut link = Link::default();
         link.set(true, 10.0);
         link.cue(10.5);
-        link.set(true, 10.6);
         link.set(false, 0.0);
+        link.set(false, 10.7); // the kernel tells it too
         assert!(link.gone(10.7) && matches!(link.cue(10.7), Some(sound::Cue::UsbDisconnected)));
     }
 
