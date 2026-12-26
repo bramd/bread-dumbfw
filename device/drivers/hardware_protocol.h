@@ -27,14 +27,12 @@ static inline int bread_frame(const unsigned char *src, unsigned int length,
     return cells * stride;
 }
 
-/* Dot 8 or Enter: held, the way back to stock where Home is not known. */
+/* As leaven maps them. Dot 8 held is the way back to stock where Home is not known. */
 static inline unsigned int bread_confirm_code(unsigned int model,
                                                unsigned int scan)
 {
     if ((model == 0 && scan == 38) || (model == 2 && scan == 48))
         return 504; /* KEY_BRL_DOT8 */
-    if (model == 1 && scan == 95)
-        return 28;  /* KEY_ENTER */
     return 0;
 }
 

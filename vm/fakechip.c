@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MIT
-/* Simulated 88W8997 for the Bluetooth tester's VM test: its serial port as a pty
- * (linked to /dev/ttyS1), with the boot loader first and Bluetooth after a firmware load
- * over serial, or over SDIO (vm/fake_sdio.h). Power comes from a gpio-sim line. Like the
- * real chip it is deaf at the wrong speed, and it makes a few errors on purpose. Once
- * visible, a simulated phone connects, pairs, and asks for services. If one of those is HID
- * it opens the two channels, asks for the cell count and writes "pc" on the cells. While a
- * key is down it writes the key's code there. A second one speaks the standard braille
+/* Simulated 88W8997: its serial port as a pty (linked to /dev/ttyS1), with Bluetooth after a
+ * firmware load over SDIO (vm/fake_sdio.h). Power comes from a gpio-sim line. Like the real
+ * chip it is deaf at the wrong speed. While it is visible, a simulated phone connects when
+ * told, pairs, and asks for services. If one of those is HID it opens the two channels, asks
+ * for the cell count and writes "pc" on the cells. While a key is down it writes the key's
+ * code there. A second one speaks the standard braille
  * protocol instead, as an iPhone: it sends VoiceOver's identifier, writes "p2" with report
  * 0x20 on the interrupt channel, and while a key is down writes the report's two button bytes.
  * Files that make something happen: CRASH, the running chip is deaf until its power has been
- * off; PHONE, with "later" the phone waits for this; LEAVE, the phone disconnects; LOST, its
+ * off; PHONE, the phone comes for the first time; LEAVE, the phone disconnects; LOST, its
  * link times out; COME, it calls, which only works while the reader has page scan on;
  * FORGET, it drops its key for the reader; UNPLUG, it ends the pairing. With a 2 after it,
  * the second phone.
- * Usage: fakechip POWER_VALUE_FILE [dead|later] */
+ * Usage: fakechip POWER_VALUE_FILE [dead|hang] */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/ioctl.h>
@@ -40,24 +39,16 @@ struct radio_reg { __u32 addr, value; };
 #define LOST "/tmp/fakechip-lost"
 #define FORGET "/tmp/fakechip-forget"
 #define UNPLUG "/tmp/fakechip-unplug"
-#define HELPER_PAYLOAD 256 /* the most in a helper block; firmware has larger ones */
 
 enum { OFF, BOOT, RUN } state;
 static int port, radio;
-static speed_t speed;
-static bool dead, later;
-
-/* Boot loader. */
-static unsigned want, got, pieces;
-static bool acked, payload, helper, helper_loaded, erred;
-static unsigned char piece[4096];
-static long long asked_at;
+static bool dead;
 
 /* Bluetooth. */
 static unsigned char packet[2048];
 static unsigned packet_len;
 static unsigned char name[248];
-static bool loopback, visible, connectable;
+static bool visible, connectable;
 static int who; /* the phone that this is about: 0 or 1 */
 static struct {
     bool here, pairing, bonded;
@@ -109,7 +100,7 @@ static speed_t host_speed(void)
 
 static void transmit(const void *data, unsigned len)
 {
-    if (host_speed() != speed)
+    if (host_speed() != B3000000)
         return;
     while (len) {
         ssize_t n = write(port, data, len);
@@ -120,83 +111,13 @@ static void transmit(const void *data, unsigned len)
     }
 }
 
-static void ask(unsigned len)
-{
-    unsigned char m[5] = {0xa5, len, len >> 8, ~len, ~len >> 8};
-    transmit(m, sizeof m);
-    asked_at = now_ms();
-    acked = false;
-    got = 0;
-}
-
-static void start_boot(bool with_helper)
-{
-    state = BOOT;
-    speed = with_helper ? B3000000 : B115200;
-    helper_loaded = with_helper;
-    want = 16;
-    pieces = 0;
-    payload = erred = false;
-    helper = !with_helper;
-    if (!with_helper)
-        transmit("\xaa\x41\x50\xbe\xaf", 5);
-    ask(16);
-}
-
-static void start_bluetooth(speed_t at, const char *how)
+static void start_bluetooth(void)
 {
     state = RUN;
-    speed = at;
     packet_len = 0;
-    loopback = visible = false;
+    visible = false;
     phones[0].here = phones[1].here = false;
-    say("bluetooth runs, loaded over %s", how);
-}
-
-static void boot_byte(unsigned char b)
-{
-    if (!acked) {
-        if (b != 0x5a) {
-            say("BAD: %02x instead of an ACK", b);
-            return;
-        }
-        acked = true;
-        if (want)
-            return;
-        say("load over serial complete, %u pieces", pieces);
-        if (helper) {
-            usleep(30000);
-            start_boot(true);
-        } else {
-            start_bluetooth(B115200, helper_loaded ? "serial with helper" : "serial without helper");
-        }
-        return;
-    }
-    piece[got++] = b;
-    if (got < want)
-        return;
-    if (++pieces == 4 && !erred) {
-        erred = true; /* a checksum error: the same piece again */
-        ask(want | 1);
-        return;
-    }
-    if (payload) {
-        payload = false;
-        want = 16;
-    } else {
-        unsigned header[4];
-        memcpy(header, piece, 16);
-        if (header[0] == 1 && header[2] && header[2] <= sizeof piece) {
-            helper &= header[2] <= HELPER_PAYLOAD;
-            payload = true;
-            want = header[2];
-        } else if (header[0] == 4) {
-            want = 0;
-        } else {
-            say("BAD: header %x %x %x", header[0], header[1], header[2]);
-        }
-    }
-    ask(want);
+    say("bluetooth runs");
 }
 
 static void event(unsigned char code, const void *data, unsigned len)
@@ -350,10 +271,6 @@ static void phone_gets(const unsigned char *p, unsigned len)
 
 static void acl_data(const unsigned char *p, unsigned len)
 {
-    if (loopback) {
-        transmit(p, len);
-        return;
-    }
     who = p[1] == 2;
     event(0x13, (unsigned char[]){1, HANDLE, 0, 1, 0}, 5); /* buffer free */
     if (phone && len >= 9)
@@ -371,18 +288,6 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         who = p[0] == 2; /* the first byte of the address, or the handle */
     }
     switch (opcode) {
-    case 0x0401: { /* inquiry: two devices, one of them twice */
-        unsigned char r[15] = {1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0, 0, (unsigned char)-70};
-        command_status(opcode, 0);
-        event(0x22, r, 15);
-        r[14] = -50;
-        event(0x22, r, 15);
-        r[1] = 9;
-        event(0x22, r, 15);
-        usleep(200000);
-        event(0x01, zeros, 1);
-        break;
-    }
     case 0x0405: /* the reader looks for the phone */
         command_status(opcode, 0);
         say("connection from the reader, %s", bonded ? "known" : "unknown");
@@ -480,12 +385,6 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x1408:
         complete(opcode, (unsigned char[]){HANDLE, 0, 16}, 3);
         break;
-    case 0x1802: /* loopback: a connection with itself */
-        loopback = p[0];
-        complete(opcode, zeros, 0);
-        if (loopback)
-            event(0x03, (unsigned char[]){0, HANDLE, 0, 0, 0, 0, 0, 0, 0, 1, 0}, 11);
-        break;
     case 0x0c13:
         memcpy(name, p, len < sizeof name ? len : sizeof name);
         complete(opcode, zeros, 0);
@@ -505,9 +404,6 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
         complete(opcode, zeros, 0);
         visible = p[0] & 1;
         connectable = p[0] & 2;
-        who = 0;
-        if (visible && !phone && !later)
-            phone_comes(false);
         break;
     case 0x1002: { /* as the real chip with Laird's firmware */
         static const unsigned char commands[64] = {
@@ -541,25 +437,6 @@ static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
     case 0x2002:
         complete(opcode, (unsigned char[]){251, 0, 5}, 3);
         break;
-    case 0x200c:
-        complete(opcode, zeros, 0);
-        if (p[0]) {
-            unsigned char r[14] = {2, 1, 0, 0, 7, 7, 7, 7, 7, 7, 1, 0, (unsigned char)-80, 0};
-            for (int i = 0; i < 3; i++) {
-                r[4] = i;
-                event(0x3e, r, 13);
-            }
-        }
-        break;
-    case 0xfc09:
-        complete(opcode, zeros, 0);
-        usleep(20000);
-        speed = B3000000;
-        say("speed set, %u", p[0] | p[1] << 8 | p[2] << 16);
-        break;
-    case 0xfc0f:
-        complete(opcode, (unsigned char[]){0x99, 0x15, 0x5c, 0x10}, 4);
-        break;
     default:
         /* Success and zeros, longer than any answer needs. */
         complete(opcode, zeros, sizeof zeros);
@@ -576,7 +453,7 @@ static bool told(const char *file)
 static void phones_act(void)
 {
     for (who = 0; who < 2; who++) {
-        if (visible && !phone && later && told(PHONE))
+        if (visible && !phone && told(PHONE))
             phone_comes(false);
         if (bonded && !phone && told(COME)) {
             if (connectable)
@@ -651,7 +528,6 @@ int main(int argc, char **argv)
     if (argc < 2)
         return 2;
     dead = argc > 2 && !strcmp(argv[2], "dead");
-    later = argc > 2 && !dead;
     bool crashed = false;
     port = posix_openpt(O_RDWR | O_NOCTTY);
     if (port < 0 || grantpt(port) || unlockpt(port)) {
@@ -659,12 +535,13 @@ int main(int argc, char **argv)
         return 1;
     }
     char *slave = ptsname(port);
-    /* Held open, so the tester closing the port is no hangup. */
+    /* Held open, so closing the port is no hangup. */
     if (open(slave, O_RDWR | O_NOCTTY) < 0 || symlink(slave, "/dev/ttyS1")) {
         perror("fakechip: /dev/ttyS1");
         return 1;
     }
-    radio = open("/dev/radio", O_RDONLY);
+    /* A hanging chip would hang us too. */
+    radio = argc > 2 && !strcmp(argv[2], "hang") ? -1 : open("/dev/radio", O_RDONLY);
     say("ready on %s%s", slave, dead ? ", dead" : "");
     for (;;) {
         struct pollfd p = {.fd = port, .events = POLLIN};
@@ -683,25 +560,19 @@ int main(int argc, char **argv)
         } else if (power && state == OFF) {
             say("power on");
             usleep(20000);
-            start_boot(false);
+            state = BOOT;
         }
-        if (state == BOOT && pieces == 0 && sdio_running())
-            start_bluetooth(B3000000, "sdio");
+        if (state == BOOT && sdio_running())
+            start_bluetooth();
         if (state == RUN && !unlink(CRASH)) {
             crashed = true;
             say("crashed");
         }
-        if (crashed || host_speed() != speed)
+        if (crashed || host_speed() != B3000000)
             continue;
         if (state == RUN)
             phones_act();
-        for (ssize_t i = 0; i < n && state != OFF; i++) {
-            if (state == BOOT)
-                boot_byte(buf[i]);
-            else
-                bluetooth_byte(buf[i]);
-        }
-        if (state == BOOT && !acked && now_ms() - asked_at > 100)
-            ask(want | (erred && pieces == 4));
+        for (ssize_t i = 0; i < n && state == RUN; i++)
+            bluetooth_byte(buf[i]);
     }
 }

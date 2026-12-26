@@ -14,22 +14,9 @@ static bool fake_absent, fake_hang;
 module_param_named(absent, fake_absent, bool, 0444);
 module_param_named(hang, fake_hang, bool, 0444);
 
-struct fake_host {
-	u32 actual_clock;
-	struct { u32 clock, bus_width; } ios;
-};
-struct fake_card {
-	u32 sdio_funcs;
-	struct fake_host *host;
-};
-struct sdio_func {
-	u16 vendor, device;
-	struct fake_card *card;
-};
+struct sdio_func { };
 
-static struct fake_host fake_host = { .actual_clock = 33000000, .ios = { .bus_width = 2 } };
-static struct fake_card fake_card = { .sdio_funcs = 2, .host = &fake_host };
-static struct sdio_func fake_func = { .vendor = 0x02df, .device = 0x9141, .card = &fake_card };
+static struct sdio_func fake_func;
 
 static u8 fake_regs[256];
 static u32 fake_want = 16, fake_chunks;

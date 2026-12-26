@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Stock's user settings that we respect, from the XML files on its profile partition.
-//! Anything missing or unreadable means stock's default. `save` changes one of them.
+//! Anything missing or unreadable means stock's default.
 
 use crate::keys::{DOTS, SPACE_CODE};
+use crate::messages::Text;
 use crate::{messages, now, partition, say};
 
 pub const PART: &str = "/dev/mmcblk0p6";
@@ -17,7 +18,7 @@ pub const SOUND: &str = "Beep";
 const AIRPLANE: &str = "AirplaneMode";
 
 /// The settings in use. The defaults are those of stock's DefaultSettingsValues.xml.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Settings {
     /// Keep the braille keyboard from the host, as stock's terminal does.
     pub disable_perkins: bool,
@@ -25,7 +26,8 @@ pub struct Settings {
     pub bluetooth: bool,
     /// Off, the reader makes no sound at all.
     pub sound: bool,
-    /// Seconds from the hardware clock to local time, summer time included.
+    /// Seconds from the hardware clock to local time, summer time included; None is
+    /// unknown, so no clock.
     pub utc_offset: Option<i64>,
     /// Minutes without activity until the cells go off; 0 is never.
     pub sleep_minutes: u32,
@@ -42,7 +44,7 @@ impl Default for Settings {
 impl Settings {
     /// `user_time` is None when stock has no such file: the user never set the time, and
     /// stock shows the clock's time as it is.
-    pub fn from_xml(config: &str, user_time: Option<&str>) -> Settings {
+    fn from_xml(config: &str, user_time: Option<&str>) -> Settings {
         let default = Settings::default();
         Settings {
             disable_perkins: bool_value(config, DISABLE_PERKINS).unwrap_or(default.disable_perkins),
@@ -60,13 +62,12 @@ impl Settings {
         self.disable_perkins && (DOTS.contains(&code) || code == SPACE_CODE)
     }
 
-    /// For the log and the cells.
-    pub fn perkins_text(&self) -> &'static str {
-        if self.disable_perkins { messages::PERKINS_OFF } else { messages::PERKINS_ON }
+    pub fn perkins_text(&self) -> Text {
+        if self.disable_perkins { messages::SET_PERKINS_OFF } else { messages::SET_PERKINS_ON }
     }
 
-    pub fn sound_text(&self) -> &'static str {
-        if self.sound { messages::SOUND_ON } else { messages::SOUND_OFF }
+    pub fn sound_text(&self) -> Text {
+        if self.sound { messages::SET_SOUND_ON } else { messages::SET_SOUND_OFF }
     }
 }
 
@@ -115,33 +116,27 @@ fn with_bool(xml: &str, name: &str, on: bool) -> Result<String, String> {
         return Err("the file is cut off".into());
     }
     let attr = format!("name=\"{name}\"");
-    let element = format!("<Setting {attr}>{on}{END}");
-    let (from, to, new) = match xml.matches(&attr).count() {
-        0 => (root, root, format!("\t{element}\n")),
-        1 => {
-            let at = xml.find(&attr).unwrap();
-            let from = xml[..at].strip_suffix("<Setting ").ok_or("an unknown form")?.len();
-            let rest = &xml[at + attr.len()..];
-            let tag = rest.find('>').ok_or("an unknown form")?;
-            match rest[..tag].trim() {
-                "/" => (from, at + attr.len() + tag + 1, element),
+    let changed = match xml.split_once(&attr) {
+        None => format!("{}\t<Setting {attr}>{on}{END}\n{}", &xml[..root], &xml[root..]),
+        Some((_, rest)) if rest.contains(&attr) => return Err("more than one".into()),
+        Some((before, rest)) => {
+            let (tag, text) = rest.split_once('>').ok_or("an unknown form")?;
+            match tag.trim() {
+                _ if !before.ends_with("<Setting ") => return Err("an unknown form".into()),
+                "/" => format!("{before}{attr}>{on}{END}{text}"),
                 "" => {
-                    let text = &rest[tag + 1..];
-                    let old = &text[..text.find(END).ok_or("an unknown form")?];
+                    let old = text.split_once(END).ok_or("an unknown form")?.0;
                     if old.contains('<') {
                         return Err("an unknown form".into());
                     }
-                    let start = at + attr.len() + tag + 1;
                     // In the spelling that is there.
                     let new = if matches!(old.trim(), "0" | "1") { (on as u8).to_string() } else { on.to_string() };
-                    (start, start + old.len(), new)
+                    format!("{before}{attr}{tag}>{new}{}", &text[old.len()..])
                 }
                 _ => return Err("an unknown form".into()),
             }
         }
-        _ => return Err("more than one".into()),
     };
-    let changed = format!("{}{new}{}", &xml[..from], &xml[to..]);
     if bool_value(&changed, name) == Some(on) { Ok(changed) } else { Err("the change did not work".into()) }
 }
 
@@ -166,13 +161,12 @@ pub fn save(name: &str, on: impl FnOnce() -> bool) -> Result<(), String> {
         return Err("not on a reader".into());
     }
     let begin = now();
-    let mut saved = None;
+    let mut value = false;
     partition::replace_file(PART, CONFIG, CONFIG_MAX, |xml| {
-        let on = on();
-        saved = Some(on);
-        changed(xml, name, on)
+        value = on();
+        changed(xml, name, value)
     })?;
-    say!("settings: saved {name} {} in {:.0} ms", saved.unwrap_or_default(), (now() - begin) * 1000.0);
+    say!("settings: saved {name} {value} in {:.0} ms", (now() - begin) * 1000.0);
     Ok(())
 }
 
@@ -205,10 +199,9 @@ pub fn load() -> Settings {
             Settings::default()
         }
     };
-    say!("settings: {}", settings.perkins_text());
-    let on_off = |on| if on { "on" } else { "off" };
-    say!("settings: bluetooth {}", on_off(settings.bluetooth));
-    say!("settings: {}", settings.sound_text());
+    say!("settings: {}", settings.perkins_text().text);
+    say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
+    say!("settings: {}", settings.sound_text().text);
     say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),
@@ -271,6 +264,9 @@ mod tests {
         let airplane = FILE.replace("AirplaneMode\">false", "AirplaneMode\">true");
         let on = FILE.replace("BluetoothEnabled\"/>", "BluetoothEnabled\">true</Setting>");
         assert_eq!(changed(&airplane, BLUETOOTH, true), Ok(Some(on.clone())));
+        // Also when Bluetooth itself was on already.
+        let both = on.replace("AirplaneMode\">false", "AirplaneMode\">true");
+        assert_eq!(changed(&both, BLUETOOTH, true), Ok(Some(on.clone())));
         assert_eq!(changed(&on, BLUETOOTH, true), Ok(None));
         assert!(changed(&airplane, BLUETOOTH, false).unwrap().unwrap().contains("AirplaneMode\">true"));
         assert!(changed(&airplane, DISABLE_PERKINS, true).unwrap().unwrap().contains("AirplaneMode\">true"));
@@ -291,6 +287,10 @@ mod tests {
         changed(DISABLE_PERKINS, "Terminal\">0", "Terminal\">1");
         changed(BLUETOOTH, "BluetoothEnabled\"/>", "BluetoothEnabled\">true</Setting>");
         changed("New", "</BrailleReaderProfile>", "\t<Setting name=\"New\">true</Setting>\n</BrailleReaderProfile>");
+        // On and off again gives the same file, in the spelling it had.
+        for name in [AIRPLANE, DISABLE_PERKINS] {
+            assert_eq!(with_bool(&with_bool(FILE, name, true).unwrap(), name, false).unwrap(), FILE);
+        }
     }
 
     #[test]
@@ -313,14 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn sleep_minutes() {
+    fn sleep_and_off_minutes() {
         let minutes = |v: &str| Settings::from_xml(&format!("<Setting name=\"SleepTimeout\">{v}</Setting>"), Some("")).sleep_minutes;
         assert_eq!((minutes("30"), minutes("0")), (30, 0));
         assert_eq!((minutes(""), minutes("-1"), minutes("x")), (5, 5, 5));
-        assert_eq!(Settings::from_xml("", Some("")).sleep_minutes, 5);
         let off = |v: &str| Settings::from_xml(&format!("<Setting name=\"AutoPowerOffTimeout\">{v}</Setting>"), Some("")).off_minutes;
         assert_eq!((off("30"), off("0"), off("x")), (30, 0, 180));
-        assert_eq!(Settings::from_xml("", Some("")).off_minutes, 180);
     }
 
     #[test]

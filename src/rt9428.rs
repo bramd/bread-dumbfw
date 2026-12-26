@@ -30,8 +30,8 @@ pub fn is_empty(charge: u16) -> bool {
     charge < 3 * 256
 }
 
-/// Charge in percent, scaled by 1.17 like stock's CapacityScaling, as stock stops charging at a raw 86%. From
-/// the whole register: scaling whole percents would skip some.
+/// In percent, scaled by 1.17 like stock's CapacityScaling: stock stops charging at a raw 86%.
+/// From the whole register: scaling whole percents would skip some.
 pub fn percent(charge: u16) -> u8 {
     ((charge as u32 * 117 + 12_800) / 25_600).min(100) as u8
 }
@@ -45,6 +45,8 @@ mod tests {
         assert_eq!(percent(0), 0);
         // 58.5% raw (the gauge before a deep sleep): 68.4%.
         assert_eq!(percent(0x3a80), 68);
+        // 58% raw: 67.86%, rounded up.
+        assert_eq!(percent(0x3a00), 68);
         // 85.5% raw is already full; never over 100.
         assert_eq!(percent(0x5580), 100);
         assert_eq!(percent(0xffff), 100);

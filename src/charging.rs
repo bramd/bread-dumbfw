@@ -57,7 +57,6 @@ impl ChargerChip {
         }
     }
 
-    /// `full`: charging is held off until the battery needs it again.
     pub fn facts(&self, full: bool) -> Vec<String> {
         match self {
             Self::Bq25895(chip, _) => bq25895::facts(|reg| sys::i2c_read_byte(chip, reg), full),
@@ -65,10 +64,10 @@ impl ChargerChip {
         }
     }
 
-    /// Has the input limit follow the USB-C offer; returns lines for the log.
+    /// Sets the chip up, and its input limit to what the source gives; returns lines for the log.
     pub fn step(&mut self, now: f64, tusb: (i32, Option<u8>), minute: bool, interrupt: bool) -> Vec<String> {
         match self {
-            Self::Bq25895(chip, control) => control.step(&mut I2cChip(chip), now, tusb, minute, interrupt),
+            Self::Bq25895(chip, control) => control.step(chip, now, tusb, minute, interrupt),
             Self::Bq24075(chip) => chip.step(tusb.0),
         }
     }
@@ -81,14 +80,12 @@ impl ChargerChip {
     }
 }
 
-struct I2cChip<'a>(&'a File);
-
-impl bq25895::Chip for I2cChip<'_> {
+impl bq25895::Chip for File {
     fn read(&mut self, reg: u8) -> Option<u8> {
-        sys::i2c_read_byte(self.0, reg)
+        sys::i2c_read_byte(self, reg)
     }
     fn write(&mut self, reg: u8, value: u8) -> bool {
-        sys::i2c_write_byte(self.0, reg, value).is_ok()
+        sys::i2c_write_byte(self, reg, value).is_ok()
     }
 }
 
@@ -99,7 +96,9 @@ mod tests {
     #[test]
     fn what_any_charger_says() {
         let text = |state, power, full| charge_facts(Some(Charge { state, power }), full);
-        assert_eq!([text(2, true, false), text(0, true, false), text(0, true, true)], [["charging"], ["not charging"], ["full"]]);
+        assert_eq!([0, 1, 2, 3].map(|state| text(state, true, false)), [["not charging"], ["pre-charge"], ["charging"], ["charge done"]]);
+        // Held off, but the chip may still be charging for a moment.
+        assert_eq!([text(0, true, true), text(2, true, true)], [["full"], ["charging"]]);
         assert_eq!(text(2, false, false), ["no external power"]);
         assert_eq!(charge_facts(None, true), ["charger unknown"]);
     }

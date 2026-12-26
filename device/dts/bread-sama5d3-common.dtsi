@@ -9,10 +9,10 @@
 #include "sama5d3_emac.dtsi"
 
 / {
-	compatible = "braille-unlocker,sama5d3-recovery", "atmel,sama5d3", "atmel,sama5";
+	compatible = "atmel,sama5d3", "atmel,sama5";
 	aliases { mmc0 = &mmc0; };
 	chosen { stdout-path = "serial0:115200n8"; };
-	reboot-marker { compatible = "braille-unlocker,reboot-marker"; };
+	reboot-marker { compatible = "dumbfw,reboot-marker"; };
 	memory@20000000 { reg = <0x20000000 0x08000000>; };
 	vcc3v3: regulator-3v3 {
 		compatible = "regulator-fixed";
@@ -74,14 +74,11 @@
 };
 
 &pinctrl {
-	recovery {
+	dumbfw {
 		keypad_i2c_pins: keypad-i2c-pins {
 			atmel,pins = <AT91_PIOA 18 AT91_PERIPH_B AT91_PINCTRL_PULL_UP
 			              AT91_PIOA 19 AT91_PERIPH_B AT91_PINCTRL_PULL_UP>;
 		};
-	};
-
-	dumbfw {
 		dumbfw_keypad_irq: dumbfw-keypad-irq {
 			atmel,pins = <AT91_PIOC 3 AT91_PERIPH_GPIO AT91_PINCTRL_PULL_UP>;
 		};
@@ -101,7 +98,7 @@
 	 * stock's DT for all three models: it wakes the driver, which polls until it is high
 	 * again. */
 	keypad@8 {
-		compatible = "braille-unlocker,keypad";
+		compatible = "dumbfw,keypad";
 		reg = <8>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&dumbfw_keypad_irq>;
@@ -118,7 +115,7 @@
 &spi1 {
 	status = "okay";
 	braille_display: display@0 {
-		compatible = "braille-unlocker,display";
+		compatible = "dumbfw,display";
 		reg = <0>;
 		spi-max-frequency = <8000000>;
 		vdd5v-supply = <&vcc5v>;

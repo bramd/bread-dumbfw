@@ -18,7 +18,7 @@ pub struct Bq24075 {
     /// EN1 and EN2, which choose the input limit.
     limit_pins: Option<[sys::GpioOut; 2]>,
     limit_ma: u16,
-    /// As last logged; None without a source, Some(None) for an offer that says nothing.
+    /// As last logged; None without a cable, Some(None) for an offer that says nothing.
     last_offer: Option<Option<u16>>,
     source_chip: Option<File>,
     /// What the cable leads to, once known.
@@ -42,7 +42,7 @@ impl Bq24075 {
         })
     }
 
-    /// As the USB-C chip of the BI 40X says it: nothing attached, or we are the device.
+    /// As `Tusb320::read` has it: 0 nothing attached, 2 we are the device, -1 unreadable.
     pub fn attached(&self) -> i32 {
         match sys::key_down(&self.lines, sys::KEY_CONNECT) {
             None => -1,
@@ -52,7 +52,8 @@ impl Bq24075 {
     }
 
     pub fn charge(&self) -> Option<Charge> {
-        Some(charge_from(sys::key_down(&self.lines, sys::KEY_CONNECT)?, sys::key_down(&self.lines, sys::KEY_BATTERY)?))
+        let down = |key| sys::key_down(&self.lines, key);
+        Some(charge_from(down(sys::KEY_CONNECT)?, down(sys::KEY_BATTERY)?))
     }
 
     pub fn facts(&self, full: bool) -> Vec<String> {
@@ -86,27 +87,23 @@ impl Bq24075 {
         } else {
             (self.last_offer, self.source) = (None, None);
         }
-        let want = limit_for(offer.max(self.source.map(|s| s.ma)));
-        if want != self.limit_ma && self.set_limit(want == MAX_MA) {
+        let want = limit_for(offer, self.source.map(|s| s.ma));
+        if want != self.limit_ma && self.limit_pins.as_ref().is_some_and(|pins| set_limit(want == MAX_MA, |pin, high| pins[pin].set(high))) {
             log.push(format!("charger: input limit {} -> {want} mA", self.limit_ma));
             self.limit_ma = want;
         }
         log
     }
-
-    /// First both pins low, 100 mA: both high would cut the power for a moment.
-    fn set_limit(&self, max: bool) -> bool {
-        let Some([en1, en2]) = &self.limit_pins else { return false };
-        if max {
-            en1.set(false) && en2.set(true)
-        } else {
-            en2.set(false) && en1.set(true)
-        }
-    }
 }
 
-fn limit_for(offer: Option<u16>) -> u16 {
-    offer.unwrap_or(DEFAULT_MA).clamp(DEFAULT_MA, MAX_MA)
+/// By `set`, with 0 for EN1 and 1 for EN2. First both low, 100 mA: both high would cut the power for a moment.
+fn set_limit(max: bool, mut set: impl FnMut(usize, bool) -> bool) -> bool {
+    let (low, high) = if max { (0, 1) } else { (1, 0) };
+    set(low, false) && set(high, true)
+}
+
+fn limit_for(offer: Option<u16>, source: Option<u16>) -> u16 {
+    offer.max(source).unwrap_or(DEFAULT_MA).clamp(DEFAULT_MA, MAX_MA)
 }
 
 fn charge_from(cable: bool, charging: bool) -> Charge {
@@ -126,7 +123,44 @@ mod tests {
     }
 
     #[test]
-    fn the_input_limit_follows_the_offer_up_to_the_chips_maximum() {
-        assert_eq!([None, Some(500), Some(1500), Some(3000)].map(limit_for), [500, 500, 1500, 1500]);
+    fn the_input_limit_is_the_highest_offer_up_to_the_chips_maximum() {
+        assert_eq!([None, Some(500), Some(1500), Some(3000)].map(|offer| limit_for(offer, None)), [500, 500, 1500, 1500]);
+        assert_eq!([None, Some(500)].map(|offer| limit_for(offer, Some(1500))), [1500, 1500]);
+        assert_eq!(limit_for(Some(1500), Some(500)), 1500);
+    }
+
+    #[test]
+    fn the_limit_pins_are_never_both_high() {
+        let mut pins = [true, false];
+        for (max, end) in [(true, [false, true]), (false, [true, false])] {
+            assert!(set_limit(max, |pin, high| {
+                pins[pin] = high;
+                pins != [true, true]
+            }));
+            assert_eq!(pins, end);
+        }
+        let mut tried = 0;
+        assert!(!set_limit(true, |_, _| {
+            tried += 1;
+            false
+        }));
+        assert_eq!(tried, 1, "the first pin may still be high");
+    }
+
+    #[test]
+    fn the_source_goes_with_the_cable() {
+        let mut chip = Bq24075 {
+            lines: File::open("/dev/null").unwrap(),
+            limit_pins: None,
+            limit_ma: DEFAULT_MA,
+            last_offer: None,
+            source_chip: None,
+            source: Some(Source { name: "charger", ma: 1500 }),
+        };
+        // The offer is logged once. Without the pins the limit stays.
+        assert_eq!([chip.step(2).len(), chip.step(2).len()], [1, 0]);
+        assert_eq!((chip.source.is_some(), chip.limit_ma), (true, DEFAULT_MA));
+        assert!(chip.step(0).is_empty() && chip.source.is_none());
+        assert_eq!(chip.step(2).len(), 1, "a new cable");
     }
 }

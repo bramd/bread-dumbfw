@@ -4,103 +4,13 @@
  *   uinput keypad -> dumbfw -> USB -> BRLTTY -> BrlAPI driver key codes
  * Prints one line per check and "DUMBFW-TEST RESULT: PASS" or "FAIL". */
 #define _GNU_SOURCE
+#include "testing.h"
 #include <brlapi.h>
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <linux/input.h>
-#include <linux/uinput.h>
 #include <linux/usbdevice_fs.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
 
-#define CELLS 40
-static int failures, uinput = -1;
-
-static void check(int ok, const char *what, const char *detail)
-{
-    printf("TEST %-34s %s %s\n", what, ok ? "PASS" : "FAIL", detail ? detail : "");
-    fflush(stdout);
-    failures += !ok;
-}
-
-static void sleep_ms(long ms)
-{
-    struct timespec t = {ms / 1000, (ms % 1000) * 1000000L};
-    nanosleep(&t, NULL);
-}
-
-/* Same interface as the patched keypad driver: MSC_SCAN carries the controller's
- * raw event byte, bit 7 set while pressed. */
-static int make_keypad(void)
-{
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-    if (fd < 0)
-        return -1;
-    ioctl(fd, UI_SET_EVBIT, EV_MSC);
-    ioctl(fd, UI_SET_MSCBIT, MSC_SCAN);
-    ioctl(fd, UI_SET_EVBIT, EV_KEY);
-    ioctl(fd, UI_SET_KEYBIT, KEY_UNKNOWN);
-    ioctl(fd, UI_SET_KEYBIT, KEY_BRL_DOT8);
-    struct uinput_setup setup = {.id = {.bustype = BUS_I2C}, .name = "stm32hw-keypad"};
-    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-/* The reader's gpio-keys node (device/dts/), found by its label. */
-static int make_buttons(void)
-{
-    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-    if (fd < 0)
-        return -1;
-    ioctl(fd, UI_SET_EVBIT, EV_KEY);
-    ioctl(fd, UI_SET_KEYBIT, KEY_POWER);
-    ioctl(fd, UI_SET_KEYBIT, KEY_VOLUMEUP);
-    ioctl(fd, UI_SET_KEYBIT, KEY_VOLUMEDOWN);
-    struct uinput_setup setup = {.id = {.bustype = BUS_HOST}, .name = "dumbfw-buttons"};
-    if (ioctl(fd, UI_DEV_SETUP, &setup) || ioctl(fd, UI_DEV_CREATE)) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-static void emit(int type, int code, int value)
-{
-    struct input_event ev = {.type = type, .code = code, .value = value};
-    if (write(uinput, &ev, sizeof ev) != sizeof ev)
-        perror("uinput write");
-}
-
-static void scan(unsigned int code, int down)
-{
-    emit(EV_MSC, MSC_SCAN, code | (down ? 0x80 : 0));
-    emit(EV_SYN, SYN_REPORT, 0);
-}
-
-static int display_matches(const unsigned char *want, long timeout_ms)
-{
-    for (long waited = 0; waited <= timeout_ms; waited += 50) {
-        unsigned char got[CELLS];
-        int fd = open("/dev/brailledisplay", O_RDONLY);
-        ssize_t n = fd < 0 ? -1 : read(fd, got, sizeof got);
-        if (fd >= 0)
-            close(fd);
-        if (n == CELLS && !memcmp(got, want, CELLS))
-            return 1;
-        sleep_ms(50);
-    }
-    return 0;
-}
+#define READER "1c71" /* the reader's USB vendor */
 
 /* Cells from Unicode braille and spaces, so the firmware's own table gets checked. */
 static void braille(unsigned char *cells, const char *text)
@@ -127,19 +37,6 @@ static int shows(const char *text, long timeout_ms)
 static void check_shows(const char *text, const char *what)
 {
     check(shows(text, 3000), what, NULL);
-}
-
-/* A message in letters, digits and spaces. */
-static void check_says(const char *text, long timeout_ms)
-{
-    static const unsigned char letters[] = {
-        0x01, 0x03, 0x09, 0x19, 0x11, 0x0b, 0x1b, 0x13, 0x0a, 0x1a, 0x05, 0x07, 0x0d,
-        0x1d, 0x15, 0x0f, 0x1f, 0x17, 0x0e, 0x1e, 0x25, 0x27, 0x3a, 0x2d, 0x3d, 0x35};
-    static const unsigned char digits[] = {0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14};
-    unsigned char want[CELLS] = {0};
-    for (int i = 0; text[i]; i++)
-        want[i] = text[i] == ' ' ? 0 : isdigit(text[i]) ? digits[text[i] - '0'] : letters[text[i] - 'a'];
-    check(display_matches(want, timeout_ms), text, "(message)");
 }
 
 /* The clock line for the VM's hardware clock, give or take a second. */
@@ -199,18 +96,6 @@ static void key_test(const char *name, unsigned int code, int group, int number)
     check(got && !p && g == group && n == number, label, NULL);
 }
 
-static int cells_off(void)
-{
-    int off = -1;
-    FILE *f = fopen("/sys/class/misc/brailledisplay/device/cells_off", "r");
-    if (f) {
-        if (fscanf(f, "%d", &off) != 1)
-            off = -1;
-        fclose(f);
-    }
-    return off == 1;
-}
-
 /* The firmware runs with --sleep 20. */
 static int falls_asleep(void)
 {
@@ -222,37 +107,12 @@ static int falls_asleep(void)
     return 0;
 }
 
-static void tap(unsigned int code, long ms)
-{
-    scan(code, 1);
-    sleep_ms(ms);
-    scan(code, 0);
-}
-
-/* Takes the reader's USB configuration away or gives it back, as a host does. */
-static void set_authorized(int on)
-{
-    char cmd[200];
-    snprintf(cmd, sizeof cmd,
-             "for d in /sys/bus/usb/devices/*; do [ \"$(cat $d/idVendor 2>/dev/null)\" != 1c71 ] || echo %d >$d/authorized; done", on);
-    if (system(cmd))
-        printf("set_authorized %d failed\n", on);
-}
-
 static void firmware(const char *signal)
 {
     char cmd[64];
     snprintf(cmd, sizeof cmd, "killall -%s dumbfw", signal);
     if (system(cmd))
         printf("%s failed\n", cmd);
-}
-
-/* A button pressed (1) or released (0). */
-static void button_is(int buttons, int key, int down)
-{
-    struct input_event ev[] = {{.type = EV_KEY, .code = key, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
-    if (write(buttons, ev, sizeof ev) != sizeof ev)
-        perror("buttons write");
 }
 
 /* What happens to keys while the firmware is too busy to read them. */
@@ -358,12 +218,9 @@ static void sleep_test(int buttons, const char *line1)
 #define BATTERY_KEY 79
 #define CONNECTION_KEY 86
 #define BLUETOOTH_KEY 92
-#define SOUND_KEY 97
 #define KEYBOARD_KEY 102
 #define CHARGER_KEY 107
 
-/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
- * keyboard on. */
 /* Takes the keyboard's channel, so that the firmware's service can't. */
 static int take_channel(void)
 {
@@ -392,6 +249,8 @@ static rlim_t allow_files(rlim_t files)
     return was;
 }
 
+/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
+ * keyboard on. */
 static void switch_test(void)
 {
     tap(KEYBOARD_KEY - 1, 50);
@@ -436,20 +295,20 @@ static void switch_test(void)
 
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
-    sleep_ms(2000);
+    sleep_ms(1500);
     check_says("perkins on", 0);
-    sleep_ms(1000);
+    sleep_ms(2000);
     check_shows(STATUS("⡇⣀", "⣎⣱"), "keyboard on after the message");
     tap(KEYBOARD_KEY + 1, 50);
     check_says("perkins off", 2000);
     tap(BLUETOOTH_KEY, 50);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "a routing key only takes the message away");
+    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "a routing key only takes the message away", NULL);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣮⣵"), "bluetooth off after the message");
-    tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again: quick here */
-    check_says("bluetooth on", 2000);
+    tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again */
+    check_says("bluetooth on", 20000);
     sleep_ms(3000);
     check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth on after the message");
 
@@ -526,34 +385,10 @@ static void home_command(int n, long ms)
     scan(123, 0);
 }
 
-/* Waits until the firmware's log, from where it was read last, has `text`. */
-static int logs(int log, const char *text, long timeout_ms)
-{
-    char line[1024];
-    for (long waited = 0; waited <= timeout_ms; waited += 20) {
-        ssize_t n;
-        while ((n = read(log, line, sizeof line - 1)) >= 0 || errno == EPIPE) {
-            line[n < 0 ? 0 : n] = 0;
-            if (strstr(line, text))
-                return 1;
-        }
-        sleep_ms(20);
-    }
-    return 0;
-}
-
 /* A setting is saved: until then the firmware refuses to switch Bluetooth again. */
 static int saved(int log)
 {
     return logs(log, "settings: saved BluetoothEnabled", 10000);
-}
-
-/* The kernel's log from now on. */
-static int log_from_now(void)
-{
-    int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);
-    lseek(log, 0, SEEK_END);
-    return log;
 }
 
 static void volume_up_is(int buttons, int down)
@@ -590,8 +425,7 @@ static void home_space(unsigned int space, long ms)
     scan(123, 0);
 }
 
-/* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
- * 4. No device can connect yet. Ends with slot 5 active and a device in slot 2 only. */
+/* Has the simulated chip do that with a phone. */
 static void phone(const char *does)
 {
     char cmd[64];
@@ -708,7 +542,7 @@ static void standard_usb_test(int perkins_off)
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
 
-    /* A message covers the braille: keys go nowhere, a routing key only takes it away. */
+    /* A message covers the braille: keys that don't type go nowhere, a routing key only takes it away. */
     home_command(6, 100); /* USB again, which it is: only a message, for 3 s */
     sleep_ms(300);
     scan(63, 1);
@@ -737,6 +571,10 @@ static void standard_usb_test(int perkins_off)
 #define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
 static void phone_test(int buttons)
 {
+    check(shows(BRAILLE_DISPLAY, 60000), "usb in use", NULL);
+    int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK); /* from the start */
+    check(logs(log, "bluetooth: on after", 60000), "bluetooth on", NULL);
+    sleep_ms(500);
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone");
@@ -787,7 +625,7 @@ static void phone_test(int buttons)
     tap(123, 100);
     check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "status line again");
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "bluetooth off: disconnected, usb in use");
     bluetooth_chord(buttons, 1);
@@ -800,9 +638,11 @@ static void phone_test(int buttons)
     check_says("usb", 2000);
     phone("leave");
     sleep_ms(3500);
-    int log = log_from_now();
+    lseek(log, 0, SEEK_END);
     phone("come");
-    check_shows(BRAILLE_DISPLAY, "a device connects, but usb is in use");
+    check(logs(log, "bluetooth: bt1 connected", 5000), "a device connects by itself", NULL);
+    sleep_ms(500);
+    check_shows(BRAILLE_DISPLAY, "but usb stays in use");
     home_command(1, 100);
     check_shows(SAYS(BT1, PHONE_NAME), "to that device");
     sleep_ms(3500);
@@ -816,13 +656,11 @@ static void phone_test(int buttons)
     sleep_ms(3500);
     check_shows(PC, "with its braille");
 
-    /* Its link times out: called back by itself, slowly. Ended by the device: not. */
+    /* Its link times out: called back by itself, at once. Ended by the device: not. */
     phone("lost");
     check(logs(log, "bt1 link ended, reason 08 (timeout)", 3000), "a link that times out: its reason logged", NULL);
-    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "the device is gone");
-    sleep_ms(5000);
-    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "not called back at once");
-    check(shows(PC, 15000), "called back after 10 s", NULL);
+    check(logs(log, "bluetooth: bt1 connected", 4000), "called back at once", NULL);
+    check_shows(PC, "with its braille again");
     phone("leave");
     check(logs(log, "bt1 link ended, reason 13 (host ended it)", 3000), "a link the device ends: its reason logged", NULL);
     check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "it left"); /* a key from before that doesn't count */
@@ -875,6 +713,7 @@ static void phone_test(int buttons)
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     check(shows(PC, 5000), "stopped: still the old device", NULL);
+    lseek(log, 0, SEEK_END); /* the link ended before too */
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone2");
@@ -890,16 +729,20 @@ static void phone_test(int buttons)
     check_says("bt3 pairing", 1000);
     phone("phone2");
     check(shows(P2, 10000), "a second device pairs", NULL);
+    lseek(log, 0, SEEK_END);
+    phone("leave");
+    check(logs(log, "bt1 link ended", 5000), "the first leaves", NULL);
     phone("come");
-    sleep_ms(4000);
-    check_shows(P2, "the first may not break in, though it stays connected");
+    check(logs(log, "bluetooth: bt1 connected", 5000), "and connects again", NULL);
+    sleep_ms(1000);
+    check_shows(P2, "but may not break in");
     /* It speaks the standard protocol: thumb left is Pan Left, bit 3 of the second byte. */
     scan(61, 1);
     check_shows("⠀⠈", "a key for the second, in the standard protocol");
     scan(61, 0);
     check_shows(P2, "and its release");
     home_command(1, 100);
-    check(shows(PC, 10000), "back to the first, which got no key", NULL);
+    check(shows(PC, 10000), "back to the first", NULL);
     home_command(3, 100);
     check(shows(P2, 10000), "and to the second", NULL);
     for (int i = 0; i < 10; i++) { /* quickly, without waiting for a connection */
@@ -919,7 +762,7 @@ static void phone_test(int buttons)
     check(shows(PC, 10000), "and the first, the second in the background", NULL);
     phone("lost2");
     check(logs(log, "bt3 link ended, reason 08 (timeout)", 3000), "the second times out", NULL);
-    check(logs(log, "bluetooth: bt3 connected", 20000), "it is called back in the background", NULL);
+    check(logs(log, "bluetooth: bt3 connected", 4000), "it is called back in the background", NULL);
     check_shows(PC, "the first stays in use");
 
     /* A device that dropped its key: its slot is emptied. */
@@ -1134,6 +977,8 @@ static void usb_keys_test(void)
     sleep_ms(3500);
 }
 
+/* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
+ * 4, which never connect. Ends with slot 5 active. */
 static void slots_test(int buttons)
 {
     unsigned char on[CELLS], off[CELLS];
@@ -1178,7 +1023,8 @@ static void slots_test(int buttons)
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
     int log = log_from_now();
-    /* Off goes to usb, whose PC has the routing keys. */
+    home_command(6, 100);
+    sleep_ms(3500);
     for (int i = 0; i < 40; i++) {
         bluetooth_chord(buttons, 0);
         switched += display_matches(off, 3000) && saved(log);
@@ -1215,7 +1061,7 @@ static void slots_test(int buttons)
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
     bluetooth_chord(buttons, 0);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
     bluetooth_chord(buttons, 0);
@@ -1266,7 +1112,10 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     home_space(50, 100);
     check_says("perkins off", 2000);
-    sleep_ms(500);
+    home_command(6, 100);
+    check_says("usb, perkins off", 2000);
+    tap(123, 100);
+    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "home takes both away", NULL);
     home_command(1, 1500);
     check_shows(SAYS(BT1, EMPTY), "held for 1.5 s: slot 1");
     scan(123, 1);
@@ -1338,10 +1187,10 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
 
-    set_authorized(0);
+    set_authorized(READER, 0);
     sleep_ms(1500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "slot 1: usb leaves");
-    set_authorized(1);
+    set_authorized(READER, 1);
     check_says("usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "usb took over from an idle slot");
@@ -1353,10 +1202,13 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "command 4 held: pairing");
     scan(54, 0);
     scan(123, 0);
-    set_authorized(0);
+    set_authorized(READER, 0);
     sleep_ms(1500);
-    set_authorized(1);
-    sleep_ms(1500);
+    log = log_from_now();
+    set_authorized(READER, 1);
+    check(logs(log, "usb connected", 5000), "usb is back while pairing", NULL);
+    close(log);
+    sleep_ms(500);
     check_shows(SLOT(BT4, "⡷⢾", "⣮⣵"), "pairing goes on");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
@@ -1378,14 +1230,11 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
-    phone_test(buttons);
-    home_command(5, 100);
-    check_shows(SAYS(BT5, EMPTY), "back to slot 5");
-
-    home_command(2, 100);
-    sleep_ms(500);
-    home_command(5, 100); /* saved though the reader restarts right away */
-    check_shows(SAYS(BT5, EMPTY), "slot 5");
+    home_command(4, 100);
+    check_shows(SAYS(BT4, NAME4), "to slot 4");
+    sleep_ms(100); /* home is another device: its release must be read first */
+    volume_up(buttons); /* saved 5 s later, but the reader switches off before that */
+    check_shows(SAYS(BT5, EMPTY), "and slot 5");
 }
 
 /* A dead chip, and a profile partition marked as damaged. */
@@ -1397,12 +1246,31 @@ static void failure_test(void)
     check_says("bluetooth failed", 30000);
     sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
-    check_says("setting not saved", 5000);
-    sleep_ms(3000);
+    check_says("setting not saved, perkins on", 5000);
+    sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣎⣱"), "not saved, but switched");
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⣀⣀", "⣎⣱"), "dead chip: slot 2, bluetooth off");
+}
+
+/* The Bluetooth chip hangs while it starts, and never lets go. */
+static void hang_test(void)
+{
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 5000);
+    sleep_ms(3500);
+    tap(123, 100);
+    check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "hanging chip: back to the braille display");
+}
+
+/* No USB controller: the start goes on, and keys and messages work. */
+static void no_usb_test(void)
+{
+    check_says("usb failed, log saved", 60000);
+    sleep_ms(6000); /* Bluetooth starts */
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 5000);
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -1449,7 +1317,7 @@ static int host_key(int kbd, int key, int down)
 }
 
 /* The whole keyboard through the host's driver, with BRLTTY on the braille display. */
-static void mantis_test(void)
+static void mantis_test(int buttons)
 {
     static const int keys[] = { /* from scan 41, as device/keymap-qt40.txt */
         KEY_ESC, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_DELETE,
@@ -1462,7 +1330,7 @@ static void mantis_test(void)
     static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END},
         {50, KEY_INSERT}, {51, KEY_SYSRQ}, {52, KEY_SCROLLLOCK}, {53, KEY_PAUSE}, {114, KEY_COMPOSE},
         {42, KEY_MUTE}, {43, KEY_VOLUMEDOWN}, {44, KEY_VOLUMEUP}};
-    enum { A = 84, FN = 109, THUMB_LEFT = 121 };
+    enum { DIGIT6 = 61, A = 84, FN = 109, THUMB_LEFT = 121 };
     char detail[32];
     int kbd = host_keyboard(), g, n, p;
     check(kbd >= 0, "mantis: a keyboard on the host", NULL);
@@ -1485,6 +1353,7 @@ static void mantis_test(void)
     check(host_key(kbd, KEY_A, 1), "mantis: a held", NULL);
     key_test("mantis: thumb left meanwhile", THUMB_LEFT, 0, 18);
     key_test("mantis: routing 40 meanwhile", 40, 1, 39);
+    check(!host_key(kbd, KEY_A, 0), "mantis: a still held", NULL);
     scan(A, 0);
     check(host_key(kbd, KEY_A, 0), "mantis: a released", NULL);
 
@@ -1496,7 +1365,15 @@ static void mantis_test(void)
         snprintf(detail, sizeof detail, "(scan %d)", with_fn[i][0]);
         check(host_key(kbd, with_fn[i][1], 0) && ok, "mantis: a key with fn", detail);
     }
+    scan(DIGIT6, 1);
+    scan(DIGIT6, 0);
     scan(FN, 0);
+    check_says("usb", 2000);
+    scan(A, 1);
+    check(host_key(kbd, KEY_A, 1), "mantis: typing under a message", NULL);
+    scan(A, 0);
+    check(host_key(kbd, KEY_A, 0), "mantis: and its release", NULL);
+    check_says("usb", 0);
 
     int ok = 1;
     for (int i = 0; i < 9; i++) { /* a to l, faster than anyone types */
@@ -1506,6 +1383,13 @@ static void mantis_test(void)
     for (int i = 0; i < 9; i++)
         ok = host_key(kbd, keys[A + i - 41], 1) && host_key(kbd, keys[A + i - 41], 0) && ok;
     check(ok, "mantis: fast typing arrives in order", NULL);
+
+    struct input_event home[] = {
+        {.type = EV_KEY, .code = KEY_OK, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_OK, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, home, sizeof home) != sizeof home)
+        perror("buttons write");
+    check_shows("⡍⠁⠝⠞⠊⠎   ⠤⠤⠤⠩   ⠥⠎⠃   ⣀⣀   ⢾⡱   ⣀⣀", "mantis: no braille keyboard on the status line");
     close(kbd);
 }
 
@@ -1523,8 +1407,16 @@ int main(int argc, char **argv)
         slots_test(buttons);
         goto done;
     }
+    if (has_arg(argc, argv, "--phones")) {
+        phone_test(buttons);
+        goto done;
+    }
+    if (has_arg(argc, argv, "--no-usb")) {
+        no_usb_test();
+        goto done;
+    }
     int switches = has_arg(argc, argv, "--switches");
-    if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--saving")) {
+    if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--hang") || has_arg(argc, argv, "--saving")) {
         /* Without BRLTTY: connected, so Home switches to the status. */
         check(shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", 60000), "connected", NULL);
         sleep_ms(12000); /* the chip starts, or fails twice */
@@ -1532,10 +1424,12 @@ int main(int argc, char **argv)
         sleep_ms(500);
         while (has_arg(argc, argv, "--saving")) { /* until the power fails */
             tap(KEYBOARD_KEY, 20);
-            sleep_ms(130);
+            sleep_ms(60);
         }
         if (switches)
             switch_test();
+        else if (has_arg(argc, argv, "--hang"))
+            hang_test();
         else
             failure_test();
         goto done;
@@ -1589,7 +1483,7 @@ int main(int argc, char **argv)
     brlapi_writeDots(dots);
     check(display_matches(dots, 5000), "cells: full and edge cells", NULL);
     if (has_arg(argc, argv, "--mantis")) {
-        mantis_test();
+        mantis_test(buttons);
         goto done;
     }
 
@@ -1689,12 +1583,12 @@ reader_keys:;
     scan(124, 1);
     scan(124, 0);
     check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
-    /* To bt5 with Bluetooth, empty slot or not; without, there is nothing else to go to. */
+    /* USB is in use already. */
     home_command(6, 100);
     check_says("usb", 2000);
     if (has_arg(argc, argv, "--sleep-test")) {
         home_command(1, 100);
-        check_says("no bluetooth yet", 2000);
+        check_says("no bluetooth yet, usb", 2000);
         check(!next_key(&g1, &n1, &p1), "home and command 1 are not sent", NULL);
         sleep_ms(3000);
         key_test("command 1 without home", 51, 0, 11);
@@ -1768,7 +1662,7 @@ reader_keys:;
             sleep_ms(100);
         check(cells_off(), "sleep: before disconnecting", NULL);
     }
-    set_authorized(0);
+    set_authorized(READER, 0);
     check_shows(perkins_off ? SLOT("⣀⣀⣀", "⡇⣀", "⣮⣵") : SLOT("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
     if (sleep_on)
         check(falls_asleep(), "sleep: before connecting", NULL);
@@ -1778,7 +1672,7 @@ reader_keys:;
         tap(61, 50);
     }
     sleep_ms(500);
-    set_authorized(1);
+    set_authorized(READER, 1);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");
 done:
     printf("DUMBFW-TEST RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);

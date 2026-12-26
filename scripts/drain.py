@@ -22,6 +22,7 @@ import math
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 LINE = re.compile(r"^\[\s*([\d.]+)\] gauge (.*)$")
 MIN_MINUTES = 10  # shorter runs move too few gauge steps to fit
@@ -117,7 +118,8 @@ def power_test(lines):
         halves.append((float(m[1]), m[2], m[3] == "true", sum(mv) / len(mv) if usable else None))
     drops = defaultdict(list)
     for before, on, after in zip(halves, halves[1:], halves[2:]):
-        one_test = before[0] < on[0] < after[0] and before[1] == on[1] == after[1]
+        # Minutes that follow each other.
+        one_test = before[0] < on[0] < after[0] < before[0] + 180 and before[1] == on[1] == after[1]
         if one_test and (before[2], on[2], after[2]) == (False, True, False) and None not in (before[3], on[3], after[3]):
             drops[on[1]].append((before[3] + after[3]) / 2 - on[3])
     return drops
@@ -198,6 +200,10 @@ def test():
     drops = power_test(lines + lines)
     assert {k: len(v) for k, v in drops.items()} == {"cpu": 10, "keypad": 10}, drops
     assert abs(sum(drops["cpu"]) / 10 - 2) < 0.2 and abs(sum(drops["keypad"]) / 10) < 0.2, drops
+    # A test broken off, and another one 17 minutes later: no time on spans the two.
+    again = [line.replace(f"[{i * 60 + 60:8.3f}]", f"[{i * 60 + 1260:8.3f}]") for i, line in enumerate(lines[:21])]
+    drops = power_test(lines[:4] + again)["cpu"]
+    assert len(drops) == 11, drops
     # The stick pulled out halfway through a minute off: the times on around it don't count.
     start, words = lines[4].rsplit("02=", 1)
     words = words.strip().split(",")
@@ -215,6 +221,29 @@ def test():
     assert len(d) == 10 and abs(sum(d) / 10 - 22.7) < 0.3, d
     gauge = [f"[{60 * m:8.3f}] gauge 02=c9e0 04={0x5000 - 32 * m:04x} power=Some(false) test={'cpu' if m < 21 else 'cells'}\n" for m in range(42)]
     assert [round(m) for m, *_ in whole_tests(gauge + gauge)] == [41] and not table(gauge)[0]
+
+    # Lines in the firmware's own formats, over two boots; the gauge didn't answer at first.
+    source = "\n".join(p.read_text(encoding="utf-8") for p in Path(__file__).parent.parent.glob("src/**/*.rs"))
+    (gauge,), (volts,) = re.findall(r'"(gauge 02=.*)"', source), re.findall(r'"(volts load=.*)"', source)
+    values = {"asleep": "false", "bt": "Some(true)", "bt_host": "true", "pairing": "false", "attach": "-1", "power": "None"}
+
+    def written(form, *words, **named):
+        words = iter(words)
+        return re.sub(r"\{(\w*)(?::\?)?\}", lambda m: (values | named)[m[1]] if m[1] else next(words), form)
+
+    lines = ["[   1.000] " + written(gauge, "----", "----", label="off")]
+    for start, percent, minutes in ((2, 80, 30), (1, 50, 60)):
+        for m in range(minutes + 1):
+            charge = round((percent - 0.1 * m) / DISPLAY_SCALE * 256)
+            lines.append(f"[{start + 60 * m:8.3f}] " + written(gauge, "c9e0", f"{charge:04x}", label="off"))
+    ((state, (minutes, rate, _)),) = table(lines)[0].items()
+    assert state == " ".join(f"{k}={v}" for k, v in values.items()) + " test=off", state
+    assert minutes == 90 and abs(rate + 6) < 0.1, (minutes, rate)
+    (loads,) = re.findall(r"const LOADS: .* = \[(.*)\];", source)
+    for load in re.findall(r"\w+", loads):
+        assert IN_TEST.search(f"test={load}"), load
+        m = VOLTS.match("[   1.000] " + written(volts, "c9e0,c9d0", name=load, on="true", power="Some(false)"))
+        assert m and m.groups() == ("1.000", load, "true", "Some(false)", "c9e0,c9d0"), load
     print("ok")
 
 

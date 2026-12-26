@@ -111,6 +111,8 @@ ATTRIBUTE_GROUPS(fake);
 /* The record in device/drivers/hardware.md: 40 cells, model 6, cell type 0 (KGS_HV513). */
 static unsigned char eeprom[128] = { 0xfe, 0xca, 0xad, 0xbe, 0, 40, 0, 6 };
 
+module_param_named(model, eeprom[7], byte, 0);
+
 static int eeprom_read(void *priv, unsigned int offset, void *val, size_t bytes)
 {
     memcpy(val, eeprom + offset, bytes);

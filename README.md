@@ -1,6 +1,6 @@
 # bread-dumbfw: dumb USB and Bluetooth braille firmware for HumanWare/APH readers
 
-A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into a USB
+A tiny Linux that boots from a USB stick (through HumanWare's own marker file, as leaven does) and turns the reader into a USB
 HID braille display, and a Bluetooth one too. It speaks two protocols:
 
 - HumanWare's own HID protocol, which BRLTTY's `hw` driver and NVDA's Brailliant driver
@@ -8,7 +8,7 @@ HID braille display, and a Bluetooth one too. It speaks two protocols:
 - The standard HID braille display protocol (usage page 0x41), which VoiceOver and NVDA's
   "Standard HID Braille Display" driver use.
 
-On the reader it only changes `bootinprod` (cleared, as leaven does), the settings you
+On the reader it only changes `bootinprod` (cleared, so the stick is started once), the settings you
 switch on the status line, and the devices you pair. Installing it on the reader's own
 storage is optional.
 
@@ -17,21 +17,21 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
-| `src/bin/bttest.rs` | Bluetooth tester image for the BI 40X: starts the WiFi/Bluetooth chip in every known way and logs what works | BI 40X (2026-12-10): NXP, Laird and stock firmware all start, with Laird's 20 of 20 restarts, and a device paired; in QEMU with a simulated chip |
-| `src/radio.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port and SDIO, firmware loading, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test`, with simulated boot loaders that make errors |
-| `src/bluetooth.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Bluetooth on and off in the firmware: power and kernel stack; and starting the BI 40X's chip and the other models' | `cargo test` for trying again and the power cut; the BI 40X's in QEMU with a simulated chip; the other one on a BI 20X |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
+| `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
+| `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
+| `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
-| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | The charger, whichever the model has; the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; BI 40X; the BQ24075, `cc.rs` and `usb3751.rs` on a BI 20X |
-| `src/suspend.rs` | Deep sleep and waking by the clock | `cargo test` for the sleep time; the rest only on a reader |
+| `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | Charging, whichever chips the model has: the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; the BI 40X's in QEMU; BI 40X; BI 20X |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
-| `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters | Checked while building |
-| `src/lib.rs`, `src/hid.rs`, `src/sys.rs` | Shared helpers, the HID protocol bytes, kernel interfaces | `cargo test`: protocol bytes equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
+| `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters, by kind | Checked while building |
+| `src/hid.rs` | The HID protocol bytes | `cargo test`: they equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
+| The rest of `src/` | Shared helpers, keys, status lines, sound, logging: the top of each file says what it is | `cargo test` |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
 | `device/` | Builds the reader images: the kernel's config, the device trees and the RAM disk | Builds; DTB checked |
-| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](https://github.com/LibreBraille/leaven), with dumbfw's changes | Builds; BI 40X |
+| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](device/drivers/README.md), with dumbfw's changes | Builds; BI 40X |
 
 ## Build and test
 
@@ -49,7 +49,7 @@ sh scripts/docker.sh device   # reader images only
 Building the container takes about 1 minute. The first run after that takes about 15 minutes:
 it downloads the kernel, U-Boot and Debian's armhf BRLTTY, and builds two kernels. Later runs
 reuse the `dumbfw-work` volume.
-The images land in `out/flash-keytest/`, `out/flash-dumbfw/` and `out/flash-bttest/`.
+The images land in `out/flash-keytest/` and `out/flash-dumbfw/`.
 
 The VM tests run side by side, one QEMU per CPU (change it with `VM_JOBS`), longest first.
 Each prints one line; a failing one also prints its output. All output is in `results/` in
@@ -69,9 +69,8 @@ everything in CI, without privileges or KVM.
   - Dots, space, command, thumb and routing keys and chords arrive as the right HumanWare key codes.
   - A power button press reaches the firmware but not BRLTTY.
   - The connect beep plays on the VM's virtio sound card.
-  - A stopped firmware trips the VM's watchdog (an i6300esb).
   - As a Mantis: every key, and those that change with Fn, arrive through Linux's own keyboard driver
-    while BRLTTY has the braille display.
+    while BRLTTY has the braille display. A stopped firmware trips the VM's watchdog (an i6300esb).
 - **`vm/run-keytest.sh`**:
   - The key tester runs as PID 1 against a virtual USB stick.
   - A simulated user reads each prompt off the fake cells and presses the key.
@@ -100,22 +99,28 @@ everything in CI, without privileges or KVM.
     reader, its slot is emptied. Windows may
     behave differently.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
+  - With an unknown model, it goes back to stock before USB and Bluetooth start.
+  - Without a USB controller, the cells show `usb failed` and the rest works.
+  - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
+    setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
     sound and holds the old or the new file.
-- **`vm/run-bttest.sh`**:
-  - The Bluetooth tester runs as PID 1 against a simulated chip (`vm/fakechip.c` for the
-    serial port, `vm/fake_sdio.h` behind the real `/dev/radio` driver).
-  - The chip loads firmware over serial and SDIO, reports checksum errors, refuses a
-    broken file, and passes to the kernel's own Bluetooth stack.
-  - A simulated phone connects, pairs, asks for services and answers echoes. No address,
-    name or key may be in the log.
-  - With a dead chip the tester finishes and says so. If the chip hangs, the watchdog resets
-    the reader, and the log on the stick ends at that step.
+  - Deep sleep comes only with the cells and Bluetooth off, and not with a stick or a charger in.
+    Keys and Bluetooth work after it. A sleep that fails isn't tried again for an hour, and the
+    reader still switches off in time.
+  - A PC that is there from the start takes over from a remembered slot that isn't connected.
+  - The charger gets stock's values, also after a reset, and the input limit that the USB-C
+    source offers. A chip that doesn't answer for a while does no harm. Charging stops when full,
+    a PC isn't taken for a charger, and an empty battery switches the reader off.
   - Not covered: the reader's SDIO controller, serial port, pins and clock, and the radio.
 
 The VM swaps the reader's hardware for test doubles behind the same interfaces:
 - `vm/fake_display.c` provides `/dev/brailledisplay` plus `nb_cells` and `cells_model`.
   Like the real driver it refuses writes until the model is set. It also has a BI 40X's EEPROM.
+- `vm/fakechip.c` is the BI 40X's Bluetooth chip on its serial port, with the two simulated
+  devices, and `vm/fake_sdio.h` its SDIO side, behind the real `/dev/radio` driver.
+- `vm/fake_power.c` is its gauge, charger, USB-C controller and clocks, and a deep sleep that
+  takes no time. `vm/hwtest.c` plugs in chargers and lets hours pass.
 - A `uinput` keypad emits the same `MSC_SCAN` events as the keypad driver.
 
 ## On the reader
@@ -128,15 +133,15 @@ one at or below the address. Use the file built with that image; it is never ins
 
 ### 1. Key tester (`out/flash-keytest`)
 
-1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
-   leaven documents.
+1. The cells show `keytest`, then `press dot8`. Press dot 8, which skips
+   keys from then on.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
    thumb keys, Home and volume down (not where it is a button instead of a keypad key).
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
    On a Mantis, Enter takes the place of dot 8, and only some of its keyboard's keys are asked for.
-3. `routing left to right dot8 skips`: press every routing key once, from left to right.
-   Dot 8 skips the whole run; the key map is then `dumbfw-keymap-partial.txt`, which the
-   firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
+3. `routing dot8 skips`: press every routing key once, from left to right.
+   Dot 8, or no key for 20 s, ends the run; the key map is then `dumbfw-keymap-partial.txt`,
+   which the firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
 4. `other keys then wait`: press any key not asked for yet, including power and
    volume (shown as `button …`), then wait 20 s.
 5. `done remove usb`: unplug the stick, and the reader reboots to stock.
@@ -162,10 +167,10 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 
 | File | Read | Does | Afterwards |
 |---|---|---|---|
-| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | leaven's mark of a dumbfw stick: without it no log and the built-in key map | kept |
-| `dumbfw-emmc-install` | at boot | installs the eMMC boot (below) | deleted |
-| `dumbfw-emmc-uninstall` | at boot | removes it | deleted |
-| `dumbfw-sleep-test` | at boot | tests deep sleep (Design decisions) | deleted |
+| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
+| `dumbfw-emmc-install` | at boot from the stick | installs the eMMC boot (below) | deleted once done |
+| `dumbfw-emmc-uninstall` | at boot from the stick | removes it | deleted once done |
+| `dumbfw-sleep-test` | at boot from the stick | tests deep sleep (Design decisions) | deleted |
 | `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
 | `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
@@ -181,7 +186,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    forward, left and previous back.
    - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
      Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
-     On 20 cells there is no model, and the gaps are one cell.
+     On 20 cells there is no model, and the gaps are one cell. The Mantis has no braille
+     keyboard, so no symbol or switch for it.
      - The connection: `usb` with a PC, ⣀⣀⣀ without, or `bt1` to `bt5` for a Bluetooth slot.
        ⣿⣿⣿ means that the BI 40X's USB-C port took the wrong role, which shouldn't happen, as
        dumbfw makes it device only.
@@ -200,14 +206,22 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - Press dots and space bars last: while one is down, the keypad reports no other keys.
    - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
 
-   **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. The thumb keys pan one that is longer than the cells, such as a long device
-   name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
-   host meanwhile, nor until all keys are up again.
+   **Messages** cover the cells for 3 s.
+   - A new one replaces the last of its kind (connections, settings, the charger, what is
+     saved, installing and tests) and goes before the others, which all stay 3 s more:
+     `log saved, installed`.
+   - What the reader is busy with, such as `installing` or `power off`, shows alone until it is
+     done.
+   - A routing key takes them all away and does nothing else. Home does too, and changes the view.
+   - The thumb keys pan what is longer than the cells, and stop at both ends; each press shows
+     it for 3 s more.
+   - Typing goes on when the braille is under it: dots, space bars and the Mantis's keyboard
+     reach the host. Any other key releases them there, and none reaches it until all are up.
 
    **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as
-   through the lines. A routing key or Home goes back to the status line.
+   through the lines. A routing key goes back to the status line, Home to the
+   braille.
    - The model, on the first or third line: its serial number, and the firmware's image on
      the eMMC, or `started from a stick`.
    - The battery: its charge and voltage.
@@ -224,7 +238,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
    - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all. Volume up held for
-     2 s switches it on, volume down off, in both views.
+     2 s switches it on, volume down off, in both views. The Mantis has no volume buttons.
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
    - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
@@ -232,7 +246,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
-     - After `bluetooth failed` nothing is saved.
+     - If switching it on ends in `bluetooth failed`, that is not saved.
      - Stock's airplane mode keeps it off at the start. Switching it on here also ends that
        in stock's settings.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
@@ -251,7 +265,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      no code to compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
      device, if any, go. Any key or button, or 3 minutes without a device, stops it:
      `pairing stopped`, and the connection from before is back. A long low note says pairing
-     has started, and comes back softly every 10 s while it lasts; three notes in minor say
+     has started, and comes back softly every 10 s while it lasts; three falling notes say
      it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
      says `bluetooth off`.
    - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
@@ -263,12 +277,14 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      paired in one has to pair again in the other. The PC sees one reader, as both use the
      chip's own address.
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
-     on any key except volume, Home and what is pressed with Home, while it isn't connected.
-     It tries at once, then waits 10, 20, 40 and 80 s between tries, and stops. Devices in a
-     slot can also call the reader.
+     on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
+     Home, Fn's slot keys), while it isn't connected.
+     It tries twice in a row, 5.12 s each (the time to search all frequencies once), then four
+     more times with a pause of 5, 10, 15 and 20 s before each, and stops after 82 s. Devices in
+     a slot can also call the reader.
    - When a device ends the connection, the reader waits until you press one of those keys
      or change slots: calling could wake a PC that just went to sleep. After a timeout (out of range) it calls the
-     device back on its own from 10 s on, also in the background.
+     device back on its own at once, with a series like that, also in the background.
    - A device that has removed the reader is removed from its slot (`bt2 unpaired by
      host`). Another failed link key check shows `bt2 key check failed`, and then the reader
      waits as above.
@@ -281,10 +297,10 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - A device from another slot can connect by itself and then takes over, but not from
      one with a screen reader, nor from a PC on USB that is in use. In that last case it
      connects, and you can go to it.
-   - A PC that is plugged in takes over if the slot in use isn't connected.
+   - A PC that is plugged in takes over if the slot in use isn't connected, also when it was
+     plugged in at the start.
    - The connection in use is remembered when the reader restarts, unless Bluetooth is off
-     or stock's airplane mode on: then it starts on USB. A PC that is already plugged in doesn't
-     take over from it in the first 10 s.
+     or stock's airplane mode on: then it starts on USB.
 
    On the 20-cell models, the key on PE24 does nothing for now.
 5. **Press power** to turn the cells off, and again to turn them on. In
@@ -306,12 +322,13 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.
 6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
-   `log saved` the stick can come out again.
+   `log saved` the stick can come out again. `log not saved`: it is full or damaged.
 7. **Hold Home for 3 s** to leave: the reader reboots to stock. Without a key map that has
-   Home for this model, hold dot 8 for 5 s instead, through leaven's own
-   mapping of that key.
+   Home for this model, hold dot 8 for 5 s instead: the keypad driver
+   knows that key by itself.
 8. **Hold power for 2 s** to switch the reader off: two quick low notes say it can be let
-   go. Pressing power again starts stock.
+   go. Pressing power again starts stock, or dumbfw
+   if it is on the eMMC.
 
 The reader also stops by itself:
 - If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It
@@ -333,7 +350,8 @@ step), then the state. The gauge has no current reading (0x16, a MAX17048's CRAT
     uv run scripts/drain.py D:/dumbfw-log.txt
 
 This fits a line to each run of samples in one state, and prints %/h, mV/h and hours from
-100% to empty per state. Runs under 10 minutes are listed but not counted.
+100% to empty per state. Runs under 10 minutes don't count; a state with
+only those is listed apart.
 
 **Don't compare states within one session.** The gauge works out the charge from the voltage,
 so the rates change with the battery level by more than most loads do: a test that began and
@@ -383,36 +401,6 @@ the same stick.
   the clearest. Holding Home stops the test, by rebooting to stock.
 - No setting is saved. Bluetooth goes back to its setting at the end.
 
-### 3. Bluetooth tester (`out/flash-bttest`, BI 40X only)
-
-Finds out how to start the reader's WiFi/Bluetooth chip, a Marvell/NXP 88W8997 on a
-Laird ST60 module. WiFi is never used. The chip keeps no firmware of its own, so the tester
-loads each file in the stick's `bttest` folder. The build puts the Laird firmware there that
-dumbfw uses. You can add others; none are in this repository:
-
-| Name on the stick | Loaded over | For example |
-|---|---|---|
-| `uart-NAME.bin` | the serial port, Bluetooth only | NXP's `uart8997_bt_v4.bin` ([imx-firmware](https://github.com/nxp-imx/imx-firmware)) |
-| `uart-helper.bin` | the serial port, before each of those | NXP's `helper_uart_3000000.bin` |
-| `sdio-NAME.bin` | SDIO, WiFi and Bluetooth together | Laird's `88W8997_60_sdio_uart_v*.bin` ([releases](https://github.com/Ezurio/Sterling-60-Release-Packages/releases)), or stock's own from `/lib/firmware/lrdmwl` |
-
-It needs no keys and takes about five minutes per file. The cells show the step, such as
-`3 of 3 laird-5.5.59.5 load 60%`. Firmware over SDIO is tested further: data sent through
-the chip and back, Bluetooth without the SDIO side, and 20 restarts as fast as they go.
-
-With the first firmware that works the cells show `pair: BI40X test 180 s - 0 paired`.
-**For those three minutes, find and pair `BI40X test` with a phone or PC**, several if you
-like, and accept any code. The device may disconnect right after, as the tester offers no
-services. Use a device that isn't paired with the reader in stock, because stock probably
-has the same Bluetooth address, and remove `BI40X test` from it afterwards. The reader
-forgets the pairing. `done: … work - remove usb` is the end; without the stick the reader
-reboots to stock.
-
-`bttest-log.txt` on the stick has every step, with a summary at the end. It is written step
-by step, and a step that hangs resets the reader to stock. The log only has the vendor half
-of the reader's address, and of other devices their number, signal strength, delay and which
-services they ask for.
-
 ## Design decisions
 
 - **FunctionFS, not the kernel's `f_hid`.**
@@ -457,14 +445,14 @@ services they ask for.
   controller has no VBUS line. Without a cable it is off, so a PC connects anew with each
   cable, and a charger is never taken for a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
-  - The model comes from the EEPROM (`src/model.rs`). 40 → C131 BI 40X, 20 → C141 BI 20X.
+  - The model comes from the EEPROM (`src/model.rs`). If it, or the type of its cells, is unknown or unreadable, the reader goes back to stock.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID, as in stock, NVDA
     and BRLTTY. `_HWQT40` gets the Mantis's, which those two know.
 - **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw
   controller event as `MSC_SCAN`.
   - The firmware maps scans to HumanWare codes from a text file, so the key tester's
     output drops in without a rebuild.
-  - Leaven itself keeps mapping only dot 8 and Enter.
+  - The driver itself only gives dot 8 a key code, for the way back to stock.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
   bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
@@ -472,11 +460,6 @@ services they ask for.
   Each model's DT (`device/dts/`) has a `gpio-keys` node with the stock DT's pins and pin
   settings. The exception is volume down on the BI 40X: keypad scan 124, code 254 in the
   key map.
-- **The rest is reused from the boot-time image:**
-  - the kernel's config and the boards, which came from leaven
-  - `quiet lpj=1757184`
-  - the UDC enabled in the DT
-  - `bootinprod` cleared at boot
 - **Connections:** `src/hosts.rs` has the slots, pairing mode and each host's own braille,
   so that switching shows it at once. Only the active host gets keys.
   - The slots and the active one are in `userprofile/dumbfw-slots.txt` on stock's profile
@@ -494,11 +477,11 @@ services they ask for.
   the clock shows or while pairing.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth).
-  - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
+  - Our display driver (`device/drivers/`) has `cells_off`: pins down, then the
     200 V off, the sequence it already uses at shutdown. The next write turns them on.
   - It also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
-- **Deep sleep:** `src/suspend.rs` is the kernel's suspend to RAM (`ulp0`, as stock uses).
+- **Deep sleep:** `src/bin/dumbfw/shutdown.rs` uses the kernel's suspend to RAM (`ulp0`, as stock uses).
   - The Bluetooth chip loses its power first and gets its firmware again when the cells wake.
   - Power, a charger or a cable wakes it (`device/dts/`), and so does the SoC's clock, at
     least every hour, to check the battery and the time to switch off. That clock needn't
@@ -541,15 +524,21 @@ services they ask for.
     for it, at most 5 s.
 - **Bluetooth on the BI 20X and the Mantis:** `src/rtl8723ds.rs`.
   - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
-    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits 0.6 s first.
+    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits
+    0.6 s first: `fix_hci_h5` in `scripts/fetch.sh` makes that 0.25 s, as the chip answers
+    132 ms after it goes on (100 starts on a Mantis). It also drops unsent bytes when
+    Bluetooth goes off, as closing the port could wait 30 s for them.
   - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
   - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
     Bluetooth works without it.
-- **Bluetooth on the BI 40X:** `src/bluetooth.rs` uses the kernel's stack without BlueZ's daemon, with
-  Laird's firmware 5.5.59.5, which `device/build.sh` downloads and puts in the image.
+- **Bluetooth on the BI 40X:** `src/nxp88w8997.rs`, with Laird's firmware 5.5.59.5, which
+  `device/build.sh` downloads and puts in the image.
   - Each time Bluetooth goes on, the firmware is loaded over SDIO. That takes 3 s, 2 of which
     the firmware needs to start. If it fails, the power goes off and it is tried once more.
     Off ends the links properly, then cuts the chip's power.
+  - Measured (2026-12-10): 20 of 20 starts good, and 1000 of 1000 large packets back undamaged
+    at 3,000,000 baud. NXP's Bluetooth-only firmware works too, but takes 23 s to load over the
+    serial port.
   - The firmware's WiFi half is sent to deep sleep, with the command Laird's driver sends when
     WiFi is idle, and the SDIO controller is let go of: WiFi is never used.
   - `fix_hci_uart` in `scripts/fetch.sh` repairs a kernel bug that now and then made the chip
@@ -557,7 +546,7 @@ services they ask for.
   - `Opcode 0x0c03 failed` in the log when Bluetooth goes off is harmless: the kernel still
     resets the chip after it says that Bluetooth is off, and we cut that short. The obvious fix,
     a reset at the start (`HCI_UART_RESET_ON_INIT`), makes each start 0.7 s slower.
-  - A setting is saved only after the radio has really gone on or off.
+  - On is saved only once the radio is on; off also if switching it off failed.
   - The chip is powered off before every restart, so stock finds it as after a cold start: by
     the firmware, and by `device/radio/radio.c` also after a kernel panic or the watchdog.
 - **HID over Bluetooth:** classic Bluetooth only, as stock.
@@ -590,8 +579,8 @@ services they ask for.
     are logged once a minute at most, with a count. If the management socket keeps failing,
     the service stops and says so.
   - **Two devices at full speed.** A second link made braille on the first half as fast (a
-    write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
-    specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
+    write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS,
+    best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
     report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
     show the chip polls every 10 ms whatever is asked. Leading every link (below) doesn't change
     the speed.
@@ -631,7 +620,7 @@ services they ask for.
   - Link keys are not shared with stock, which keeps its own in BlueZ's files.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
-  (PWM channel 3) on the Mantis Q40 and eReader. `src/sound.rs` drives the speaker through
+  (PWM channel 3) on the Mantis Q40 and eReader. `src/sound/` drives the speaker through
   ALSA's kernel ioctls, so the image needs no alsa-lib or `aplay`. It calculates the
   marimba-like notes itself; the piezo plays them as plain beeps, and of a chord the top note.
 - **Power-off:** stock's kernel powers off by resetting into the bootloader, which writes
@@ -640,8 +629,9 @@ services they ask for.
 - **Watchdog:** the kernel's softdog, as the bootloader locks the SoC's own off (WDT_MR is
   write-once).
 - **Charging:** on every model PA2 low enables it; unset, its pull-up keeps the charger off.
-  dumbfw stops at 100%, as stock does on the BI 40X, and charges again below 95% (stock's
-  restart point is unknown).
+  dumbfw stops at 100% once the charger is done too, and charges again below 95%. Stock
+  stops at 100% on the BI 40X (where it starts again is unknown), but the gauge is ahead
+  then: stopped with 550 mA still going in, it fell to 94% in 17 minutes.
 - **Charger of the BI 40X:** the BQ25895 is kept as stock's kernel driver keeps it: its
   I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them.
   - The input limit is what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it.
@@ -684,13 +674,13 @@ under **Home, volume and power** above.
 | Keys | Released | Held |
 |---|---|---|
 | Home | status line or braille | 3 s: back to stock |
-| Home + one space bar | Perkins keyboard on or off | |
+| Home + one space bar (not on the Mantis) | Perkins keyboard on or off | |
 | Home + command or dot 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick (not yet) |
+| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
@@ -829,26 +819,31 @@ Not chosen, for later:
   lists PC2, the DS1337's alarm, among them. Most pins already have their pull-up from reset.
 - **Coalescing cell updates:** each image the host sends is shown as it comes.
 
-## Booting from the reader's own storage (BI 40X)
+## Booting from the reader's own storage
+
+On the BI 40X, BI 20X and Mantis Q40; other models show `not on this model`.
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
-The cells show `installing`, then `installed`, and the file is deleted. From
+The cells show `installing`, then `log saved, installed`, and the file is deleted. From
 then on:
 
 - **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
   both from U-Boot, and boots dumbfw from the eMMC in about a second, without a stick.
 - **Hold Home** in dumbfw to reboot to stock. Restarts from stock stay in stock.
-- **Power + volume up** at power-on still starts HumanWare recovery; plugging in USB
+- **Power + volume up** (power + Home on the Mantis) at power-on still starts HumanWare recovery; plugging in USB
   while off still starts stock's charge mode.
 - **Upgrading:** put a dumbfw stick with a newer image in the USB-A port, and in dumbfw
-  hold **Home with volume up for 2 s**, pressed in either order. The cells show `checking`,
+  hold **Home with volume up for 2 s**, pressed in either order (on the Mantis Fn + Backspace, Fn first).
+  The cells show `checking`,
   then `upgrading`, then `upgraded: power off`, and the reader turns off: the next power-on
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.
-- **If dumbfw fails to start** twice in a row, the image before it is started (twice at
-  most), then stock. A missing or unreadable image also falls through. U-Boot saves the
-  switch to the older image itself, so that one stays in use; the log says so.
+- **If dumbfw fails to start**, or to set up USB, twice in a row, the image before it is
+  started, then stock: four tries in all. A missing or unreadable image takes one try. U-Boot saves the switch
+  to the older image itself, so that one stays in use: `old version started`. The log
+  counts the failed tries. `boot setup failed`: the count was not reset, so later starts
+  can fall back too.
 - **Uninstalling:** `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`,
   removes the variables and deletes the image folders.
 
@@ -860,19 +855,19 @@ Installing and upgrading go the same way:
    (`mmc 0:2`, stock's files untouched): `dumbfw-` with the first 8 hex digits of its
    `SHA256SUMS`'s SHA-256. It is checked after a remount, so the eMMC itself is read.
 4. One write of the U-Boot environment switches over: `dumbfwdir` to the new folder,
-   `dumbfwold` to the one before it, `dumbfwtries` to 0. U-Boot keeps its environment twice
-   and uses the newest whole copy, so a power cut leaves either the old image or the new
-   one, never a mix. The image before stays as fallback until the next upgrade.
+   `dumbfwold` to the one before it, `dumbfwnew` to the new one (to tell a fallback by),
+   `dumbfwtries` to 0. U-Boot keeps its environment twice and uses the newest whole copy, so
+   a power cut leaves either the old image or the new one, never a mix. The image before stays as fallback until the next upgrade.
 
 What it writes: the image folders, and the U-Boot variables in `src/emmc.rs`: new ones,
 and the else branch of `testRecoveryButton` changed from `run bootToOSNormal` to
-`run testDumbfw`. It refuses if `testRecoveryButton` isn't the known stock value, and
-logs the whole environment before writing. Each good boot from the eMMC writes the
+`run testDumbfw`. It refuses if `testRecoveryButton` is neither stock's value nor ours, and
+logs the whole environment before a first install. Each good boot from the eMMC writes the
 variables of the image that booted, if they differ, so an upgrade brings its own. If the
 environment is ever corrupt, U-Boot's built-in default boots stock.
 
-Older installs have one folder, `dumbfw/`. It is used as is until the next upgrade
-removes it.
+Older installs have one folder, `dumbfw/`. The next upgrade keeps it as the
+fallback, and the one after removes it.
 
 ## Decisions and open items
 
@@ -911,8 +906,8 @@ Still needed from a real reader:
 ## License
 
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
-`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`):
-GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
-trees started as leaven's; see `device/drivers/README.md`. The built dumbfw and Bluetooth
-tester images also have Laird's and Realtek's Bluetooth firmware, with their licences next to
-it. NXP's may not allow distributing it.
+`device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`,
+`device/protocol_test.c`, `vm/fake_power.c`, `vm/fake_sdio.h`): GPL, as in each file's SPDX header, but `device/drivers/hardware.md` is MIT. `device/drivers/`, `device/device.config` and the device
+trees started as leaven's; see `device/drivers/README.md`. The built dumbfw image also has
+Laird's and Realtek's Bluetooth firmware, with their licences next to it. NXP's may not allow
+distributing it.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! Switches Bluetooth on and off for real. On, the chip gets power, its own file starts it
-//! (nxp88w8997.rs or rtl8723ds.rs), and the kernel's Bluetooth stack takes over. Off, the chip loses its power
-//! again: an idle chip with firmware still draws current. `bthid` does the connections.
+//! What both Bluetooth chips share. On, the chip gets power, its own file starts it
+//! (nxp88w8997.rs or rtl8723ds.rs), and the kernel's Bluetooth stack takes over. Off, it loses
+//! its power again: an idle chip with firmware still draws current. `bthid` does the
+//! connections.
 //!
 //! All this can take seconds, so it does not belong in the main loop.
 
@@ -36,7 +37,14 @@ pub(crate) fn set_power(on: bool) -> Result<(), String> {
     if on && CUT.load(Ordering::SeqCst) {
         return Err("the power is cut for a reboot".into());
     }
-    if POWER.get().is_some_and(|p| p.set(on)) { Ok(()) } else { Err("cannot switch the power".into()) }
+    if !POWER.get().is_some_and(|p| p.set(on)) {
+        return Err("cannot switch the power".into());
+    }
+    if on && CUT.load(Ordering::SeqCst) {
+        cut_power(); // it came just before we switched on
+        return Err("the power is cut for a reboot".into());
+    }
+    Ok(())
 }
 
 /// Starts, and once more if that fails. After each failure `undo`.
@@ -67,7 +75,6 @@ pub(crate) trait Module: Send {
 
 pub struct Chip {
     chip: Box<dyn Module>,
-    /// The kernel's number for the running chip.
     hci: Option<u16>,
 }
 
@@ -83,10 +90,6 @@ impl Chip {
     /// The kernel's number for the chip, once it runs.
     pub fn number(&self) -> Option<u16> {
         self.hci
-    }
-
-    fn set_radio(number: u16, on: bool) -> Result<(), String> {
-        Mgmt::open(number).map_err(|e| e.to_string())?.command(op::SET_POWERED, &[on as u8]).map(|_| ())
     }
 
     /// Loads the firmware, which takes a while: off took the chip's power.
@@ -120,11 +123,11 @@ impl Chip {
         Ok(())
     }
 
-    /// Off as if it never was on: links end properly, then the chip loses its power and
-    /// firmware. On again loads it again.
+    /// Off as if it never was on: links end properly, then the chip loses its power and firmware.
     pub fn stop(&mut self) -> Result<(), String> {
         if let Some(number) = self.hci {
-            if let Err(e) = Self::set_radio(number, false) {
+            let off = Mgmt::open(number).map_err(|e| e.to_string()).and_then(|mut mgmt| mgmt.command(op::SET_POWERED, &[0]));
+            if let Err(e) = off {
                 say!("bluetooth: off: {e}");
             }
         }
@@ -133,7 +136,7 @@ impl Chip {
         Ok(())
     }
 
-    /// Off counts when the power is off, however the rest went. `start` loads the firmware again.
+    /// Off counts when the power is off, however the rest went.
     fn unload(&mut self) -> Result<(), String> {
         self.hci = None;
         self.chip.release();
@@ -146,6 +149,25 @@ impl Chip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_start_gives_the_chip_back() {
+        struct Fake(std::sync::Arc<std::sync::Mutex<String>>);
+        impl Module for Fake {
+            fn start(&mut self) -> Result<u16, String> {
+                self.0.lock().unwrap().push('s');
+                Err("no answer".into())
+            }
+            fn release(&mut self) {
+                self.0.lock().unwrap().push('r');
+            }
+        }
+        // Without a power line here, so that switching off fails too.
+        let done = std::sync::Arc::default();
+        let mut chip = Chip { chip: Box::new(Fake(std::sync::Arc::clone(&done))), hci: Some(7) };
+        assert_eq!(chip.start(), Err("no answer".into()));
+        assert_eq!((done.lock().unwrap().as_str(), chip.number()), ("srsr", None));
+    }
 
     #[test]
     fn tries_twice() {

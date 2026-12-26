@@ -43,7 +43,7 @@ static void bread_keypad_read(struct bread_keypad *k)
         count = min(count, 16);
         messages[1].len = count;
         ret = i2c_transfer(k->client->adapter, messages, ARRAY_SIZE(messages));
-        /* A short transfer does not contain trustworthy confirmation events. */
+        /* A short transfer does not contain trustworthy events. */
         if (ret == ARRAY_SIZE(messages)) {
             for (i = 0; i < count; i++) {
                 unsigned int code = bread_confirm_code(k->model, events[i] & 0x7f);
@@ -52,6 +52,8 @@ static void bread_keypad_read(struct bread_keypad *k)
                     input_report_key(k->input, code, !!(events[i] & 0x80));
             }
             input_sync(k->input);
+        } else {
+            dev_warn_ratelimited(&k->client->dev, "reading keys failed: %d\n", ret);
         }
     }
 }
@@ -172,14 +174,13 @@ static int bread_keypad_probe(struct i2c_client *client)
     if (ret)
         return ret;
     dev_info(&client->dev, "keypad woken by its interrupt, polled while keys are in use\n");
-    input_set_capability(k->input, EV_KEY,
-                         k->model == 1 ? KEY_ENTER : KEY_BRL_DOT8);
+    input_set_capability(k->input, EV_KEY, KEY_BRL_DOT8);
     input_set_capability(k->input, EV_MSC, MSC_SCAN);
     return input_register_device(k->input);
 }
 
 static const struct of_device_id bread_keypad_match[] = {
-    { .compatible = "braille-unlocker,keypad" }, {}
+    { .compatible = "dumbfw,keypad" }, {}
 };
 MODULE_DEVICE_TABLE(of, bread_keypad_match);
 static const struct i2c_device_id bread_keypad_ids[] = {

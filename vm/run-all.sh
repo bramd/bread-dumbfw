@@ -18,7 +18,6 @@ if [ "${1:-}" = --one ]; then
     mantis) set -- "$HERE/run.sh" "$WORK" mantis ;;
     keytest) set -- "$HERE/run-keytest.sh" "$WORK" ;;
     pid1-*) set -- "$HERE/run-pid1.sh" "$WORK" "${t#pid1-}" ;;
-    bttest-*) set -- "$HERE/run-bttest.sh" "$WORK" "${t#bttest-}" ;;
     *) echo "unknown test $t"; echo "FAIL 0" >"$results/$t.result"; exit 0 ;;
     esac
     s=$(date +%s)
@@ -31,9 +30,8 @@ rm -rf "$results"
 mkdir -p "$results"
 
 # Longest first, so the last ones to start are short.
-all="pid1-slots dumbfw pid1-powercuts bttest-hang bttest-working pid1-switches bttest-dead
-keytest mantis pid1-plain pid1-dirty pid1-failures pid1-autooff
-pid1-power"
+all="dumbfw pid1-slots pid1-phones pid1-powercuts pid1-deep-sleep pid1-switches pid1-power
+pid1-plain pid1-dirty keytest pid1-autooff pid1-charging pid1-failures mantis pid1-hang pid1-no-usb pid1-unknown"
 tests=${*:-$all}
 
 start=$(date +%s)

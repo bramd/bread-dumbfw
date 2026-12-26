@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! How much of the time the CPU is idle, for the log. The wakeups and the battery are logged
-//! elsewhere (`power_test`, the gauge line).
+//! How much of the time the CPU is idle, for the log.
 
-use crate::{read_file, say};
+use crate::{read_file, say, seconds};
 
-/// The first line some minutes after the start, then one an hour. The log has a fixed size,
-/// so a run that lasts days stops after a day of them.
+/// Seconds to the first line and between the next ones. No more than a day of them: the log
+/// has a fixed size.
 const FIRST: f64 = 600.0;
 const EVERY: f64 = 3600.0;
 const LINES: u32 = 24;
@@ -29,7 +28,6 @@ impl Idle {
         Idle { last: read(now), next: now + FIRST, lines: 0 }
     }
 
-    /// Cheap when nothing is due.
     pub fn step(&mut self, now: f64) {
         if now < self.next || self.lines >= LINES {
             return;
@@ -41,9 +39,8 @@ impl Idle {
 }
 
 fn read(now: f64) -> Sample {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    Sample { boot: now, running: t.tv_sec as f64 + t.tv_nsec as f64 / 1e9, idle: idle_seconds(&read_file("/proc/stat").unwrap_or_default()) }
+    let idle = idle_seconds(&read_file("/proc/stat").unwrap_or_default());
+    Sample { boot: now, running: seconds(libc::CLOCK_MONOTONIC), idle }
 }
 
 /// The first line of /proc/stat: cpu, user, nice, system, idle, iowait, in hundredths of a
@@ -75,5 +72,16 @@ mod tests {
         let last = Sample { boot: 10.0, running: 10.0, idle: 2.0 };
         assert_eq!(report(last, Sample { boot: 610.0, running: 610.0, idle: 599.6 }), "99.6% over 600 s");
         assert_eq!(report(last, Sample { boot: 3968.0, running: 610.0, idle: 599.6 }), "99.6% over 600 s; besides 3358 s in deep sleep");
+    }
+
+    #[test]
+    fn a_line_after_ten_minutes_then_hourly_for_a_day() {
+        let mut idle = Idle::new(0.0);
+        idle.step(599.0);
+        assert_eq!(idle.lines, 0);
+        idle.step(600.0);
+        assert_eq!((idle.lines, idle.next), (1, 4200.0));
+        (1..30).for_each(|hour| idle.step(600.0 + hour as f64 * EVERY));
+        assert_eq!(idle.lines, LINES);
     }
 }

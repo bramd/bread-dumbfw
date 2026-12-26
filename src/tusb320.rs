@@ -41,7 +41,7 @@ impl Tusb320 {
         known
     }
 
-    /// 0 nothing, 1 we are host, 2 we are device, -1 unreadable.
+    /// 0 nothing, 1 we are host, 2 we are device, 3 an accessory, -1 unreadable.
     fn attached(&self) -> i32 {
         sys::i2c_read_byte(&self.0, REG_STATUS).map_or(-1, |r| (r >> 6) as i32)
     }
@@ -69,7 +69,14 @@ impl Tusb320 {
             Step::Nothing => {}
             Step::SetMode(v) => say!("USB-C: device only: {:?}", sys::i2c_write_byte(&self.0, REG_CONTROL, v)),
             Step::LetGo => say!("USB-C: host, letting go of the cable for the device-only mode: {:?}", self.set_terminations(false)),
-            Step::Reconnect => say!("USB-C: host, taking back the cable for the device-only mode: {:?}", self.set_terminations(true)),
+            Step::Reconnect => {
+                // Twice if need be: while they are off, no cable attaches.
+                let r = self.set_terminations(true).or_else(|_| self.set_terminations(true));
+                say!("USB-C: host, taking back the cable for the device-only mode: {r:?}");
+                if r.is_err() {
+                    mode.letting_go = Some(f64::NEG_INFINITY); // again at the next look
+                }
+            }
         }
     }
 
@@ -80,8 +87,8 @@ impl Tusb320 {
         sys::i2c_write_byte(&self.0, REG_TERMINATION, t)
     }
 
-    /// Rd and Rp on, if they were off; returns whether they were. The chip keeps them off
-    /// until it loses power, so after a crash while letting go of a cable no cable attaches.
+    /// Rd and Rp on, if they were off; returns whether that was needed and worked.
+    /// The chip keeps them off until it loses power, so after a crash while letting go of a cable no cable attaches.
     pub fn take_back(&self) -> bool {
         let off = sys::i2c_read_byte(&self.0, REG_TERMINATION).is_some_and(|t| t & DISABLE_RD_RP != 0);
         off && self.set_terminations(true).is_ok()
@@ -144,7 +151,7 @@ fn ufp_mode(control: u8) -> u8 {
     (control & 0xc0) | MODE_UFP
 }
 
-/// Register 0x0A with the mode back to the PORT pin, as stock finds it after power-on.
+/// Register 0x0A with the mode back to the PORT pin; only the debounce time kept.
 fn port_mode(control: u8) -> u8 {
     control & 0xc0
 }
@@ -175,12 +182,11 @@ enum Step {
 /// - unattached: at once;
 /// - as device: at the next unplug, as the role is right already;
 /// - as host: it lets go of the cable for a moment (Rd and Rp off), sets the mode and takes
-///   it back. If it doesn't let go within `LET_GO`, it waits until the cable goes.
+///   it back. When that fails, it only lets go again once the mode has been set.
 pub struct DeviceOnly {
     letting_go: Option<f64>,
     gave_up: bool,
     again: f64,
-    /// Writes of the mode that didn't stick, in a row.
     set_tries: u32,
 }
 
@@ -191,17 +197,12 @@ impl Default for DeviceOnly {
 }
 
 impl DeviceOnly {
-    /// `state`: the attached state (0 none, 1 we are host, 2 we are device); `control`:
-    /// register 0x0A, if it could be read.
+    /// `state`: as from `attached`; `control`: register 0x0A, if it could be read.
     fn step(&mut self, now: f64, state: i32, control: Option<u8>) -> Step {
         self.again = f64::INFINITY;
-        let Some(control) = control else { return Step::Nothing };
-        if state == 0 {
-            self.gave_up = false;
-        }
-        let set = is_device_only(control);
+        let set = control.is_some_and(is_device_only);
         if set {
-            self.set_tries = 0;
+            (self.gave_up, self.set_tries) = (false, 0);
         }
         if let Some(since) = self.letting_go {
             if set || now - since >= LET_GO {
@@ -210,8 +211,9 @@ impl DeviceOnly {
                 return Step::Reconnect;
             }
             self.again = now + SOON;
-            return if state == 0 { Step::SetMode(ufp_mode(control)) } else { Step::Nothing };
+            return control.filter(|_| state == 0).map_or(Step::Nothing, |c| Step::SetMode(ufp_mode(c)));
         }
+        let Some(control) = control else { return Step::Nothing };
         match (set, state) {
             (true, _) => Step::Nothing,
             (false, 0) => {
@@ -264,12 +266,13 @@ mod tests {
     #[test]
     fn a_mode_that_doesnt_stick_is_not_written_every_tenth_of_a_second() {
         let mut d = DeviceOnly::default();
-        for i in 0..SET_TRIES {
+        for i in 1..=SET_TRIES {
             assert_eq!(d.step(i as f64, 0, Some(0x48)), Step::SetMode(0x50));
+            assert_eq!(d.due(), if i < SET_TRIES { i as f64 + SOON } else { f64::INFINITY });
         }
-        assert_eq!(d.due(), f64::INFINITY);
         // Still at the next read, and again soon once it took.
         assert_eq!(d.step(60.0, 0, Some(0x48)), Step::SetMode(0x50));
+        assert_eq!(d.due(), f64::INFINITY);
         assert_eq!(d.step(61.0, 0, Some(0x50)), Step::Nothing);
         assert_eq!(d.step(62.0, 0, Some(0x48)), Step::SetMode(0x50));
         assert_eq!(d.due(), 62.0 + SOON);
@@ -307,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_that_doesnt_let_go_is_left_alone_until_the_cable_goes() {
+    fn a_chip_that_doesnt_let_go_is_left_alone_until_the_mode_is_set() {
         let mut d = DeviceOnly::default();
         assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
         assert_eq!(d.step(1.5, 1, Some(0x00)), Step::Nothing);
@@ -315,6 +318,22 @@ mod tests {
         assert_eq!(d.due(), f64::INFINITY);
         assert!((3..60).all(|i| d.step(i as f64, 1, Some(0x00)) == Step::Nothing));
         assert_eq!(d.step(61.0, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(61.1, 0, Some(0x10)), Step::Nothing);
+        // The chip lost the mode, and a cable makes us host again: a new try.
+        assert_eq!(d.step(62.0, 1, Some(0x00)), Step::LetGo);
+    }
+
+    #[test]
+    fn a_mode_that_never_sticks_lets_go_only_once() {
+        let mut d = DeviceOnly::default();
+        assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
+        assert_eq!(d.step(1.1, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(1.9, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(2.0, 0, Some(0x00)), Step::Reconnect);
+        // Also when read before the cable is back: or it would go again and again.
+        assert_eq!(d.step(2.1, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(2.2, 1, Some(0x00)), Step::Nothing);
+        assert_eq!(d.due(), f64::INFINITY);
     }
 
     #[test]
@@ -325,8 +344,21 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_read_while_letting_go_doesnt_leave_the_cable_off() {
+        let mut d = DeviceOnly::default();
+        assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
+        assert_eq!(d.step(1.5, 0, None), Step::Nothing);
+        assert_eq!(d.due(), 1.5 + SOON);
+        assert_eq!(d.step(2.0, 0, None), Step::Reconnect);
+        // Taking it back failed: once more at the next look, whatever that finds.
+        d.letting_go = Some(f64::NEG_INFINITY);
+        assert_eq!(d.step(60.0, 0, Some(0x10)), Step::Reconnect);
+        assert_eq!(d.step(61.0, 0, Some(0x10)), Step::Nothing);
+    }
+
+    #[test]
     fn back_to_the_port_pin() {
-        assert_eq!(port_mode(0x50), 0x40);
+        assert_eq!(port_mode(0x58), 0x40); // without the soft reset bit
         assert!(is_device_only(0x50) && !is_device_only(0x40) && !is_device_only(0x30));
     }
 }

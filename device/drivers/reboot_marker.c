@@ -57,11 +57,11 @@ static int __init bread_reboot_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id bread_reboot_match[] = {
-    { .compatible = "braille-unlocker,reboot-marker" }, { }
+    { .compatible = "dumbfw,reboot-marker" }, { }
 };
 static struct platform_driver bread_reboot_driver = {
     .driver = {
-        .name = "braille-unlocker-reboot",
+        .name = "dumbfw-reboot-marker",
         .of_match_table = bread_reboot_match,
         .dev_groups = bread_reboot_groups,
     },

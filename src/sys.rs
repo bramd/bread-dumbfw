@@ -6,25 +6,23 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
+
+/// The kernel's error, if a call gave one.
+pub(crate) fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+}
 
 pub fn mount(src: &str, target: &str, fstype: &str, flags: libc::c_ulong, data: &str) -> io::Result<()> {
     let c = |s: &str| CString::new(s).unwrap();
     let (src, target, fstype, data) = (c(src), c(target), c(fstype), c(data));
-    let r = unsafe {
-        libc::mount(src.as_ptr(), target.as_ptr(), fstype.as_ptr(), flags, data.as_ptr().cast())
-    };
-    if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    check(unsafe { libc::mount(src.as_ptr(), target.as_ptr(), fstype.as_ptr(), flags, data.as_ptr().cast()) }).map(drop)
 }
 
 pub fn unmount(target: &str) -> io::Result<()> {
     let target = CString::new(target).unwrap();
-    if unsafe { libc::umount(target.as_ptr()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-}
-
-pub fn umount(target: &str) {
-    let _ = unmount(target);
+    check(unsafe { libc::umount(target.as_ptr()) }).map(drop)
 }
 
 pub fn sync() {
@@ -66,19 +64,13 @@ pub fn raw_write(f: &File, buf: &[u8]) -> io::Result<usize> {
 /// Not an eventfd: the reader's kernel is built without.
 pub fn wake_pipe() -> io::Result<(File, File)> {
     let mut fds = [0; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let [read, write] = fds.map(|fd| unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) });
+    check(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) })?;
+    let [read, write] = fds.map(|fd| unsafe { File::from_raw_fd(fd) });
     Ok((read, write))
 }
 
 pub(crate) fn ioctl<T>(f: &File, request: u32, arg: *mut T) -> io::Result<()> {
-    if unsafe { libc::ioctl(f.as_raw_fd(), request as _, arg) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    check(unsafe { libc::ioctl(f.as_raw_fd(), request as _, arg) }).map(drop)
 }
 
 /// _IOC from the kernel's asm-generic/ioctl.h.
@@ -91,7 +83,7 @@ const WDIOC_SETTIMEOUT: u32 = ioc(3, b'W' as u32, 6, 4);
 const BLKROSET: u32 = ioc(0, 0x12, 93, 0);
 
 /// Makes the kernel refuse writes to a block device, or allow them again.
-pub fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
+pub(crate) fn set_block_read_only(dev: &str, on: bool) -> io::Result<()> {
     let mut on = on as libc::c_int;
     ioctl(&File::open(dev)?, BLKROSET, &mut on)
 }
@@ -118,27 +110,6 @@ pub fn power_off() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "still running 1 s after SHDW_CR")
 }
 
-/// Reads PIO controller registers (bank 0 = PIOA at 0xfffff200, 1 = PIOB) at the
-/// given offsets. Only pass status registers without read side effects: reading
-/// ISR (0x4c) would clear pending GPIO interrupts.
-pub fn read_pio(bank: usize, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let base = 0x200 + bank * 0x200;
-    read_page(0xfffff000, &offsets.iter().map(|off| base + off).collect::<Vec<_>>())
-}
-
-/// The SoC's chip ID and extension ID (DBGU_CIDR and DBGU_EXID, DBGU at 0xffffee00).
-pub fn read_soc_id() -> io::Result<(u32, u32)> {
-    let ids = read_page(0xffffe000, &[0xe40, 0xe44])?;
-    Ok((ids[0], ids[1]))
-}
-
-/// The DDR controller's (MPDDRC at 0xffffea00) low-power register (LPR), memory device
-/// register (MD) and refresh timer register (RTR).
-pub fn read_ddrc() -> io::Result<(u32, u32, u32)> {
-    let r = read_page(0xffffe000, &[0xa1c, 0xa20, 0xa04])?;
-    Ok((r[0], r[1], r[2]))
-}
-
 /// Has the DDR controller put the RAM in power-down after 64 clocks (0.5 us) without use.
 /// Lasts until a restart.
 pub fn let_ram_sleep() -> io::Result<()> {
@@ -152,18 +123,10 @@ pub fn let_ram_sleep() -> io::Result<()> {
 }
 
 /// Maps one page of physical memory.
-fn map_page(page: u32) -> io::Result<*mut u32> {
+pub fn map_page(page: u32) -> io::Result<*mut u32> {
     let mem = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_SYNC).open("/dev/mem")?;
     let p = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, mem.as_raw_fd(), page as libc::off_t) };
     if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
-}
-
-/// Reads 32-bit registers at the given offsets in one page of physical memory.
-fn read_page(page: u32, offsets: &[usize]) -> io::Result<Vec<u32>> {
-    let p = map_page(page)?;
-    let values = offsets.iter().map(|off| unsafe { p.add(off / 4).read_volatile() }).collect();
-    unsafe { libc::munmap(p.cast(), 4096) };
-    Ok(values)
 }
 
 // Input events.
@@ -172,7 +135,6 @@ pub const EV_KEY: u16 = 1;
 pub const EV_MSC: u16 = 4;
 pub const SYN_DROPPED: u16 = 3;
 pub const MSC_SCAN: u16 = 4;
-pub const KEY_ENTER: u16 = 28;
 pub const KEY_VOLUMEDOWN: u16 = 114;
 pub const KEY_VOLUMEUP: u16 = 115;
 pub const KEY_POWER: u16 = 116;
@@ -182,8 +144,9 @@ pub const KEY_BATTERY: u16 = 236;
 pub const KEY_OK: u16 = 0x160;
 pub const KEY_BRL_DOT8: u16 = 0x1f8;
 const EVIOCGKEY: u32 = ioc(2, b'E' as u32, 0x18, 96);
+const EVIOCSCLOCKID: u32 = ioc(1, b'E' as u32, 0xa0, 4);
 /// Kernel struct input_event on 32-bit ARM: sec, usec, type, code, value.
-pub const INPUT_EVENT_SIZE: usize = 16;
+pub(crate) const INPUT_EVENT_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
 pub struct InputEvent {
@@ -195,7 +158,7 @@ pub struct InputEvent {
 }
 
 impl InputEvent {
-    pub fn from_bytes(b: &[u8]) -> Self {
+    pub(crate) fn from_bytes(b: &[u8]) -> Self {
         let word = |i: usize| u32::from_ne_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as f64;
         InputEvent {
             time: word(0) + word(4) / 1e6,
@@ -207,15 +170,14 @@ impl InputEvent {
 }
 
 /// Event times on the clock of `now()`, instead of the wall clock.
-pub fn use_boot_time(input: &File) -> io::Result<()> {
-    const EVIOCSCLOCKID: u32 = 0x4004_45a0;
+pub(crate) fn use_boot_time(input: &File) -> io::Result<()> {
     let mut clock: libc::c_int = libc::CLOCK_BOOTTIME;
-    ioctl(input, EVIOCSCLOCKID, &mut clock).map(|_| ())
+    ioctl(input, EVIOCSCLOCKID, &mut clock)
 }
 
 /// Whether a key of an input device is down now. Drops the key events waiting in `input`, so
 /// not for a file whose events are read.
-pub fn key_down(input: &File, code: u16) -> Option<bool> {
+pub(crate) fn key_down(input: &File, code: u16) -> Option<bool> {
     let mut keys = [0u8; 96]; // KEY_CNT bits
     ioctl(input, EVIOCGKEY, &mut keys).ok()?;
     Some(is_bit_set(&keys, code))
@@ -231,7 +193,7 @@ pub fn key_name(code: u16) -> String {
         KEY_POWER => "power".into(),
         KEY_VOLUMEUP => "volume up".into(),
         KEY_VOLUMEDOWN => "volume down".into(),
-        KEY_OK => "ok".into(),
+        KEY_OK => "home".into(), // the Mantis's
         c => format!("key {c}"),
     }
 }
@@ -240,6 +202,7 @@ pub fn key_name(code: u16) -> String {
 const I2C_SLAVE: u32 = 0x0703;
 const I2C_SLAVE_FORCE: u32 = 0x0706;
 const I2C_SMBUS: u32 = 0x0720;
+const I2C_SMBUS_BYTE_DATA: u32 = 2;
 
 #[repr(C)]
 struct I2cSmbusIoctlData {
@@ -284,7 +247,6 @@ fn i2c_read(f: &File, reg: u8, size: u32) -> Option<[u8; 34]> {
 
 pub fn i2c_write_byte(f: &File, reg: u8, value: u8) -> io::Result<()> {
     const I2C_SMBUS_WRITE: u8 = 0;
-    const I2C_SMBUS_BYTE_DATA: u32 = 2;
     let mut data = [0u8; 34];
     data[0] = value;
     let mut args = I2cSmbusIoctlData { read_write: I2C_SMBUS_WRITE, command: reg, size: I2C_SMBUS_BYTE_DATA, data: &mut data };
@@ -292,7 +254,6 @@ pub fn i2c_write_byte(f: &File, reg: u8, value: u8) -> io::Result<()> {
 }
 
 pub fn i2c_read_byte(f: &File, reg: u8) -> Option<u8> {
-    const I2C_SMBUS_BYTE_DATA: u32 = 2;
     i2c_read(f, reg, I2C_SMBUS_BYTE_DATA).map(|d| d[0])
 }
 
@@ -312,21 +273,20 @@ fn set_line_discipline(tty: &File, mut number: libc::c_int) -> io::Result<()> {
 
 /// Gives the port to the Bluetooth stack and returns the number of the new hci device.
 /// Undo with `bluetooth_detach`, also after an error.
-pub fn bluetooth_attach(tty: &File) -> io::Result<i32> {
+pub(crate) fn bluetooth_attach(tty: &File) -> io::Result<i32> {
     const N_HCI: libc::c_int = 15;
     const H4: usize = 0;
     set_line_discipline(tty, N_HCI)?;
     ioctl(tty, HCIUARTSETPROTO, H4 as *mut u8)?;
-    let device = unsafe { libc::ioctl(tty.as_raw_fd(), HCIUARTGETDEVICE as _, 0) };
-    if device < 0 { Err(io::Error::last_os_error()) } else { Ok(device) }
+    check(unsafe { libc::ioctl(tty.as_raw_fd(), HCIUARTGETDEVICE as _, 0) })
 }
 
-pub fn bluetooth_detach(tty: &File) -> io::Result<()> {
+pub(crate) fn bluetooth_detach(tty: &File) -> io::Result<()> {
     set_line_discipline(tty, 0)
 }
 
 /// Gives a device to its driver, or takes it back.
-pub fn bind(driver: &str, device: &str, on: bool) -> io::Result<()> {
+pub(crate) fn bind(driver: &str, device: &str, on: bool) -> io::Result<()> {
     let dir = format!("/sys/bus/platform/drivers/{driver}");
     if std::path::Path::new(&format!("{dir}/{device}")).exists() == on {
         return Ok(());
@@ -431,7 +391,7 @@ fn gpio_line(chip: &str, line: u32, config: impl Fn(&mut GpioV2LineRequest)) -> 
         req.consumer[..6].copy_from_slice(b"dumbfw");
         config(&mut req);
         ioctl(&f, GPIO_V2_GET_LINE_IOCTL, &mut req).ok()?;
-        return Some(unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(req.fd) });
+        return Some(unsafe { File::from_raw_fd(req.fd) });
     }
     None
 }
@@ -441,21 +401,15 @@ pub struct Uevents(File);
 
 impl Uevents {
     pub fn open() -> Option<Uevents> {
-        let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT) };
-        if fd < 0 {
-            return None;
-        }
-        let f = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let fd = check(unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT) }).ok()?;
+        let f = unsafe { File::from_raw_fd(fd) };
         let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
         (addr.nl_family, addr.nl_groups) = (libc::AF_NETLINK as libc::sa_family_t, 1);
-        let size = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
-        if unsafe { libc::bind(fd, &addr as *const _ as *const libc::sockaddr, size) } < 0 {
-            return None;
-        }
+        check(unsafe { libc::bind(fd, (&raw const addr).cast(), size_of::<libc::sockaddr_nl>() as u32) }).ok()?;
         Some(Uevents(f))
     }
 
-    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+    pub fn as_raw_fd(&self) -> RawFd {
         self.0.as_raw_fd()
     }
 
@@ -483,7 +437,7 @@ impl GpioFalling {
         gpio_line(chip, line, |req| req.config.flags = GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING).map(GpioFalling)
     }
 
-    pub fn as_raw_fd(&self) -> std::os::fd::RawFd {
+    pub fn as_raw_fd(&self) -> RawFd {
         self.0.as_raw_fd()
     }
 
@@ -506,11 +460,55 @@ mod tests {
     #[test]
     fn ioctl_numbers_match_the_kernel_headers() {
         assert_eq!(super::GPIO_GET_CHIPINFO_IOCTL, 0x8044_b401);
-        assert_eq!(super::EVIOCGKEY, 0x8060_4518);
+        assert_eq!([super::EVIOCGKEY, super::EVIOCSCLOCKID], [0x8060_4518, 0x4004_45a0]);
         assert_eq!(super::GPIO_V2_GET_LINE_IOCTL, 0xc250_b407);
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
         assert_eq!(super::BLKROSET, 0x125d);
         assert_eq!([super::HCIUARTSETPROTO, super::HCIUARTGETDEVICE], [0x4004_55c8, 0x8004_55ca]);
+    }
+
+    #[test]
+    fn a_wake_pipe_never_blocks() {
+        let (read, write) = super::wake_pipe().unwrap();
+        let ready = || {
+            let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&read), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, 0) == 1 }
+        };
+        assert!(!ready());
+        // Also when nobody reads for long.
+        (0..100_000).for_each(|_| drop(super::raw_write(&write, &[0])));
+        assert!(ready());
+        while super::raw_read(&read, &mut [0; 4096]).is_ok_and(|n| n > 0) {}
+        assert!(!ready());
+    }
+
+    #[test]
+    fn an_input_event_is_read_as_the_kernel_lays_it_out() {
+        let mut b = Vec::new();
+        b.extend([12u32, 500_000].iter().flat_map(|word| word.to_ne_bytes()));
+        b.extend([super::EV_KEY, super::KEY_POWER].iter().flat_map(|half| half.to_ne_bytes()));
+        b.extend((-2i32).to_ne_bytes());
+        assert_eq!(b.len(), super::INPUT_EVENT_SIZE);
+        let e = super::InputEvent::from_bytes(&b);
+        assert_eq!((e.time, e.kind, e.code, e.value), (12.5, super::EV_KEY, super::KEY_POWER, -2));
+    }
+
+    #[test]
+    fn a_disk_is_noticed_among_other_devices() {
+        let (kernel, ours) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let uevents = super::Uevents(std::os::fd::OwnedFd::from(ours).into());
+        let usb = b"add@/devices/usb1\0ACTION=add\0SUBSYSTEM=usb\0";
+        assert!(!uevents.take_block());
+        kernel.send(usb).unwrap();
+        assert!(!uevents.take_block());
+        // Also when it isn't the last message; and all are taken.
+        kernel.send(b"add@/devices/sda\0ACTION=add\0SUBSYSTEM=block\0").unwrap();
+        kernel.send(usb).unwrap();
+        assert!(uevents.take_block());
+        assert!(!uevents.take_block());
+        // An error, as when messages were lost: reading a folder gives one.
+        assert!(super::Uevents(std::fs::File::open("/").unwrap()).take_block());
     }
 }

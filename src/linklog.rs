@@ -1,13 +1,11 @@
-//! For finding out why keys and braille of one device get slow when a second device is
-//! connected: what the chip says about links, and what it knows of them when asked.
+//! What the chip says about links, and what it knows of them when asked: for the log, and
+//! for `bthid` to act on when a link comes up, fails or ends, or its key is refused.
 //! Everything comes as text for the log; devices are known by their link's handle.
 
-use crate::hci::op::{READ_ADDRESS, READ_BUFFERS as BUFFER_SIZE, READ_FEATURES as LOCAL_FEATURES, READ_LE_HOST as LE_HOST};
-use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, FLOW_SPEC, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, RSSI, WRITE_PAGE_SCAN_ACTIVITY};
+use crate::btsnoop;
+use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, READ_ADDRESS, RSSI};
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 
 pub enum Note {
@@ -34,7 +32,7 @@ pub enum Note {
 pub struct LinkLog {
     socket: File,
     /// The socket failed: no more polling it.
-    dead: std::cell::Cell<bool>,
+    dead: bool,
 }
 
 impl AsRawFd for LinkLog {
@@ -61,6 +59,15 @@ const FAILED_CONTACTS: u16 = 0x1401;
 const KEY_SIZE: u16 = 0x1408;
 const REMOTE_FEATURES: u16 = 0x041b;
 const REMOTE_VERSION: u16 = 0x041d;
+const LOCAL_FEATURES: u16 = 0x1003;
+const BUFFER_SIZE: u16 = 0x1005;
+const LE_HOST: u16 = 0x0c6c;
+/// Sent by the kernel; its answer reaches our socket too.
+const WRITE_PAGE_SCAN_ACTIVITY: u16 = 0x0c1c;
+
+/// Asked with only the link's handle.
+const LINK_QUESTIONS: [u16; 9] = [ROLE_DISCOVERY, LINK_POLICY, SUPERVISION_TIMEOUT, FLUSH_TIMEOUT, RSSI, LINK_QUALITY, FAILED_CONTACTS, AFH_MAP, KEY_SIZE];
+const CHIP_QUESTIONS: [u16; 11] = [SCAN_ENABLE, PAGE_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_ACTIVITY, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE, AFH_ASSESSMENT, LOCAL_FEATURES, LE_HOST];
 
 fn ms(slots: u16) -> String {
     format!("{} ms", slots as u32 * 5 / 8)
@@ -72,11 +79,10 @@ fn policy(p: u16) -> String {
     if on.is_empty() { "nothing".into() } else { on.join("+") }
 }
 
-
 impl LinkLog {
     pub fn open(device: u16) -> io::Result<LinkLog> {
         let s = hci_socket(device, 0, libc::SOCK_NONBLOCK)?;
-        let log = LinkLog { socket: s, dead: false.into() };
+        let log = LinkLog { socket: s, dead: false };
         log.filter(false)?;
         Ok(log)
     }
@@ -85,53 +91,53 @@ impl LinkLog {
     /// packet we send, so only with the trace.
     pub fn filter(&self, sent: bool) -> io::Result<()> {
         let mut events = if sent { 1u64 << 0x13 } else { 0 };
-        for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         hear_events(&self.socket, events)
     }
 
-    fn command(&self, opcode: u16, params: &[u8]) -> io::Result<()> {
-        hci_command(&self.socket, opcode, params)
+    fn ask(&self, opcode: u16, params: &[u8]) {
+        let _ = hci_command(&self.socket, opcode, params);
     }
 
     /// Asks what the chip knows of a link; the answers come as notes. `first`: also what
     /// the device can do, which doesn't change.
     pub fn ask_link(&self, handle: u16, first: bool) {
         let h = handle.to_le_bytes();
-        for op in [ROLE_DISCOVERY, LINK_POLICY, SUPERVISION_TIMEOUT, FLUSH_TIMEOUT, RSSI, LINK_QUALITY, FAILED_CONTACTS, AFH_MAP, KEY_SIZE] {
-            let _ = self.command(op, &h);
+        for op in LINK_QUESTIONS {
+            self.ask(op, &h);
         }
-        let _ = self.command(TX_POWER, &[h[0], h[1], 0]);
+        self.ask(TX_POWER, &[h[0], h[1], 0]);
         if first {
-            let _ = self.command(REMOTE_FEATURES, &h);
-            let _ = self.command(REMOTE_VERSION, &h);
+            self.ask(REMOTE_FEATURES, &h);
+            self.ask(REMOTE_VERSION, &h);
         }
     }
 
     /// Asks how the chip itself is set: scanning, paging, buffers.
     pub fn ask_chip(&self) {
         // Our address, so the trace can hide it.
-        let _ = self.command(READ_ADDRESS, &[]);
-        for op in [SCAN_ENABLE, PAGE_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_ACTIVITY, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE, AFH_ASSESSMENT, LOCAL_FEATURES, LE_HOST] {
-            let _ = self.command(op, &[]);
+        self.ask(READ_ADDRESS, &[]);
+        for op in CHIP_QUESTIONS {
+            self.ask(op, &[]);
         }
     }
 
     pub fn alive(&self) -> bool {
-        !self.dead.get()
+        !self.dead
     }
 
     /// The next note, if there is one now.
-    pub fn next(&self) -> Option<Note> {
+    pub fn next_note(&mut self) -> Option<Note> {
         while self.alive() {
             let mut buf = [0u8; 260];
-            let n = match (&self.socket).read(&mut buf) {
+            let n = match self.socket.read(&mut buf) {
                 Ok(n) => n,
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return None,
                 Err(e) => {
                     crate::say!("bluetooth: link events failed: {e}");
-                    self.dead.set(true);
+                    self.dead = true;
                     return None;
                 }
             };
@@ -170,6 +176,7 @@ fn link(handle: u16, text: String) -> Option<Note> {
 /// An event's parameters as a note, if it is one of interest.
 fn event(code: u8, p: &[u8]) -> Option<Note> {
     let len = p.len();
+    let word = |at: usize| u32::from_le_bytes(p[at..at + 4].try_into().unwrap());
     match code {
         0x03 if len >= 11 => {
             let address = address_text(&p[3..9]);
@@ -185,7 +192,7 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
         0x0c if len >= 8 => link(h16(p, 1), format!("version {} by maker {} rev {} (status {:02x})", p[3], h16(p, 4), h16(p, 6), p[0])),
         0x0d if len >= 21 => link(
             h16(p, 1),
-            format!("qos: service {}, rate {}, peak {}, latency {} us, variation {} us (status {:02x})", p[4], u32::from_le_bytes(p[5..9].try_into().unwrap()), u32::from_le_bytes(p[9..13].try_into().unwrap()), u32::from_le_bytes(p[13..17].try_into().unwrap()), u32::from_le_bytes(p[17..21].try_into().unwrap()), p[0]),
+            format!("qos: service {}, rate {}, peak {}, latency {} us, variation {} us (status {:02x})", p[4], word(5), word(9), word(13), word(17), p[0]),
         ),
         0x0e if len >= 4 => complete(h16(p, 1), p[3], &p[4..]),
         0x0f if len >= 4 && p[0] != 0 => Some(Note::Chip { text: format!("command {:04x} refused, status {:02x}", h16(p, 2), p[0]), now: true }),
@@ -194,11 +201,10 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
             address: address_text(&p[1..7]),
             text: if p[0] == 0 { (if p[7] == 0 { "we lead now" } else { "it leads now" }).into() } else { format!("didn't switch the lead, status {:02x}", p[0]) },
         }),
-        0x13 if len >= 1 => {
-            // Handle and count per link, as the kernel reads them (hci_comp_pkts_info).
-            let n = p[0] as usize;
-            (n >= 1 && len > 4 * n).then_some(())?;
-            Some(Note::Sent((0..n).map(|i| (h16(p, 1 + 4 * i) & 0x0fff, h16(p, 3 + 4 * i) as u32)).collect()))
+        // Handle and count per link, as the kernel reads them.
+        0x13 if len >= 1 && p[0] != 0 && len > 4 * p[0] as usize => {
+            let links = p[1..1 + 4 * p[0] as usize].chunks_exact(4);
+            Some(Note::Sent(links.map(|l| (h16(l, 0) & 0x0fff, h16(l, 2) as u32)).collect()))
         }
         0x14 if len >= 6 => {
             let what = match p[3] {
@@ -209,10 +215,6 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
             };
             link(h16(p, 1), format!("{what} (status {:02x})", p[0]))
         }
-        0x21 if len >= 22 => link(
-            h16(p, 1),
-            format!("flow {}: service {}, rate {}, bucket {}, peak {}, latency {} us (status {:02x})", if p[4] == 0 { "out" } else { "in" }, p[5], u32::from_le_bytes(p[6..10].try_into().unwrap()), u32::from_le_bytes(p[10..14].try_into().unwrap()), u32::from_le_bytes(p[14..18].try_into().unwrap()), u32::from_le_bytes(p[18..22].try_into().unwrap()), p[0]),
-        ),
         0x1a if len >= 1 => Some(Note::Chip { text: format!("buffer overflow, link type {}", p[0]), now: true }),
         0x1b if len >= 3 => link(h16(p, 0), format!("packets up to {} slots", p[2])),
         0x1d if len >= 5 => link(h16(p, 1), format!("packet types {:04x} (status {:02x})", h16(p, 3), p[0])),
@@ -229,44 +231,39 @@ fn yes(on: bool) -> &'static str {
 
 /// An answer to one of our questions.
 fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
-    const OURS: [u16; 25] = [LE_HOST, LOCAL_FEATURES, AFH_ASSESSMENT, QOS_SETUP, FLOW_SPEC, PACKET_TYPE, WRITE_PAGE_SCAN_ACTIVITY, ROLE_DISCOVERY, LINK_POLICY, SUPERVISION_TIMEOUT, FLUSH_TIMEOUT, TX_POWER, RSSI, LINK_QUALITY, FAILED_CONTACTS, AFH_MAP, KEY_SIZE, SCAN_ENABLE, PAGE_SCAN_ACTIVITY, INQUIRY_SCAN_ACTIVITY, PAGE_SCAN_TYPE, INQUIRY_SCAN_TYPE, DEFAULT_LINK_POLICY, PAGE_TIMEOUT, BUFFER_SIZE];
     if status != 0 {
-        return OURS.contains(&op).then(|| Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
+        let ours = LINK_QUESTIONS.contains(&op)
+            || CHIP_QUESTIONS.contains(&op)
+            || matches!(op, TX_POWER | QOS_SETUP | PACKET_TYPE | WRITE_PAGE_SCAN_ACTIVITY);
+        return ours.then(|| Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
     }
     let len = r.len();
-    let on = |need: usize, text: &dyn Fn() -> String| -> Option<Note> {
-        if len < need {
-            return None;
-        }
-        Some(Note::Link { handle: h16(r, 0) & 0x0fff, text: text(), now: false })
-    };
-    let chip = |need: usize, text: &dyn Fn() -> String| -> Option<Note> {
-        (len >= need).then(|| Note::Chip { text: text(), now: false })
-    };
+    let of_link = |text: String| Some(Note::Link { handle: h16(r, 0) & 0x0fff, text, now: false });
+    let of_chip = |text: String| Some(Note::Chip { text, now: false });
     match op {
-        ROLE_DISCOVERY => on(3, &|| (if r[2] == 0 { "we lead" } else { "it leads" }).into()),
-        LINK_POLICY => on(4, &|| format!("allows {}", policy(h16(r, 2)))),
-        SUPERVISION_TIMEOUT => on(4, &|| format!("gives up after {}", ms(h16(r, 2)))),
-        FLUSH_TIMEOUT => on(4, &|| match h16(r, 2) { 0 => "never flushes".into(), t => format!("flushes after {}", ms(t)) }),
-        TX_POWER => on(3, &|| format!("sends at {} dBm", r[2] as i8)),
-        RSSI => on(3, &|| format!("rssi {}", r[2] as i8)),
-        LINK_QUALITY => on(3, &|| format!("quality {}", r[2])),
-        FAILED_CONTACTS => on(4, &|| format!("failed contacts {}", h16(r, 2))),
-        AFH_MAP => on(13, &|| format!("hops on {} of 79 channels (afh {})", channels(&r[2..]), r[2])),
-        KEY_SIZE => on(3, &|| format!("key {} bytes", r[2])),
-        SCAN_ENABLE => chip(1, &|| format!("scans {}", ["nothing", "inquiry", "page", "inquiry+page"].get(r[0] as usize).unwrap_or(&"?"))),
-        PAGE_SCAN_ACTIVITY => chip(4, &|| format!("page scan {} every {}", ms(h16(r, 2)), ms(h16(r, 0)))),
-        INQUIRY_SCAN_ACTIVITY => chip(4, &|| format!("inquiry scan {} every {}", ms(h16(r, 2)), ms(h16(r, 0)))),
-        PAGE_SCAN_TYPE => chip(1, &|| format!("page scan {}", if r[0] == 1 { "interlaced" } else { "standard" })),
-        INQUIRY_SCAN_TYPE => chip(1, &|| format!("inquiry scan {}", if r[0] == 1 { "interlaced" } else { "standard" })),
-        DEFAULT_LINK_POLICY => chip(2, &|| format!("links allow {}", policy(h16(r, 0)))),
-        PAGE_TIMEOUT => chip(2, &|| format!("calls for {}", ms(h16(r, 0)))),
-        LE_HOST => chip(2, &|| format!("ble host {}", if r[0] != 0 { "on" } else { "off" })),
-        AFH_ASSESSMENT => chip(1, &|| format!("measures channels itself: {}", yes(r[0] == 1))),
-        WRITE_PAGE_SCAN_ACTIVITY => chip(0, &|| "page scan set".into()),
-        BUFFER_SIZE => chip(7, &|| format!("acl buffers {} of {} bytes", h16(r, 3), h16(r, 0))),
+        ROLE_DISCOVERY if len >= 3 => of_link((if r[2] == 0 { "we lead" } else { "it leads" }).into()),
+        LINK_POLICY if len >= 4 => of_link(format!("allows {}", policy(h16(r, 2)))),
+        SUPERVISION_TIMEOUT if len >= 4 => of_link(format!("gives up after {}", ms(h16(r, 2)))),
+        FLUSH_TIMEOUT if len >= 4 => of_link(match h16(r, 2) { 0 => "never flushes".into(), t => format!("flushes after {}", ms(t)) }),
+        TX_POWER if len >= 3 => of_link(format!("sends at {} dBm", r[2] as i8)),
+        RSSI if len >= 3 => of_link(format!("rssi {}", r[2] as i8)),
+        LINK_QUALITY if len >= 3 => of_link(format!("quality {}", r[2])),
+        FAILED_CONTACTS if len >= 4 => of_link(format!("failed contacts {}", h16(r, 2))),
+        AFH_MAP if len >= 13 => of_link(format!("hops on {} of 79 channels (afh {})", channels(&r[2..]), r[2])),
+        KEY_SIZE if len >= 3 => of_link(format!("key {} bytes", r[2])),
+        SCAN_ENABLE if len >= 1 => of_chip(format!("scans {}", ["nothing", "inquiry", "page", "inquiry+page"].get(r[0] as usize).unwrap_or(&"?"))),
+        PAGE_SCAN_ACTIVITY if len >= 4 => of_chip(format!("page scan {} every {}", ms(h16(r, 2)), ms(h16(r, 0)))),
+        INQUIRY_SCAN_ACTIVITY if len >= 4 => of_chip(format!("inquiry scan {} every {}", ms(h16(r, 2)), ms(h16(r, 0)))),
+        PAGE_SCAN_TYPE if len >= 1 => of_chip(format!("page scan {}", if r[0] == 1 { "interlaced" } else { "standard" })),
+        INQUIRY_SCAN_TYPE if len >= 1 => of_chip(format!("inquiry scan {}", if r[0] == 1 { "interlaced" } else { "standard" })),
+        DEFAULT_LINK_POLICY if len >= 2 => of_chip(format!("links allow {}", policy(h16(r, 0)))),
+        PAGE_TIMEOUT if len >= 2 => of_chip(format!("calls for {}", ms(h16(r, 0)))),
+        LE_HOST if len >= 2 => of_chip(format!("ble host {}", if r[0] != 0 { "on" } else { "off" })),
+        AFH_ASSESSMENT if len >= 1 => of_chip(format!("measures channels itself: {}", yes(r[0] == 1))),
+        WRITE_PAGE_SCAN_ACTIVITY => of_chip("page scan set".into()),
+        BUFFER_SIZE if len >= 7 => of_chip(format!("acl buffers {} of {} bytes", h16(r, 3), h16(r, 0))),
         // LMP feature bits 9, 18 and 58: whether the sending power is ever turned down.
-        LOCAL_FEATURES => chip(8, &|| format!(
+        LOCAL_FEATURES if len >= 8 => of_chip(format!(
             "can do {:02x?}: power control requests {}, power control {}, enhanced power control {}",
             &r[..8], yes(r[1] & 0x02 != 0), yes(r[2] & 0x04 != 0), yes(r[7] & 0x04 != 0)
         )),
@@ -274,13 +271,20 @@ fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
     }
 }
 
+/// An L2CAP channel: its number on our side or on theirs, and the service it is for.
+struct Channel {
+    handle: u16,
+    cid: u16,
+    ours: bool,
+    psm: u16,
+}
+
 /// Every packet between the kernel and the chip, as the kernel's monitor channel shows
 /// them: data per link and channel counted, a link's channel requests and answers noted.
 pub struct Monitor {
     socket: File,
     device: u16,
-    /// Channel numbers to services, per link: (handle, channel, ours) to the service.
-    channels: Vec<(u16, u16, bool, u16)>,
+    channels: Vec<Channel>,
     /// Per link and service: packets and bytes received, and sent.
     counts: Vec<(u16, u16, [u32; 4])>,
     /// The socket failed: no more polling it.
@@ -297,10 +301,13 @@ impl AsRawFd for Monitor {
 const PER_LINK: usize = 32;
 /// Where traffic of services past `PER_LINK` is counted.
 const OTHER: u16 = 0xfffe;
+/// Where fragments after the first are counted: they don't say their channel.
+const CONTINUED: u16 = 0xffff;
 
 fn service(psm: u16) -> String {
     match psm {
         OTHER => "other".into(),
+        CONTINUED => "continued".into(),
         1 => "sdp".into(),
         3 => "rfcomm".into(),
         0x11 => "hid control".into(),
@@ -346,34 +353,43 @@ impl Monitor {
                 continue;
             }
             let p = &buf[6..n];
-            record(h16(&buf, 0), self.device, p, at);
-            match h16(&buf, 0) {
-                // Disconnection Complete: a new link may get this handle.
-                3 if p.len() >= 5 && p[0] == 0x05 && p[2] == 0 => {
-                    let handle = h16(p, 3) & 0x0fff;
-                    self.channels.retain(|c| c.0 != handle);
-                    self.counts.retain(|c| c.0 != handle);
-                }
-                op @ (4 | 5) if p.len() >= 4 => self.acl(op == 5, p, &mut notes),
-                _ => {}
-            }
+            let opcode = h16(&buf, 0);
+            btsnoop::record(opcode, self.device, p, at);
+            self.packet(opcode, p, &mut notes);
         }
         notes
     }
 
-    /// Notes a channel, once, and only while the link has fewer than `PER_LINK`.
-    fn add_channel(&mut self, handle: u16, cid: u16, ours: bool, psm: u16) {
-        if let Some(c) = self.channels.iter_mut().find(|c| c.0 == handle && c.1 == cid && c.2 == ours) {
-            c.3 = psm;
-        } else if self.channels.iter().filter(|c| c.0 == handle).count() < PER_LINK {
-            self.channels.push((handle, cid, ours, psm));
+    fn packet(&mut self, opcode: u16, p: &[u8], notes: &mut Vec<(u16, String)>) {
+        match opcode {
+            // Disconnection Complete: a new link may get this handle.
+            3 if p.len() >= 5 && p[0] == 0x05 && p[2] == 0 => {
+                let handle = h16(p, 3) & 0x0fff;
+                self.channels.retain(|c| c.handle != handle);
+                self.counts.retain(|c| c.0 != handle);
+            }
+            4 | 5 if p.len() >= 4 => self.acl(opcode == 5, p, notes),
+            _ => {}
         }
     }
 
-    fn service_of(&self, handle: u16, cid: u16, ours: bool) -> u16 {
+    fn channel(&mut self, handle: u16, cid: u16, ours: bool) -> Option<&mut Channel> {
+        self.channels.iter_mut().find(|c| c.handle == handle && c.cid == cid && c.ours == ours)
+    }
+
+    /// Notes a channel, once, and only while the link has fewer than `PER_LINK`.
+    fn add_channel(&mut self, handle: u16, cid: u16, ours: bool, psm: u16) {
+        if let Some(c) = self.channel(handle, cid, ours) {
+            c.psm = psm;
+        } else if self.channels.iter().filter(|c| c.handle == handle).count() < PER_LINK {
+            self.channels.push(Channel { handle, cid, ours, psm });
+        }
+    }
+
+    fn service_of(&mut self, handle: u16, cid: u16, ours: bool) -> u16 {
         match cid {
             1 | 2 => 0xfff0 + cid,
-            _ => self.channels.iter().find(|c| c.0 == handle && c.1 == cid && c.2 == ours).map_or(0xf000 + cid.min(0xeff), |c| c.3),
+            _ => self.channel(handle, cid, ours).map_or(0xf000 + cid.min(0xeff), |c| c.psm),
         }
     }
 
@@ -382,7 +398,6 @@ impl Monitor {
         let start = (h16(p, 0) >> 12) & 3 != 1;
         let len = h16(p, 2) as usize;
         let data = &p[4..p.len().min(4 + len)];
-        // Fragments after the first count for the channel last seen on the link.
         let svc = if start && data.len() >= 4 {
             let cid = h16(data, 2);
             if cid == 1 {
@@ -391,7 +406,7 @@ impl Monitor {
             // We receive on our channel, and send to theirs.
             self.service_of(handle, cid, received)
         } else {
-            0xffff
+            CONTINUED
         };
         // A link with many services gets the rest under one.
         let full = self.counts.iter().filter(|c| c.0 == handle).count() >= PER_LINK - 1;
@@ -420,27 +435,25 @@ impl Monitor {
                     let (psm, cid) = (h16(c, 0), h16(c, 2));
                     // The asker's own channel.
                     self.add_channel(handle, cid, !received, psm);
-                    Some(format!("{from} asks for {} (channel {cid})", service(psm)))
+                    Some(format!("{from} asked for {} (channel {cid})", service(psm)))
                 }
                 0x03 if c.len() >= 8 => {
                     let (dcid, scid, result) = (h16(c, 0), h16(c, 2), h16(c, 4));
-                    // The answerer's channel is dcid; scid is the asker's.
-                    // The asker is the one this answer goes to.
-                    let psm = self.channels.iter().find(|x| x.0 == handle && x.1 == scid && x.2 == received);
-                    let psm = psm.map(|x| x.3);
+                    // dcid is the answerer's channel; scid that of the asker, whom this answer goes to.
+                    let psm = self.channel(handle, scid, received).map(|c| c.psm);
                     if let (Some(psm), 0) = (psm, result) {
                         self.add_channel(handle, dcid, !received, psm);
                     }
                     let what = psm.map_or(format!("channel {scid}"), service);
                     let result = match result { 0 => "yes".into(), 1 => "pending".into(), 2 => "no: unknown service".into(), 3 => "no: security".into(), 4 => "no: resources".into(), r => format!("no ({r})") };
-                    Some(format!("{from} answer {to} on {what}: {result}"))
+                    Some(format!("{from} answered {to} on {what}: {result}"))
                 }
                 0x05 if c.len() >= 6 && h16(c, 4) != 0 => Some(format!("{from} refused a configuration: {}", h16(c, 4))),
                 0x06 if c.len() >= 4 => {
                     // dcid is the receiver's channel, scid the sender's.
                     let (ours, theirs) = if received { (h16(c, 0), h16(c, 2)) } else { (h16(c, 2), h16(c, 0)) };
-                    let text = format!("{from} close {}", service(self.service_of(handle, ours, true)));
-                    self.channels.retain(|x| !(x.0 == handle && ((x.1 == ours && x.2) || (x.1 == theirs && !x.2))));
+                    let text = format!("{from} closed {}", service(self.service_of(handle, ours, true)));
+                    self.channels.retain(|x| !(x.handle == handle && x.cid == if x.ours { ours } else { theirs }));
                     Some(text)
                 }
                 0x08 => Some(format!("{from} echo")),
@@ -458,8 +471,7 @@ impl Monitor {
     pub fn counts(&mut self, handle: u16) -> String {
         let mut parts = Vec::new();
         for (_, svc, c) in self.counts.iter().filter(|c| c.0 == handle) {
-            let name = if *svc == 0xffff { "continued".into() } else { service(*svc) };
-            parts.push(format!("{name} in {}/{} B out {}/{} B", c[0], c[1], c[2], c[3]));
+            parts.push(format!("{} in {}/{} B out {}/{} B", service(*svc), c[0], c[1], c[2], c[3]));
         }
         self.counts.retain(|c| c.0 != handle);
         if parts.is_empty() { "no data".into() } else { parts.join("; ") }
@@ -509,175 +521,14 @@ fn receive(socket: &File, buf: &mut [u8]) -> io::Result<Option<(usize, u64)>> {
     Ok(Some((n as usize, at.max(0) as u64)))
 }
 
-/// Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick. What is
-/// typed or read stays out: data keeps only its headers, except channel signalling, and so do
-/// commands and events not known to be safe. Keys, PINs, passkeys and names are blanked;
-/// device addresses become 01:00:00:00:00:00, 02:….
-struct Trace {
-    data: Vec<u8>,
-    addresses: Vec<[u8; 6]>,
-    full: bool,
-}
-
-static TRACE: Mutex<Trace> = Mutex::new(Trace::new());
-/// `TRACE_MARKER` was on the stick: the monitor socket is opened and every packet traced.
-static TRACING: AtomicBool = AtomicBool::new(false);
-/// On the stick at boot, or when it goes in later: the trace from then on, until switched off.
-pub const TRACE_MARKER: &str = "dumbfw-hci-trace";
-
-pub fn trace_from_now() {
-    TRACING.store(true, Ordering::Relaxed);
-}
-
-pub fn tracing() -> bool {
-    TRACING.load(Ordering::Relaxed)
-}
-const TRACE_MAX: usize = 8 << 20;
-/// btsnoop counts µs from year 0; the time since boot is kept as it is.
-const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;
-/// More devices than this get one shared stand-in address.
-const ADDRESSES_MAX: usize = 200;
-
-fn record(opcode: u16, device: u16, p: &[u8], at: u64) {
-    TRACE.lock().unwrap_or_else(|e| e.into_inner()).add(opcode, device, p, at);
-}
-
-/// Writes the trace so far to `path`, if there is one.
-pub fn write_trace(path: &str) -> io::Result<()> {
-    let t = TRACE.lock().unwrap_or_else(|e| e.into_inner());
-    if t.data.is_empty() {
-        return Ok(());
-    }
-    let mut f = File::create(path)?;
-    f.write_all(&btsnoop_header())?;
-    f.write_all(&t.data)?;
-    f.sync_all()
-}
-
-fn btsnoop_header() -> Vec<u8> {
-    let mut h = b"btsnoop\0".to_vec();
-    h.extend(1u32.to_be_bytes());
-    h.extend(2001u32.to_be_bytes());
-    h
-}
-
-/// Where a device's address is in a command (opcode, length, parameters) or an event
-/// (code, length, parameters).
-fn address_at(opcode: u16, p: &[u8]) -> Option<usize> {
-    let at = match opcode {
-        2 if p.len() >= 3 => match h16(p, 0) {
-            0x0405 | 0x0408 | 0x0409 | 0x040a | 0x040b | 0x040c | 0x040d | 0x040e | 0x0419 | 0x041a | 0x0429 | 0x042a | 0x042b | 0x042c | 0x042d | 0x042e | 0x042f | 0x0430 | 0x0433 | 0x0434 | 0x080b | 0x0c0d | 0x0c12 => 3,
-            _ => return None,
-        },
-        3 if p.len() >= 2 => match p[0] {
-            0x04 | 0x16 | 0x17 | 0x18 | 0x20 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x3b | 0x3c | 0x3d => 2,
-            0x07 | 0x12 | 0x36 => 3,
-            0x03 | 0x2c => 5,
-            // Read BD_ADDR: our own.
-            0x0e if p.len() >= 6 && h16(p, 3) == READ_ADDRESS => 6,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    (p.len() >= at + 6).then_some(at)
-}
-
-/// Events kept whole: they carry no address, key or name.
-const SAFE_EVENTS: [u8; 20] = [0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x13, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38, 0x09, 0x0a];
-
-impl Trace {
-    const fn new() -> Trace {
-        Trace { data: Vec::new(), addresses: Vec::new(), full: false }
-    }
-
-    /// How much of a packet may be kept, with its secrets blanked.
-    fn scrub(&mut self, opcode: u16, p: &mut [u8]) -> usize {
-        fn blank(p: &mut [u8], from: usize, to: usize) {
-            let n = p.len();
-            p[from.min(n)..to.min(n)].fill(0);
-        }
-        let mut keep = p.len();
-        match opcode {
-            2 if p.len() >= 3 => {
-                let op = h16(p, 0);
-                match op {
-                    0x040b => blank(p, 9, 25),
-                    0x040d => blank(p, 10, 26),
-                    0x042e => blank(p, 9, 13),
-                    // Stored keys, event filters (with addresses), our name and extended
-                    // inquiry response (with the serial number), LE and vendor commands.
-                    0x0c11 | 0x0c05 | 0x0c13 | 0x0c52 => keep = 3,
-                    _ if op >> 10 == 0x08 || op >> 10 == 0x3f => keep = 3,
-                    _ => {}
-                }
-            }
-            3 if p.len() >= 2 => match p[0] {
-                0x07 => keep = keep.min(9),
-                0x18 => blank(p, 8, 24),
-                0x33 => blank(p, 8, 12),
-                0x3b => blank(p, 8, 12),
-                // Our name read back: the answer's header and status only.
-                0x0e if p.len() >= 6 && h16(p, 3) == 0x0c14 => keep = 6,
-                c if SAFE_EVENTS.contains(&c) || address_at(3, p).is_some() => {}
-                _ => keep = 2,
-            },
-            // Data: the ACL and L2CAP headers; signalling whole.
-            4 | 5 if p.len() >= 4 => {
-                let start = (h16(p, 0) >> 12) & 3 != 1;
-                if !(start && p.len() >= 8 && h16(p, 6) == 1) {
-                    keep = keep.min(if start { 8 } else { 4 });
-                }
-            }
-            _ => keep = 0,
-        }
-        if let Some(i) = address_at(opcode, p) {
-            let a: [u8; 6] = p[i..i + 6].try_into().unwrap();
-            if a != [0; 6] && !self.addresses.contains(&a) {
-                if self.addresses.len() < ADDRESSES_MAX {
-                    self.addresses.push(a);
-                } else {
-                    p[i..i + 6].copy_from_slice(&[0xff, 0, 0, 0, 0, 0]);
-                }
-            }
-        }
-        let p = &mut p[..keep];
-        for (n, a) in self.addresses.iter().enumerate() {
-            let mut i = 0;
-            while i + 6 <= p.len() {
-                if &p[i..i + 6] == a {
-                    p[i..i + 6].copy_from_slice(&[n as u8 + 1, 0, 0, 0, 0, 0]);
-                    i += 6;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        keep
-    }
-
-    fn add(&mut self, opcode: u16, device: u16, packet: &[u8], at: u64) {
-        if !(2..=5).contains(&opcode) || packet.is_empty() || self.full {
-            return;
-        }
-        let mut p = packet.to_vec();
-        let keep = self.scrub(opcode, &mut p);
-        p.truncate(keep);
-        if self.data.len() + p.len() + 24 > TRACE_MAX {
-            self.full = true;
-            return;
-        }
-        let flags = (((device as u32) << 16) | opcode as u32).to_be_bytes();
-        let time = (BTSNOOP_EPOCH + at).to_be_bytes();
-        let (whole, kept) = ((packet.len() as u32).to_be_bytes(), (p.len() as u32).to_be_bytes());
-        for part in [&whole[..], &kept[..], &flags[..], &[0; 4][..], &time[..], &p[..]] {
-            self.data.extend_from_slice(part);
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// On a test's own socket.
+    pub fn link_log(socket: File) -> LinkLog {
+        LinkLog { socket, dead: false }
+    }
 
     fn text(note: Option<Note>) -> String {
         match note {
@@ -726,25 +577,41 @@ mod tests {
     fn events_read_the_spec_layouts() {
         // Mode Change: status, handle, mode 2 (sniff), interval 160 slots.
         assert_eq!(text(event(0x14, &[0, 1, 0, 2, 160, 0])), "asleep, wakes every 100 ms (status 00)");
-        // Flow Specification Complete: 22 bytes, latency at the end.
-        let mut flow = vec![0, 2, 0, 0, 1, 1];
-        flow.extend(8000u32.to_le_bytes());
-        flow.extend(0u32.to_le_bytes());
-        flow.extend(0u32.to_le_bytes());
-        flow.extend(10_000u32.to_le_bytes());
-        assert_eq!(text(event(0x21, &flow)), "flow in: service 1, rate 8000, bucket 0, peak 0, latency 10000 us (status 00)");
-        assert_eq!(text(event(0x21, &flow[..21])), "none");
         // Role Change: we lead.
         assert_eq!(text(event(0x12, &[0, 1, 2, 3, 4, 5, 6, 0])), "we lead now");
+        assert_eq!(text(event(0x12, &[0, 1, 2, 3, 4, 5, 6, 1])), "it leads now");
+        assert_eq!(text(event(0x12, &[0x0c, 1, 2, 3, 4, 5, 6, 1])), "didn't switch the lead, status 0c");
         // Supervision timeout changed: 3200 slots.
         assert_eq!(text(event(0x38, &[1, 0, 0x80, 0x0c])), "gives up after 2000 ms of silence");
     }
 
     #[test]
-    fn short_events_give_nothing() {
-        for code in 0..=0xffu8 {
-            for len in 0..4 {
-                let _ = event(code, &vec![0; len]);
+    fn no_length_panics() {
+        for (fill, len) in [0, 1].into_iter().flat_map(|fill| (0..=32).map(move |len| (fill, len))) {
+            let p = vec![fill; len];
+            for code in 0..=0xff {
+                let _ = event(code, &p);
+            }
+            for op in LINK_QUESTIONS.into_iter().chain(CHIP_QUESTIONS).chain([TX_POWER, WRITE_PAGE_SCAN_ACTIVITY]) {
+                let _ = complete(op, 0, &p);
+            }
+        }
+    }
+
+    #[test]
+    fn events_name_their_link() {
+        let qos = [&[0, 0x0c, 0x20, 0, 1][..], &8000u32.to_le_bytes(), &0u32.to_le_bytes(), &10_000u32.to_le_bytes(), &20_000u32.to_le_bytes()].concat();
+        for (code, p, says) in [
+            (0x1b, &[0x0c, 0x20, 5][..], "packets up to 5 slots"),
+            (0x38, &[0x0c, 0x20, 0x80, 0x0c], "gives up after 2000 ms of silence"),
+            (0x08, &[0, 0x0c, 0x20, 1], "encryption 1 (status 00)"),
+            (0x1d, &[0, 0x0c, 0x20, 0x18, 0x33], "packet types 3318 (status 00)"),
+            (0x2e, &[0, 0x0c, 0x20, 160, 0, 0x40, 1, 0, 0, 0, 0], "sniff subrating: send 100 ms, receive 200 ms (status 00)"),
+            (0x0d, &qos, "qos: service 1, rate 8000, peak 0, latency 10000 us, variation 20000 us (status 00)"),
+        ] {
+            match event(code, p) {
+                Some(Note::Link { handle, text, now: true }) => assert_eq!((handle, text.as_str()), (12, says)),
+                _ => panic!("{code:02x}: no link"),
             }
         }
     }
@@ -761,6 +628,7 @@ mod tests {
         assert_eq!(text(event(0x0e, &[1, 0x1c, 0x0c, 0])), "page scan set");
         assert_eq!(text(event(0x0e, &[1, 0x6c, 0x0c, 0, 0, 0])), "ble host off");
         assert_eq!(text(event(0x0e, &[1, 0x07, 0x08, 0x2d])), "0807 failed 2d");
+        assert_eq!(text(event(0x0e, &[1, 0x13, 0x0c, 0x01])), "none", "not our command");
         assert_eq!(text(event(0x0e, &[1, 0x0c, 0x08, 0, 1, 0, 0x05, 0])), "allows role switch+sniff");
     }
 
@@ -774,7 +642,7 @@ mod tests {
     }
 
     /// An ACL packet on handle 1 with an L2CAP frame for `cid`.
-    fn acl(cid: u16, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn acl(cid: u16, payload: &[u8]) -> Vec<u8> {
         let mut p = vec![1, 0x20];
         p.extend(((payload.len() + 4) as u16).to_le_bytes());
         p.extend((payload.len() as u16).to_le_bytes());
@@ -794,7 +662,7 @@ mod tests {
         m.acl(false, &acl(1, &[0x02, 2, 4, 0, 0x11, 0, 0x50, 0]), &mut notes);
         m.acl(true, &acl(1, &[0x03, 2, 8, 0, 0x60, 0, 0x50, 0, 0, 0, 0, 0]), &mut notes);
         let said: Vec<&str> = notes.iter().map(|n| n.1.as_str()).collect();
-        assert_eq!(said, ["it asks for hid interrupt (channel 65)", "we answer it on hid interrupt: yes", "we asks for hid control (channel 80)", "it answer us on hid control: yes"]);
+        assert_eq!(said, ["it asked for hid interrupt (channel 65)", "we answered it on hid interrupt: yes", "we asked for hid control (channel 80)", "it answered us on hid control: yes"]);
         // Data in on our channels and out to theirs.
         m.acl(true, &acl(0x40, &[0xa2, 1]), &mut Vec::new());
         m.acl(false, &acl(0x41, &[0xa1, 1, 2]), &mut Vec::new());
@@ -815,7 +683,7 @@ mod tests {
             m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x01, 0, cid[0], cid[1]]), &mut notes);
             m.acl(true, &acl(0x40 + i, &[0]), &mut Vec::new());
         }
-        assert_eq!(m.channels.len(), PER_LINK, "no duplicates, at most {PER_LINK}");
+        assert_eq!(m.channels.len(), PER_LINK, "at most {PER_LINK}");
         assert!(m.counts.len() <= PER_LINK, "{}", m.counts.len());
         assert!(m.counts(1).contains("other in "));
     }
@@ -829,123 +697,43 @@ mod tests {
         assert_eq!(m.channels.len(), 2);
         // It closes: dcid is ours (0x40), scid its own (0x41).
         m.acl(true, &acl(1, &[0x06, 3, 4, 0, 0x40, 0, 0x41, 0]), &mut notes);
-        assert_eq!(notes.last().unwrap().1, "it close hid interrupt");
+        assert_eq!(notes.last().unwrap().1, "it closed hid interrupt");
         assert!(m.channels.is_empty());
         // The same from our side.
         m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), &mut notes);
         m.acl(false, &acl(1, &[0x03, 1, 8, 0, 0x40, 0, 0x41, 0, 0, 0, 0, 0]), &mut notes);
         m.acl(false, &acl(1, &[0x06, 4, 4, 0, 0x41, 0, 0x40, 0]), &mut notes);
-        assert_eq!(notes.last().unwrap().1, "we close hid interrupt");
+        assert_eq!(notes.last().unwrap().1, "we closed hid interrupt");
         assert!(m.channels.is_empty());
     }
 
-    const ADDRESS: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-    const KEY: [u8; 16] = [0xab; 16];
-
-    fn contains(hay: &[u8], needle: &[u8]) -> bool {
-        hay.windows(needle.len()).any(|w| w == needle)
+    #[test]
+    fn a_channel_asked_for_again_is_the_same_one() {
+        let mut m = monitor();
+        m.add_channel(1, 0x41, false, 0x11);
+        m.add_channel(1, 0x41, false, 0x13);
+        assert_eq!(m.channels.len(), 1);
+        assert_eq!(m.service_of(1, 0x41, false), 0x13);
     }
 
     #[test]
-    fn the_trace_keeps_no_address_key_name_or_text() {
-        let mut t = Trace::new();
-        // Link Key Request Reply: address and key.
-        let mut cmd = vec![0x0b, 0x04, 22];
-        cmd.extend(ADDRESS);
-        cmd.extend(KEY);
-        t.add(2, 0, &cmd, 1);
-        // Link Key Notification: address, key, type.
-        let mut ev = vec![0x18, 23];
-        ev.extend(ADDRESS);
-        ev.extend(KEY);
-        ev.push(4);
-        t.add(3, 0, &ev, 2);
-        // Remote Name Request Complete: status, address, name.
-        let mut name = vec![0x07, 255, 0];
-        name.extend(ADDRESS);
-        name.extend(b"Secret phone");
-        t.add(3, 0, &name, 3);
-        // An address in a command complete, learned before.
-        let mut cc = vec![0x0e, 10, 1, 0x0b, 0x04, 0];
-        cc.extend(ADDRESS);
-        t.add(3, 0, &cc, 4);
-        // An unknown event with an address: header only.
-        let mut inquiry = vec![0x02, 15, 1];
-        inquiry.extend([9, 8, 7, 6, 5, 4]);
-        t.add(3, 0, &inquiry, 5);
-        // LE commands: header only.
-        let mut le = vec![0x0d, 0x20, 25];
-        le.extend([0; 6]);
-        le.extend([9, 8, 7, 6, 5, 4]);
-        t.add(2, 0, &le, 6);
-        // Our own name, with the serial number: written, and read back.
-        let mut named = vec![0x13, 0x0c, 248];
-        named.extend(b"Brailliant BI 40X 12345");
-        t.add(2, 0, &named, 6);
-        let mut eir = vec![0x52, 0x0c, 241, 0, 24, 9];
-        eir.extend(b"Brailliant BI 40X 12345");
-        t.add(2, 0, &eir, 6);
-        let mut read = vec![0x0e, 252, 1, 0x14, 0x0c, 0];
-        read.extend(b"Brailliant BI 40X 12345");
-        t.add(3, 0, &read, 6);
-        // Typed text on the interrupt channel: headers only.
-        t.add(5, 0, &acl(0x40, b"\xa1\x01password"), 7);
-        // Signalling whole.
-        t.add(5, 0, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), 8);
-        assert!(!contains(&t.data, &ADDRESS));
-        assert!(!contains(&t.data, &KEY));
-        assert!(!contains(&t.data, b"Secret"));
-        assert!(!contains(&t.data, b"password"));
-        assert!(!contains(&t.data, b"12345"));
-        assert!(!contains(&t.data, &[9, 8, 7, 6, 5, 4]));
-        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
-        assert!(contains(&t.data, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]));
+    fn a_new_link_inherits_nothing() {
+        let (mut m, mut notes) = (monitor(), Vec::new());
+        m.packet(5, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), &mut notes);
+        m.packet(3, &[0x05, 4, 0x0c, 1, 0, 0x13], &mut notes);
+        assert_eq!(m.channels.len(), 1, "a failed disconnect");
+        m.packet(3, &[0x05, 4, 0, 1, 0, 0x13], &mut notes);
+        assert_eq!((m.channels.len(), m.counts(1)), (0, "no data".into()));
     }
 
     #[test]
-    fn ssp_numeric_comparison_passkey_is_blankable() {
-        let mut t = Trace::new();
-        // User Confirmation Request (0x33) and its sibling User Passkey Notification
-        // (0x3b) both carry a 4-byte passkey after the BD_ADDR, at packet bytes 8..12.
-        // 123456, as the fake chip sends it (vm/fakechip.c).
-        let passkey: [u8; 4] = 123_456u32.to_le_bytes();
-        let mut confirm = vec![0x33, 10];
-        confirm.extend(ADDRESS);
-        confirm.extend(passkey);
-        t.add(3, 0, &confirm, 1);
-        let mut notify = vec![0x3b, 10];
-        notify.extend(ADDRESS);
-        notify.extend(passkey);
-        t.add(3, 0, &notify, 2);
-        // Neither event leaves the passkey in the trace, yet both are kept whole
-        // (header and BD_ADDR slot) with the address replaced by the stand-in.
-        assert!(!contains(&t.data, &passkey), "SSP passkey survived scrubbing");
-        assert!(!contains(&t.data, &ADDRESS));
-        assert!(contains(&t.data, &[1, 0, 0, 0, 0, 0]));
-    }
-
-    #[test]
-    fn the_trace_is_btsnoop() {
-        assert_eq!(btsnoop_header(), [b"btsnoop\0".as_slice(), &[0, 0, 0, 1], &[0, 0, 0x07, 0xd1]].concat());
-        let mut t = Trace::new();
-        t.add(5, 3, &acl(0x40, &[1, 2, 3, 4]), 1_500_000);
-        // Original length 12, kept 8, flags: index 3, opcode 5, no drops, time.
-        assert_eq!(&t.data[..16], &[0, 0, 0, 12, 0, 0, 0, 8, 0, 3, 0, 5, 0, 0, 0, 0]);
-        assert_eq!(u64::from_be_bytes(t.data[16..24].try_into().unwrap()), BTSNOOP_EPOCH + 1_500_000);
-        assert_eq!(t.data.len(), 24 + 8);
-        // Nothing for other kinds, or nothing at all.
-        t.add(0, 3, &[1, 2, 3], 0);
-        t.add(3, 3, &[], 0);
-        assert_eq!(t.data.len(), 32);
-    }
-
-    #[test]
-    fn the_trace_stops_when_full() {
-        let mut t = Trace::new();
-        let signal = acl(1, &vec![0; 1000]);
-        while !t.full {
-            t.add(5, 0, &signal, 0);
+    fn cut_signals_dont_panic() {
+        let mut m = monitor();
+        for code in 0..=0xff {
+            let whole = acl(1, &[code, 1, 8, 0, 0x40, 0, 0x41, 0, 0, 0, 0, 0]);
+            for end in 4..=whole.len() {
+                m.acl(true, &whole[..end], &mut Vec::new());
+            }
         }
-        assert!(t.data.len() <= TRACE_MAX);
     }
 }

@@ -37,11 +37,6 @@ mod tests {
 
     /// USB-C's own values: Rd is 5.1 kohm, the source gives 80, 180 or 330 uA.
     #[test]
-    fn a_source_of_each_kind() {
-        assert_eq!([408, 918, 1683].map(line_ma), [Some(500), Some(1500), Some(3000)]);
-    }
-
-    #[test]
     fn the_limits_of_each_offer() {
         let ma = [0, 249, 250, 659, 660, 1229, 1230, 2039, 2040, 3299].map(line_ma);
         assert_eq!(ma, [None, None, Some(500), Some(500), Some(1500), Some(1500), Some(3000), Some(3000), None, None]);

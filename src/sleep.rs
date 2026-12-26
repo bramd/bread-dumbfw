@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! When the cells go to sleep. That is only the cells and their voltage: everything else goes
-//! on and drains the battery almost as fast. So without a cable the reader then goes into deep
-//! sleep (suspend.rs), and after longer it switches off, whatever is connected.
+//! When the cells go to sleep. That saves little: everything else goes on. So without a cable
+//! the reader then goes into deep sleep (bin/dumbfw/shutdown.rs), and after longer it switches
+//! off, also with a host connected, but not while charging.
 
 /// Seconds from cells off to deep sleep: stock's.
 const DEEP_AFTER: f64 = 180.0;
@@ -52,14 +52,20 @@ impl Sleep {
         if !self.asleep {
             return self.timeout.map_or(f64::INFINITY, |t| self.active + t);
         }
-        let off = self.off_after.map_or(f64::INFINITY, |t| self.off_from + t);
-        let deep = (self.since + DEEP_AFTER).max(self.deep_from);
-        [off, deep].into_iter().filter(|&t| t > now).fold(f64::INFINITY, f64::min)
+        [self.off_at(), self.deep_at()].into_iter().filter(|&t| t > now).fold(f64::INFINITY, f64::min)
+    }
+
+    fn off_at(&self) -> f64 {
+        self.off_after.map_or(f64::INFINITY, |t| self.off_from + t)
+    }
+
+    fn deep_at(&self) -> f64 {
+        (self.since + DEEP_AFTER).max(self.deep_from)
     }
 
     /// Returns whether this is the moment to turn the cells off.
     pub fn due(&mut self, now: f64) -> bool {
-        let due = !self.asleep && self.timeout.is_some_and(|t| now - self.active >= t);
+        let due = !self.asleep && now >= self.due_at(now);
         if due {
             (self.asleep, self.since, self.off_from) = (true, now, now);
         }
@@ -73,7 +79,7 @@ impl Sleep {
 
     /// Whether to switch the reader off.
     pub fn off_due(&self, now: f64) -> bool {
-        self.asleep && self.off_after.is_some_and(|t| now - self.off_from >= t)
+        self.asleep && now >= self.off_at()
     }
 
     /// Seconds until then, if the cells stay off.
@@ -84,12 +90,12 @@ impl Sleep {
     /// Whether to go into deep sleep. Braille from a host doesn't put it off when the user
     /// turned the cells off.
     pub fn deep_due(&self, now: f64) -> bool {
-        self.asleep && now - self.since >= DEEP_AFTER && now >= self.deep_from
+        self.asleep && now >= self.deep_at()
     }
 
     /// Waits before the next deep sleep.
     pub fn deep_again(&mut self, after: f64, now: f64) {
-        self.deep_from = now + after;
+        self.deep_from = self.deep_from.max(now + after);
     }
 
     /// Back from deep sleep: awake long enough to notice an empty battery.
@@ -181,6 +187,7 @@ mod tests {
         assert!(!never.activity(1e9) && never.asleep());
         assert!(never.wake(1e9) && !never.asleep() && !never.wake(1e9));
         assert!(!s.turn_off(1200.0) && !s.activity(1200.0) && s.asleep()); // also when it slept already
+        assert!(s.deep_due(1100.0 + DEEP_AFTER)); // counted from when the cells went off
     }
 
     #[test]
@@ -205,6 +212,7 @@ mod tests {
         assert!(s.due(300.0) && !s.deep_due(479.0) && s.deep_due(480.0));
         // Woken by the clock and back to sleep: the time to switch off goes on.
         s.deep_again(15.0, 1000.0);
+        s.deep_again(10.0, 1000.0); // a sound doesn't make it shorter
         assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
         assert_eq!((s.off_in(1000.0), s.off_in(5000.0)), (Some(1100.0), Some(0.0)));
         assert!(s.activity(1020.0) && !s.deep_due(1e9));
@@ -241,7 +249,7 @@ mod tests {
         assert!(!s.while_waking(1.0));
         assert!(s.turn_off(1.0) && s.deep_due(181.0));
         s.back(1000.0);
-        assert!(s.while_waking(999.8) && s.while_waking(999.9) && !s.while_waking(1000.1));
+        assert!(s.while_waking(999.9) && !s.while_waking(1000.0));
         assert_eq!((s.held_from(700.0), s.held_from(1000.1)), (1000.0, 1000.1));
         assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
     }

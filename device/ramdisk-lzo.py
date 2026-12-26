@@ -11,6 +11,6 @@ lzo = subprocess.run(['lzop', '-9', '-c'], input=cpio, capture_output=True, chec
 if subprocess.run(['lzop', '-d', '-c'], input=lzo, capture_output=True, check=True).stdout != cpio:
     sys.exit('lzop round trip differs')
 # U-Boot's image header: ARM Linux, a RAM disk, for U-Boot not compressed.
-header = bytearray(struct.pack('>7I4B32s', 0x27051956, 0, 0, len(lzo), 0, 0, zlib.crc32(lzo), 5, 2, 3, 0, b'NLS user maint v1 - UNTESTED'))
+header = bytearray(struct.pack('>7I4B32s', 0x27051956, 0, 0, len(lzo), 0, 0, zlib.crc32(lzo), 5, 2, 3, 0, b'dumbfw RAM disk'))
 struct.pack_into('>I', header, 4, zlib.crc32(header))
 open(sys.argv[2], 'wb').write(header + lzo)

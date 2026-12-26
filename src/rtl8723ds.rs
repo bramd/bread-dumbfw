@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Starts the Bluetooth chip of the BI 20X and the Mantis, a Realtek RTL8723DS, for
-//! bluetooth.rs. The kernel's own driver (hci_h5) loads its firmware over the serial port. It
+//! btchip.rs. The kernel's own driver (hci_h5) loads its firmware over the serial port. It
 //! gets the port only when Bluetooth goes on: at boot it would hold up the kernel.
 
-use crate::bluetooth::{set_power, Module};
+use crate::btchip::{set_power, Module};
 use crate::{msleep, say, sys, write_file};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ impl Module for Rtl8723ds {
     fn start(&mut self) -> Result<u16, String> {
         set_power(true)?;
         sys::bind(PORT_DRIVER, PORT, true).map_err(|e| format!("{PORT}: {e}"))?;
-        // The kernel has a device once the chip answers. The driver waits 0.6 s before it asks.
+        // The kernel has a device once the chip answers. The driver waits 0.25 s before it asks.
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_secs(2) {
             if let Some(number) = device() {

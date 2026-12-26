@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Minimal byte-per-cell recovery display, independently implemented. */
+/* Minimal byte-per-cell display, independently implemented. */
 #include <linux/delay.h>
 #include <linux/fs.h>
 #include <linux/gpio/consumer.h>
@@ -246,7 +246,7 @@ static void bread_display_shutdown(struct spi_device *spi)
 }
 
 static const struct of_device_id bread_display_match[] = {
-    { .compatible = "braille-unlocker,display" }, {}
+    { .compatible = "dumbfw,display" }, {}
 };
 MODULE_DEVICE_TABLE(of, bread_display_match);
 static const struct spi_device_id bread_display_ids[] = {
