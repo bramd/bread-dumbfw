@@ -17,14 +17,14 @@
 
 / {
 	sound {
-		compatible = "braille-unlocker,rt5640-speaker";
+		compatible = "dumbfw,rt5640-speaker";
 		audio-cpu = <&ssc0>;
-		audio-codec = <&recovery_rt5640>;
+		audio-codec = <&rt5640>;
 	};
 };
 
 &pinctrl {
-	recovery {
+	dumbfw {
 		audio_ldo_pins: audio-ldo-pins {
 			atmel,pins = <AT91_PIOA 4 AT91_PERIPH_GPIO AT91_PINCTRL_NONE>;
 		};
@@ -32,7 +32,7 @@
 };
 
 &i2c2 {
-	recovery_rt5640: codec@1c {
+	rt5640: codec@1c {
 		compatible = "realtek,rt5640";
 		reg = <0x1c>;
 		pinctrl-names = "default";
@@ -41,7 +41,7 @@
 	};
 };
 
-/ { model = "BI40 recovery"; };
+/ { model = "Brailliant BI 40X"; };
 &braille_display { cell-count = <40>; };
 
 /* BI 40X buttons, as in the stock DT: power (PA8) and volume up (PB14), active low,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Original recovery machine adapter using upstream SSC and codec drivers.
- * Board wiring comes from local DTBs; no vendor machine driver is included.
+/* Original machine driver using upstream SSC and codec drivers.
+ * Board wiring comes from our device trees; no vendor machine driver is included.
  */
 #include <linux/module.h>
 #include <linux/of.h>
@@ -59,7 +59,7 @@ static int bread_audio_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct bread_audio *audio;
-	bool rt5640 = of_device_is_compatible(dev->of_node, "braille-unlocker,rt5640-speaker");
+	bool rt5640 = of_device_is_compatible(dev->of_node, "dumbfw,rt5640-speaker");
 
 	audio = devm_kzalloc(dev, sizeof(*audio), GFP_KERNEL);
 	if (!audio)
@@ -70,8 +70,8 @@ static int bread_audio_probe(struct platform_device *pdev)
 		return -EINVAL;
 	audio->codec.dai_name = rt5640 ? "rt5640-aif1" : "da7213-hifi";
 	audio->platform.of_node = audio->cpu.of_node;
-	audio->link.name = "Recovery speaker";
-	audio->link.stream_name = "Recovery playback";
+	audio->link.name = "Speaker";
+	audio->link.stream_name = "Playback";
 	audio->link.cpus = &audio->cpu;
 	audio->link.num_cpus = 1;
 	audio->link.codecs = &audio->codec;
@@ -87,7 +87,7 @@ static int bread_audio_probe(struct platform_device *pdev)
 		audio->link.ops = &rt5640_ops;
 	audio->card.dev = dev;
 	audio->card.owner = THIS_MODULE;
-	audio->card.name = rt5640 ? "recovery-rt5640" : "recovery-da7213";
+	audio->card.name = rt5640 ? "rt5640" : "da7213";
 	audio->card.dai_link = &audio->link;
 	audio->card.num_links = 1;
 	audio->card.dapm_widgets = bread_audio_widgets;
@@ -99,8 +99,8 @@ static int bread_audio_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id bread_audio_of_match[] = {
-	{ .compatible = "braille-unlocker,da7213-speaker" },
-	{ .compatible = "braille-unlocker,rt5640-speaker" },
+	{ .compatible = "dumbfw,da7213-speaker" },
+	{ .compatible = "dumbfw,rt5640-speaker" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, bread_audio_of_match);
@@ -108,7 +108,7 @@ MODULE_DEVICE_TABLE(of, bread_audio_of_match);
 static struct platform_driver bread_audio_driver = {
 	.probe = bread_audio_probe,
 	.driver = {
-		.name = "bread-recovery-audio",
+		.name = "bread-audio",
 		.of_match_table = bread_audio_of_match,
 	},
 };

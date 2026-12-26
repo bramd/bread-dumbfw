@@ -1,6 +1,6 @@
 # bread-dumbfw: dumb USB and Bluetooth braille firmware for HumanWare/APH readers
 
-A tiny Linux that boots from a USB stick (leaven's path) and turns the reader into a USB
+A tiny Linux that boots from a USB stick (through HumanWare's own marker file, as leaven does) and turns the reader into a USB
 HID braille display, and a Bluetooth one too. It speaks two protocols:
 
 - HumanWare's own HID protocol, which BRLTTY's `hw` driver and NVDA's Brailliant driver
@@ -8,7 +8,7 @@ HID braille display, and a Bluetooth one too. It speaks two protocols:
 - The standard HID braille display protocol (usage page 0x41), which VoiceOver and NVDA's
   "Standard HID Braille Display" driver use.
 
-On the reader it only changes `bootinprod` (cleared, as leaven does), the settings you
+On the reader it only changes `bootinprod` (cleared, so the stick is started once), the settings you
 switch on the status line, and the devices you pair. Installing it on the reader's own
 storage is optional.
 
@@ -31,7 +31,7 @@ What is here:
 | The rest of `src/` | Shared helpers, keys, status lines, sound, logging: the top of each file says what it is | `cargo test` |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
 | `device/` | Builds the reader images: the kernel's config, the device trees and the RAM disk | Builds; DTB checked |
-| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](https://github.com/LibreBraille/leaven), with dumbfw's changes | Builds; BI 40X |
+| `device/drivers/` | The reader's kernel drivers (display, keypad, restart marker, speaker): from [leaven](device/drivers/README.md), with dumbfw's changes | Builds; BI 40X |
 
 ## Build and test
 
@@ -132,8 +132,8 @@ one at or below the address. Use the file built with that image; it is never ins
 
 ### 1. Key tester (`out/flash-keytest`)
 
-1. The cells show `keytest`, then `press dot8`. Press dot 8, the one key whose code
-   leaven documents.
+1. The cells show `keytest`, then `press dot8`. Press dot 8, which skips
+   keys from then on.
 2. One prompt per key follows: dots, both space bars, `command1` … `command6`, the four
    thumb keys, Home and volume down (not where it is a button instead of a keypad key).
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
@@ -166,7 +166,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 
 | File | Read | Does | Afterwards |
 |---|---|---|---|
-| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | leaven's mark of a dumbfw stick: without it no log and the built-in key map | kept |
+| `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
 | `dumbfw-emmc-install` | at boot | installs the eMMC boot (below) | deleted |
 | `dumbfw-emmc-uninstall` | at boot | removes it | deleted |
 | `dumbfw-sleep-test` | at boot | tests deep sleep (Design decisions) | deleted |
@@ -323,8 +323,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 6. **Plug the stick back in** to add what is new in the session's log to `dumbfw-log.txt`. After
    `log saved` the stick can come out again. `log not saved`: it is full or damaged.
 7. **Hold Home for 3 s** to leave: the reader reboots to stock. Without a key map that has
-   Home for this model, hold dot 8 for 5 s instead, through leaven's own
-   mapping of that key.
+   Home for this model, hold dot 8 for 5 s instead: the keypad driver
+   knows that key by itself.
 8. **Hold power for 2 s** to switch the reader off: two quick low notes say it can be let
    go. Pressing power again starts stock.
 
@@ -449,7 +449,7 @@ the same stick.
   controller event as `MSC_SCAN`.
   - The firmware maps scans to HumanWare codes from a text file, so the key tester's
     output drops in without a rebuild.
-  - Leaven itself keeps mapping only dot 8 and Enter.
+  - The driver itself only gives dot 8 a key code, for the way back to stock.
 - **Second space bar and Home:** neither protocol gets them as keys of their own. Both space
   bars send Space, held while either is down. Home is code 255 in the key map.
 - **Buttons:** power and volume aren't on the keypad controller but on SoC GPIOs. So is
@@ -457,11 +457,6 @@ the same stick.
   Each model's DT (`device/dts/`) has a `gpio-keys` node with the stock DT's pins and pin
   settings. The exception is volume down on the BI 40X: keypad scan 124, code 254 in the
   key map.
-- **The rest is reused from the boot-time image:**
-  - the kernel's config and the boards, which came from leaven
-  - `quiet lpj=1757184`
-  - the UDC enabled in the DT
-  - `bootinprod` cleared at boot
 - **Connections:** `src/hosts.rs` has the slots, pairing mode and each host's own braille,
   so that switching shows it at once. Only the active host gets keys.
   - The slots and the active one are in `userprofile/dumbfw-slots.txt` on stock's profile
@@ -479,7 +474,7 @@ the same stick.
   the clock shows or while pairing.
 - **Sleep:** `src/sleep.rs` has the timer and tells new braille from repeats and a
   blinking cursor (one cell going back and forth).
-  - Our display driver (`device/drivers/`) adds `cells_off` to leaven's: pins down, then the
+  - Our display driver (`device/drivers/`) has `cells_off`: pins down, then the
     200 V off, the sequence it already uses at shutdown. The next write turns them on.
   - It also turns off the cells' 5 V, unless a stick is in: USB-A uses the same.
   - A wake-up by key swallows the whole chord; holding Home or power still works from sleep.
@@ -905,7 +900,7 @@ Still needed from a real reader:
 
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
 `device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`,
-`vm/fake_power.c`): GPL, as in each file's SPDX header. `device/drivers/`, `device/device.config` and the device
+`vm/fake_power.c`): GPL, as in each file's SPDX header, but `device/drivers/hardware.md` is MIT. `device/drivers/`, `device/device.config` and the device
 trees started as leaven's; see `device/drivers/README.md`. The built dumbfw image also has
 Laird's and Realtek's Bluetooth firmware, with their licences next to it. NXP's may not allow
 distributing it.

@@ -3,5 +3,5 @@
 /* The Mantis Q40. */
 #include "bread-sama5d3-br_qt.dtsi"
 
-/ { model = "QT40 recovery"; };
+/ { model = "Mantis Q40"; };
 &braille_display { cell-count = <40>; };

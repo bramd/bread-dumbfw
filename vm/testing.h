@@ -31,7 +31,7 @@ static inline void sleep_ms(long ms)
     nanosleep(&t, NULL);
 }
 
-/* Same interface as the patched keypad driver: MSC_SCAN carries the controller's
+/* Same interface as our keypad driver: MSC_SCAN carries the controller's
  * raw event byte, bit 7 set while pressed. */
 static inline int make_keypad(void)
 {

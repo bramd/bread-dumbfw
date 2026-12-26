@@ -13,14 +13,14 @@ CROSS=arm-linux-gnueabihf-
 DTBS="bread-sama5d3_br20 bread-sama5d3_qt40 bread-sama5d3_bi40"
 . "$TOP/scripts/fetch.sh"
 
-linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
+linux=$(fetch_source linux "$WORK/linux-reader" "$WORK/dev-kernel")
 fix_hci_uart "$linux"
 fix_hci_h5 "$linux"
-drivers=$linux/drivers/misc/braille-unlocker
+drivers=$linux/drivers/misc/dumbfw-reader
 mkdir -p "$drivers"
 # The display, keypad, restart marker and speaker.
 cp "$HERE"/drivers/*.c "$HERE"/drivers/*.h "$HERE/drivers/Makefile" "$drivers/"
-grep -q braille-unlocker "$linux/drivers/misc/Makefile" || echo 'obj-y += braille-unlocker/' >>"$linux/drivers/misc/Makefile"
+grep -q dumbfw-reader "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-reader/' >>"$linux/drivers/misc/Makefile"
 cp "$HERE"/dts/* "$linux/arch/arm/boot/dts/microchip/"
 # The BI 40X's WiFi/Bluetooth chip.
 mkdir -p "$linux/drivers/misc/dumbfw-radio"

@@ -630,7 +630,7 @@ fn main() {
         have_stick = stick::wait();
         let stick_map = format!("{STICK}/dumbfw-keymap.txt");
         if !have_stick {
-            say("no stick with the leaven marker: built-in key map, no log saved");
+            say("no stick with the boottoprod marker: built-in key map, no log saved");
         } else if Path::new(&stick_map).exists() {
             keymap = Some(stick_map);
         }

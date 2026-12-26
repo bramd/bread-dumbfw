@@ -110,7 +110,7 @@ def check(dtb):
     # Our own devices have a driver, but the port that the firmware binds itself.
     for path, p in nodes.items():
         for name in texts(p.get("compatible", b"")):
-            if path != "/" and name.startswith(("dumbfw,", "braille-unlocker,")) and name != "dumbfw,bluetooth-port":
+            if path != "/" and name.startswith("dumbfw,") and name != "dumbfw,bluetooth-port":
                 assert f'"{name}"' in drivers, f"no driver for {name}"
 
     # A board's list of pin groups replaces that of the file it includes.
@@ -121,7 +121,7 @@ def check(dtb):
             users.setdefault((bank, number), []).append(phandles[group])
     twice = [paths for paths in users.values() if len(paths) > 1]
     assert not twice, f"pins used twice: {twice}"
-    ours = {path for path in nodes if re.search(r"/pinctrl@\w+/(dumbfw|dumbfw-radio|recovery)/", path)}
+    ours = {path for path in nodes if re.search(r"/pinctrl@\w+/(dumbfw|dumbfw-radio)/", path)}
     left = {path.split("/")[-1] for path in ours - {phandles[g] for g in groups}}
     assert left == unused, f"pin groups not used: {left}"
 

@@ -104,7 +104,7 @@ pub(crate) fn run(argv: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
 }
 
-/// Mounts the first vfat USB disk carrying the leaven activation marker. Partitions first: the
+/// Mounts the first vfat USB disk with stock's marker file. Partitions first: the
 /// kernel complains of a whole disk that has them.
 pub fn mount_stick() -> bool {
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC;

@@ -1,12 +1,10 @@
-# Recovery hardware interfaces
+# Reader hardware interfaces
 
-The drivers and helpers use upstream Linux and the sources in this directory.
+Our version of [leaven's original](https://github.com/bramd/bread-dumbfw/blob/fb3ffb9/third_party/leaven/src/recovery/hardware.md).
+
+The drivers use upstream Linux and the sources in this directory.
 See [README.md](README.md) for their licenses. Vendor firmware and device
 trees were used to identify interfaces, not as build inputs.
-
-Recovery boot, keypad, and braille display operation have been tested on NLS
-eReader and Mantis Q40. GPIO timing, SPI waveforms, speaker output, and other
-hardware revisions still need checks.
 
 The interface details below were recovered from NLS eReader 3.0.1 build 3486:
 the recovery kernel, `stm32hw.ko`, and `readEeprom`. You can inspect the same
@@ -14,9 +12,9 @@ components from your own reader's firmware with an ARM disassembler.
 
 ## Display
 
-The reference DT connects the display to SPI controller `f8008000`, chip 0,
+Stock's DT connects the display to SPI controller `f8008000`, chip 0,
 8 MHz, mode 0; PC25 is manually driven chip select, PC9 enables 5 V and PE22
-enables 200 V. The new board sources leave PC25 in GPIO mode, outside the
+enables 200 V. Our DTs leave PC25 in GPIO mode, outside the
 SPI pin group. Upstream spi-atmel does not advertise SPI_NO_CS, so the driver
 uses mode 0 and manually drives PC25. Internal controller chip selection has
 no pin-mux connection to PC25.
@@ -32,7 +30,7 @@ The stock display driver establishes these interface details:
 | Enable | Set 5 V high, delay 10 ms, set 200 V high, transmit frame. |
 | Shutdown | Transmit blanking data, set 200 V low, delay 10 ms, set 5 V low. |
 
-The new driver exposes `/dev/brailledisplay` and SPI-device attributes reachable
+The driver exposes `/dev/brailledisplay` and SPI-device attributes reachable
 through `/sys/class/misc/brailledisplay/device/`: `nb_cells` is read-only;
 `cells_model` accepts exactly `KGS_HV513` or `KGS_HV509`. It starts unconfigured,
 with high voltage disabled. PC9's 5 V rail also supplies USB, so it stays on when the
@@ -50,7 +48,7 @@ HV513 for this value, and no type-2 reader has been tested.
 
 ## Keypad
 
-The reference DT and module relocations identify I2C controller `f801c000`,
+Stock's DT and module relocations identify I2C controller `f801c000`,
 address `0x08`. **Reset is PC1; boot0 is PE23.** The bindings use active-high
 descriptors and explicit raw levels.
 
@@ -63,12 +61,11 @@ descriptors and explicit raw levels.
 | FIFO reset | Controller firmware newer than 4 accepts value 2 in register 2. |
 | Scan stop | Controller firmware newer than 5 accepts value 1 in register 2. Any value without bit 0 starts the scan again. |
 
-Only the following scan-to-key facts are retained from the reference keymaps:
-20-cell braille scan 38 and 40-cell braille scan 48 are `KEY_BRL_DOT8` (504);
-QWERTY scan 95 is `KEY_ENTER` (28). Every event is also sent as its scan (`MSC_SCAN`).
+Every event is sent as its scan (`MSC_SCAN`). Dot 8 is also sent as `KEY_BRL_DOT8` (504):
+scan 38 on the 20-cell braille keyboard, 48 on the 40-cell one.
 
 The controller holds its interrupt line (PC3) low while any key is down. That wakes the
-new driver, which polls every 30 ms until the line has been high for two rounds. It accepts events only after both I2C messages complete. On open it
+driver, which polls every 30 ms until the line has been high for two rounds. It accepts events only after both I2C messages complete. On open it
 resets the FIFO, which controller firmware 4 and older doesn't know; all readers seen
 have 16. Failed or incomplete transfers give no keys.
 
@@ -119,7 +116,7 @@ protocol, leave the cells off.
 The tested Mantis (firmware 2.6.0 build 5120) has a valid 72-byte EEPROM record
 with model 2, 40 cells and controller byte 0xff. Its working bootloader passes
 `cells_model=KGS_HV513`. Vendor U-Boot source defaults out-of-range controller
-bytes to HV513 and passes its selected type in the boot arguments. Recovery
+bytes to HV513 and passes its selected type in the boot arguments. dumbfw
 accepts the legacy unset value 0xff only after the complete EEPROM validation
 and only with exactly one supported `cells_model` token in `/proc/cmdline`.
 Missing, duplicate, malformed or unsupported selections fail. Explicit EEPROM

@@ -6,7 +6,7 @@
 #include "drivers/hardware_protocol.h"
 #include "drivers/reboot_protocol.h"
 
-/* The one key that the driver itself reports: dot 8, or Enter on the Mantis, by the key maps. */
+/* The one key that the driver itself reports, by the key maps: dot 8, which the Mantis doesn't have. */
 static void confirm_key(unsigned int model, const char *keymap)
 {
     char line[200], name[40];
@@ -17,12 +17,12 @@ static void confirm_key(unsigned int model, const char *keymap)
     while (fgets(line, sizeof(line), file)) {
         if (sscanf(line, "%u %u %39s", &scan, &code, name) != 3)
             continue;
-        key = model == 1 ? (strcmp(name, "enter") ? 0 : 28) : (strcmp(name, "dot8") ? 0 : 504);
+        key = strcmp(name, "dot8") ? 0 : 504;
         assert(bread_confirm_code(model, scan) == key);
         found += key != 0;
     }
     fclose(file);
-    assert(found == 1);
+    assert(found == (model != 1));
 }
 
 int main(void)

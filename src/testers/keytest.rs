@@ -17,9 +17,6 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 const PROMPT_MS: u64 = 20000;
-/// The keys leaven documents: dot 8 on the 40-cell braille keyboard, Enter on the Mantis.
-const DOT8_SCAN: usize = 48;
-const ENTER_SCAN: usize = 95;
 
 /// HumanWare key codes from BRLTTY's brldefs-hw.h (HW_KEY_*).
 const PROMPTS: &[(&str, u8)] = &[
@@ -433,7 +430,7 @@ fn main() {
         }
         Some(keypad) => {
             let qwerty = matches!(dumbfw::model::record().and_then(|r| dumbfw::model::name(&r)), Some("_APHQT40" | "_HWQT40"));
-            let (skip_name, skip_code, known_scan) = if qwerty { ("enter", NO_CODE, ENTER_SCAN) } else { ("dot8", 9, DOT8_SCAN) };
+            let (skip_name, skip_code) = if qwerty { ("enter", NO_CODE) } else { ("dot8", 9) };
             let mut t = Tester {
                 keypad,
                 pending: VecDeque::new(),
@@ -449,16 +446,13 @@ fn main() {
                 partial: qwerty,
                 log,
             };
-            // First the only known key, which skips prompts afterwards.
+            // First the key that skips prompts afterwards.
             show(&format!("press {skip_name}"));
             match t.next_press(60000) {
                 Some(s) => {
                     t.assign(s, skip_code, skip_name);
                     t.skip_scan = Some(s);
                     show_for(&format!("{skip_name} {s}"), 800);
-                    if s != known_scan {
-                        let _ = writeln!(t.log, "{skip_name} is scan {s}, leaven documents {known_scan}");
-                    }
                 }
                 None => {
                     let _ = writeln!(t.log, "prompt {skip_name}: no key (timeout)");

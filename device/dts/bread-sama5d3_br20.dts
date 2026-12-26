@@ -15,9 +15,9 @@
 /* The speaker. No codec enable GPIOs: the piezo models have this DT too. */
 / {
 	sound {
-		compatible = "braille-unlocker,da7213-speaker";
+		compatible = "dumbfw,da7213-speaker";
 		audio-cpu = <&ssc0>;
-		audio-codec = <&recovery_da7213>;
+		audio-codec = <&da7213>;
 	};
 
 	/* Always on; its voltages aren't known. */
@@ -29,7 +29,7 @@
 };
 
 &pinctrl {
-	recovery {
+	dumbfw {
 		audio_mclk_pins: audio-mclk-pins {
 			atmel,pins = <AT91_PIOD 30 AT91_PERIPH_B AT91_PINCTRL_NONE>;
 		};
@@ -37,7 +37,7 @@
 };
 
 &i2c0 {
-	recovery_da7213: codec@1a {
+	da7213: codec@1a {
 		compatible = "dlg,da7213";
 		reg = <0x1a>;
 		pinctrl-names = "default";
@@ -56,7 +56,7 @@
 	};
 };
 
-/ { model = "BR20 recovery"; };
+/ { model = "20-cell reader"; };
 &braille_display { cell-count = <20>; };
 
 &pinctrl {
