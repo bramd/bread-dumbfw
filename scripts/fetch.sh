@@ -11,11 +11,16 @@ fix_hci_uart() {
 
 # fix_hci_h5 LINUX: for the RTL8723DS the driver waits 100 ms for a reset, with a pin we don't
 # give it, and 500 ms for the start. The chip is on by then and needs 132 ms, as measured.
+# When Bluetooth goes off, unsent bytes can hold up closing the port for 30 s: dropped.
 fix_hci_h5() {
     f=$1/drivers/bluetooth/hci_h5.c
     ! grep -q 'msleep(500)' "$f" ||
         sed -i '/^static void h5_btrtl_open/,/^}/{/^\tmsleep(100);$/d; s/^\tmsleep(500);$/\tmsleep(250);/}' "$f"
     [ "$(grep 'msleep(' "$f")" = "$(printf '\tmsleep(250);')" ] || { echo "hci_h5 patch did not apply" >&2; return 1; }
+    f=$1/drivers/bluetooth/hci_serdev.c
+    grep -q 'dumbfw' "$f" ||
+        sed -i '/^void hci_uart_unregister_device/,/^}/s|^\t\tserdev_device_close(hu->serdev);|\t\tserdev_device_write_flush(hu->serdev); /* dumbfw */\n&|' "$f"
+    [ "$(grep -c dumbfw "$f")" = 1 ] || { echo "hci_serdev patch did not apply" >&2; return 1; }
 }
 
 # download FILE URL: unless it is there. An interrupted one leaves no FILE.
