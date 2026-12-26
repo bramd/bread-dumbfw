@@ -15,6 +15,7 @@ DTBS="bread-sama5d3_br20 bread-sama5d3_qt40 bread-sama5d3_bi40"
 
 linux=$(fetch_source linux "$WORK/linux-dev" "$WORK/dev-kernel")
 fix_hci_uart "$linux"
+fix_hci_h5 "$linux"
 drivers=$linux/drivers/misc/braille-unlocker
 mkdir -p "$drivers"
 # The display, keypad, restart marker and speaker.

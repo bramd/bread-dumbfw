@@ -29,7 +29,7 @@ impl Module for Rtl8723ds {
     fn start(&mut self) -> Result<u16, String> {
         set_power(true)?;
         sys::bind(PORT_DRIVER, PORT, true).map_err(|e| format!("{PORT}: {e}"))?;
-        // The kernel has a device once the chip answers. The driver waits 0.6 s before it asks.
+        // The kernel has a device once the chip answers. The driver waits 0.25 s before it asks.
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_secs(2) {
             if let Some(number) = device() {

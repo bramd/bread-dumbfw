@@ -524,7 +524,9 @@ the same stick.
     for it, at most 5 s.
 - **Bluetooth on the BI 20X and the Mantis:** `src/rtl8723ds.rs`.
   - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
-    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits 0.6 s first.
+    over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits
+    0.25 s first: `fix_hci_h5` in `scripts/fetch.sh` makes that shorter, as the chip answers
+    132 ms after it goes on (100 starts on a Mantis).
   - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
   - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
     Bluetooth works without it.
