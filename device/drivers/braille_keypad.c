@@ -52,6 +52,8 @@ static void bread_keypad_read(struct bread_keypad *k)
                     input_report_key(k->input, code, !!(events[i] & 0x80));
             }
             input_sync(k->input);
+        } else {
+            dev_warn_ratelimited(&k->client->dev, "reading keys failed: %d\n", ret);
         }
     }
 }
