@@ -15,7 +15,7 @@ fn allowed(model: &Model) -> bool {
     // shortcut: BI 40X only, until a tester's model has booted this way.
     if !model.is_bi40x() {
         say("emmc: only tried on the BI 40X");
-        notice(messages::ONLY_ON_BI40X);
+        notice(messages::JOB_ONLY_ON_BI40X);
     }
     model.is_bi40x()
 }
@@ -29,16 +29,16 @@ pub(super) fn emmc_job(model: &Model) {
         return;
     }
     let install = t == INSTALL;
-    announce(if install { messages::INSTALLING } else { messages::REMOVING });
+    notice(if install { messages::STAY_INSTALLING } else { messages::STAY_REMOVING });
     match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            notice(if install { messages::INSTALLED } else { messages::REMOVED });
+            notice(if install { messages::JOB_INSTALLED } else { messages::JOB_REMOVED });
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            notice(if install { messages::INSTALL_FAILED } else { messages::REMOVE_FAILED });
+            notice(if install { messages::JOB_INSTALL_FAILED } else { messages::JOB_REMOVE_FAILED });
         }
     }
 }
@@ -50,10 +50,10 @@ pub(super) fn upgrade(model: &Model) {
         return;
     }
     let work = || {
-        announce(messages::CHECKING);
-        let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::NO_FIRMWARE)).and_then(|_| {
-            announce(messages::UPGRADING);
-            emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::UPGRADE_FAILED))
+        notice(messages::STAY_CHECKING);
+        let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_NO_FIRMWARE)).and_then(|_| {
+            notice(messages::STAY_UPGRADING);
+            emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_UPGRADE_FAILED))
         });
         match &result {
             Ok(()) => say("emmc: upgraded"),
@@ -64,13 +64,13 @@ pub(super) fn upgrade(model: &Model) {
         result.map_err(|(_, shown)| shown)
     };
     match stick::mounted(work) {
-        None => notice(messages::NO_STICK),
+        None => notice(messages::JOB_NO_STICK),
         Some(Err(shown)) => notice(shown),
         Some(Ok(())) => {
-            announce(messages::UPGRADED);
+            notice(messages::STAY_UPGRADED);
             feed_watchdog();
             msleep(3000);
-            shutdown::power_off(messages::UPGRADED, model.sound);
+            shutdown::power_off(messages::STAY_UPGRADED, model.sound);
         }
     }
 }
@@ -99,7 +99,7 @@ mod tests {
         for model in MODELS {
             state().message = None;
             assert_eq!(allowed(model), model.product == "Brailliant BI 40X");
-            assert_eq!(now_shown(), if allowed(model) { "" } else { messages::ONLY_ON_BI40X });
+            assert_eq!(now_shown(), if allowed(model) { "" } else { "only on BI 40X" });
         }
     }
 }

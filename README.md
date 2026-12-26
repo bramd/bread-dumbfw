@@ -26,7 +26,7 @@ What is here:
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
-| `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters | Checked while building |
+| `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters, by kind | Checked while building |
 | `src/hid.rs` | The HID protocol bytes | `cargo test`: they equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | The rest of `src/` | Shared helpers, keys, status lines, sound, logging: the top of each file says what it is | `cargo test` |
 | `vm/` | QEMU test harness (test doubles stay in C) | Runs in a container and CI |
@@ -204,10 +204,15 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - Press dots and space bars last: while one is down, the keypad reports no other keys.
    - With the braille keyboard off, dots and space bars do nothing, unless Home is down.
 
-   **Messages** cover the cells, usually for 3 s. A routing key takes a message away and does
-   nothing else. The thumb keys pan one that is longer than the cells, such as a long device
-   name, and stop at both ends; each press shows it for 3 s more. No other key reaches the
-   host meanwhile, nor until all keys are up again.
+   **Messages** cover the cells for 3 s.
+   - A new one replaces the last of its kind (connections, settings, the charger, what is
+     saved, installing and tests) and goes before the others, which all stay 3 s more:
+     `log saved, installed`.
+   - What the reader is busy with, such as `installing` or `power off`, shows alone until it is
+     done.
+   - A routing key takes them all away and does nothing else. Home does too, and changes the view.
+   - The thumb keys pan what is longer than the cells, and stop at both ends; each press shows
+     it for 3 s more. No other key reaches the host meanwhile, nor until all keys are up again.
 
    **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as

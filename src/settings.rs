@@ -3,6 +3,7 @@
 //! Anything missing or unreadable means stock's default.
 
 use crate::keys::{DOTS, SPACE_CODE};
+use crate::messages::Text;
 use crate::{messages, now, partition, say};
 
 pub const PART: &str = "/dev/mmcblk0p6";
@@ -61,12 +62,12 @@ impl Settings {
         self.disable_perkins && (DOTS.contains(&code) || code == SPACE_CODE)
     }
 
-    pub fn perkins_text(&self) -> &'static str {
-        if self.disable_perkins { messages::PERKINS_OFF } else { messages::PERKINS_ON }
+    pub fn perkins_text(&self) -> Text {
+        if self.disable_perkins { messages::SET_PERKINS_OFF } else { messages::SET_PERKINS_ON }
     }
 
-    pub fn sound_text(&self) -> &'static str {
-        if self.sound { messages::SOUND_ON } else { messages::SOUND_OFF }
+    pub fn sound_text(&self) -> Text {
+        if self.sound { messages::SET_SOUND_ON } else { messages::SET_SOUND_OFF }
     }
 }
 
@@ -198,9 +199,9 @@ pub fn load() -> Settings {
             Settings::default()
         }
     };
-    say!("settings: {}", settings.perkins_text());
+    say!("settings: {}", settings.perkins_text().text);
     say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
-    say!("settings: {}", settings.sound_text());
+    say!("settings: {}", settings.sound_text().text);
     say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     match settings.utc_offset {
         Some(s) => say!("settings: local time is the clock {s:+} s"),

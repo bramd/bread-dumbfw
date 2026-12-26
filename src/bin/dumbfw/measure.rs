@@ -65,15 +65,15 @@ impl Tests {
     }
 
     /// Returns what to show.
-    pub(super) fn start_power(&mut self, asked: Asked) -> &'static str {
+    pub(super) fn start_power(&mut self, asked: Asked) -> Text {
         if asked == Asked::UnplugFirst {
-            return messages::UNPLUG_CHARGER;
+            return messages::JOB_UNPLUG_CHARGER;
         }
         self.stop_cpu_load(); // of a test that still ran
         let test = PowerTest::new(now(), power_test::HALF);
         set_state(Some(&test.wanted()));
         self.power = Some(test);
-        messages::POWER_TEST_STARTED
+        messages::JOB_POWER_TEST_STARTED
     }
 
     /// Notes the voltage when that is due. Returns whether this step of the power test is over.
@@ -125,10 +125,10 @@ impl Tests {
             self.power = None;
             // All saved: off, so nobody comes back to an empty battery.
             if saved {
-                shutdown::power_off(messages::POWER_TEST_DONE, route);
+                shutdown::power_off(messages::STAY_POWER_TEST_DONE, route);
             }
             set_state(None);
-            notice(messages::POWER_TEST_DONE);
+            notice(messages::JOB_POWER_TEST_DONE);
         }
     }
 
@@ -164,7 +164,7 @@ fn set_state(wanted: Option<&Wanted>) {
         st.cells_off();
     }
     if st.bluetooth.on.is_some_and(|on| on != bt) {
-        bluetooth::with_chip(&mut st, messages::BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
+        bluetooth::with_chip(&mut st, messages::SET_BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
             bluetooth::switch(bt);
         });
     }
@@ -182,7 +182,12 @@ fn save_log() -> bool {
 /// What `/sys/power/pm_test` can try, each going further than the one before, and none really
 /// sleeping: the kernel comes back by itself after 5 s.
 /// Without "processors": with only one, that is the same as "platform".
-const TEST_LEVELS: [&str; 4] = ["freezer", "devices", "platform", "core"];
+const TEST_LEVELS: [(&str, Text); 4] = [
+    ("freezer", messages::STAY_TEST_FREEZER),
+    ("devices", messages::STAY_TEST_DEVICES),
+    ("platform", messages::STAY_TEST_PLATFORM),
+    ("core", messages::STAY_TEST_CORE),
+];
 
 fn try_level(level: &str) -> Result<(), String> {
     write_file("/sys/power/pm_test", level).map_err(|e| e.to_string())?;
@@ -205,20 +210,20 @@ fn test_deep_sleep(gauge: Option<&Rt9428>) {
         say("deep sleep test: no stick to save the log on");
     };
     if !bluetooth::off_for_sleep() {
-        return notice(messages::SLEEP_TEST_FAILED);
+        return notice(messages::JOB_SLEEP_TEST_FAILED);
     }
-    for level in TEST_LEVELS {
-        announce(&messages::sleep_test(level));
+    for (level, text) in TEST_LEVELS {
+        notice(text);
         save(&format!("before sleep test {level}"));
         feed_watchdog();
         let result = try_level(level);
         say!("deep sleep test: {level}: {result:?}");
         if result.is_err() {
             save("after the sleep test");
-            return notice(messages::SLEEP_TEST_FAILED);
+            return notice(messages::JOB_SLEEP_TEST_FAILED);
         }
     }
-    announce(messages::SLEEPING);
+    notice(messages::STAY_SLEEPING);
     save("before sleeping");
     fw().state.lock().unwrap().cells_off();
     say!("deep sleep test: gauge {}", gauge_words(gauge));
@@ -232,7 +237,7 @@ fn test_deep_sleep(gauge: Option<&Rt9428>) {
         st.shown = None;
     }
     save("after the sleep test");
-    notice(if slept.is_ok() { messages::SLEEP_TEST_OK } else { messages::SLEEP_TEST_FAILED });
+    notice(if slept.is_ok() { messages::JOB_SLEEP_TEST_OK } else { messages::JOB_SLEEP_TEST_FAILED });
 }
 
 #[cfg(test)]
@@ -285,10 +290,10 @@ mod tests {
         let _firmware = firmware();
         let mut tests = Tests::default();
         assert_eq!((tests.label(), tests.sample(|| panic!("no test"))), ("off", false));
-        assert_eq!(tests.start_power(Asked::UnplugFirst), messages::UNPLUG_CHARGER);
+        assert_eq!(tests.start_power(Asked::UnplugFirst), messages::JOB_UNPLUG_CHARGER);
         assert_eq!(tests.label(), "off");
         state().sleep.turn_off(now());
-        assert_eq!(tests.start_power(Asked::Start), messages::POWER_TEST_STARTED);
+        assert_eq!(tests.start_power(Asked::Start), messages::JOB_POWER_TEST_STARTED);
         assert_eq!((tests.label(), tests.switching(), state().sleep.asleep()), ("warmup", false, false));
         // The sleep timeout has passed.
         state().sleep = Sleep::new(Some(60.0), None, now() - 100.0);
@@ -332,10 +337,5 @@ mod tests {
         tests.power.as_mut().unwrap().next(now());
         assert!(!tests.sample(|| Some(0xc250)));
         assert_eq!(tests.power.unwrap().volts(), "c250");
-    }
-
-    #[test]
-    fn each_level_of_the_sleep_test_fits_on_20_cells() {
-        assert!(TEST_LEVELS.iter().all(|level| messages::sleep_test(level).len() <= 20));
     }
 }

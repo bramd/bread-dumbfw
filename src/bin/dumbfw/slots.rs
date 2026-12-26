@@ -20,9 +20,10 @@ impl Shared {
     /// The connection in use and its device.
     pub(super) fn connection_notice(&mut self) {
         let target = self.hosts.active().name();
-        let text = self.hosts.device_name().map_or(target.into(), |device| messages::slot_device(target, device));
-        self.put_message(Message::notice(&text, now()));
-        say!("shown: {target} and its device");
+        match self.hosts.device_name().map(String::from) {
+            Some(device) => self.notice_of(messages::CONN_DEVICE, target, &device),
+            None => self.notice(messages::CONN_USB),
+        }
     }
 }
 
@@ -137,7 +138,7 @@ pub(super) fn save() {
             let wait = st.saving.failed(now());
             say!("slots: not saved: {e}; again in {wait} s");
             if st.saving.failures == 1 {
-                st.notice(messages::SLOTS_NOT_SAVED);
+                st.notice(messages::SAVE_SLOTS_FAILED);
             }
         }
     }
@@ -149,7 +150,7 @@ pub(super) fn select(target: Target, look_after: f64) {
     let mut st = fw().state.lock().unwrap();
     let slot = target != Target::Usb;
     if slot && st.bluetooth.on.is_none() {
-        return st.notice(messages::NO_BLUETOOTH_YET);
+        return st.notice(messages::SET_NO_BLUETOOTH_YET);
     }
     if st.hosts.active() != target {
         // Once settled: going past slots and back writes nothing.
@@ -163,7 +164,7 @@ pub(super) fn select(target: Target, look_after: f64) {
     st.connection_notice();
 }
 
-/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message comes after.
+/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message goes before its name.
 pub(super) fn to_usb() {
     if fw().state.lock().unwrap().hosts.active() != Target::Usb {
         select(Target::Usb, 0.0);
@@ -233,8 +234,8 @@ mod tests {
         // Read well, but then writing fails.
         state().saving = Saving::default();
         select(Target::Slot(2), 0.0);
-        for shown in [messages::SLOTS_NOT_SAVED, "none"] {
-            state().notice("none");
+        for shown in ["slots not saved", ""] {
+            state().message = None;
             state().saving.take_due(f64::INFINITY);
             save();
             assert_eq!(now_shown(), shown);
@@ -253,10 +254,11 @@ mod tests {
         let active = || state().hosts.active();
         // Without a chip only USB is there, and nothing to save.
         select(Target::Slot(0), 0.0);
-        assert_eq!((active(), now_shown()), (Target::Usb, messages::NO_BLUETOOTH_YET.into()));
+        assert_eq!((active(), now_shown()), (Target::Usb, "no bluetooth yet".into()));
         state().save_hosts();
         assert!(!state().saving.unsaved());
         state().bluetooth.on = Some(true);
+        state().message = None;
         let began = now();
         select(Target::Slot(1), 3.0);
         let due = state().saving.due_at();

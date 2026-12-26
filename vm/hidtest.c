@@ -622,7 +622,7 @@ static void phone_test(int buttons)
     tap(123, 100);
     check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "status line again");
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "bluetooth off: disconnected, usb in use");
     bluetooth_chord(buttons, 1);
@@ -1013,7 +1013,8 @@ static void slots_test(int buttons)
     braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
     int switched = 0;
     int log = log_from_now();
-    /* Off goes to usb, whose PC has the routing keys. */
+    home_command(6, 100);
+    sleep_ms(3500);
     for (int i = 0; i < 40; i++) {
         bluetooth_chord(buttons, 0);
         switched += display_matches(off, 3000) && saved(log);
@@ -1050,7 +1051,7 @@ static void slots_test(int buttons)
     tap(124, 50);
     check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
     bluetooth_chord(buttons, 0);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
     bluetooth_chord(buttons, 0);
@@ -1101,7 +1102,10 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     home_space(50, 100);
     check_says("perkins off", 2000);
-    sleep_ms(500);
+    home_command(6, 100);
+    check_says("usb, perkins off", 2000);
+    tap(123, 100);
+    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "home takes both away", NULL);
     home_command(1, 1500);
     check_shows(SAYS(BT1, EMPTY), "held for 1.5 s: slot 1");
     scan(123, 1);
@@ -1232,8 +1236,8 @@ static void failure_test(void)
     check_says("bluetooth failed", 30000);
     sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
-    check_says("setting not saved", 5000);
-    sleep_ms(3000);
+    check_says("setting not saved, perkins on", 5000);
+    sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣎⣱"), "not saved, but switched");
     home_command(2, 100);
     sleep_ms(3500);
@@ -1541,7 +1545,7 @@ reader_keys:;
     check_says("usb", 2000);
     if (has_arg(argc, argv, "--sleep-test")) {
         home_command(1, 100);
-        check_says("no bluetooth yet", 2000);
+        check_says("no bluetooth yet, usb", 2000);
         check(!next_key(&g1, &n1, &p1), "home and command 1 are not sent", NULL);
         sleep_ms(3000);
         key_test("command 1 without home", 51, 0, 11);

@@ -45,8 +45,8 @@ pub(super) fn save_log(title: &str) -> bool {
     saved
 }
 
-pub(super) fn log_message(saved: bool) -> &'static str {
-    if saved { messages::LOG_SAVED } else { messages::LOG_NOT_SAVED }
+pub(super) fn log_message(saved: bool) -> Text {
+    if saved { messages::SAVE_LOG_SAVED } else { messages::SAVE_LOG_FAILED }
 }
 
 /// Saves the whole session's log on a stick plugged in later. The kernel says when a disk

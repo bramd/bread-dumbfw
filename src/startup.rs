@@ -60,7 +60,7 @@ pub fn reader_init() {
         }
     }
     read_cells();
-    show(messages::STARTING);
+    show(messages::STAY_STARTING.text);
     say!("{} cells, type {}", cells(), cell_type.unwrap_or("unknown"));
 
     for _ in 0..1000 {

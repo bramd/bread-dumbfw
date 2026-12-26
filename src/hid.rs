@@ -4,6 +4,7 @@
 //! (HID usage page 0x41) next to it, and the FunctionFS descriptors that present them on USB.
 
 use crate::keys::{COMMAND_KEYS, DOTS, KEYBOARD, KEYPAD_SCANS, MEDIA, MODIFIERS, ROUTING_KEYS, SPACE_CODE, THUMB_KEYS};
+use crate::messages::{self, Text};
 
 const REP_CAPS: u8 = 1;
 const REP_SETTINGS: u8 = 2;
@@ -46,10 +47,10 @@ impl Protocol {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    pub fn name(self) -> Text {
         match self {
-            Protocol::HumanWare => "humanware",
-            Protocol::Standard => "standard",
+            Protocol::HumanWare => messages::CONN_HUMANWARE,
+            Protocol::Standard => messages::CONN_STANDARD,
         }
     }
 }

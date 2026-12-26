@@ -161,8 +161,10 @@ pub trait Firmware {
     fn stop_pairing(&mut self) -> bool;
     /// No host has a key down any more. Unless `always`, only if one had.
     fn release_host_keys(&mut self, always: bool);
-    fn show(&mut self, on_status: bool);
-    fn host_view(&mut self) -> bool;
+    /// From the braille to the status line or back. Takes any message away.
+    fn home(&mut self);
+    /// The active host's braille, if it is connected.
+    fn show_host(&mut self);
     /// `settle`: the choice counts once its name has gone, so passing a slot wakes nothing.
     fn select(&mut self, target: Target, settle: bool);
     /// The next or previous connection, for the volume keys.
@@ -223,11 +225,6 @@ impl Keys {
         fw.release_host_keys(false);
     }
 
-    fn show(&mut self, fw: &mut dyn Firmware, on_status: bool) {
-        fw.show(on_status);
-        self.other_view(fw);
-    }
-
     fn select(&mut self, fw: &mut dyn Firmware, target: Target) {
         fw.select(target, false);
         self.other_view(fw);
@@ -239,15 +236,16 @@ impl Keys {
         if take_over {
             self.select(fw, Target::Usb);
         } else if active {
-            self.show(fw, false);
+            fw.show_host();
+            self.other_view(fw);
         }
     }
 
     fn act(&mut self, fw: &mut dyn Firmware, action: Action) {
         match action {
             Action::Status => {
-                let host_view = fw.host_view();
-                self.show(fw, host_view);
+                fw.home();
+                self.other_view(fw);
             }
             Action::Perkins => fw.toggle_perkins(),
             Action::Select(target) => self.select(fw, target),
@@ -499,11 +497,11 @@ mod tests {
                 self.did.push("release all".into());
             }
         }
-        fn show(&mut self, on_status: bool) {
-            self.did.push(format!("show {on_status}"));
+        fn home(&mut self) {
+            self.did.push("home".into());
         }
-        fn host_view(&mut self) -> bool {
-            true
+        fn show_host(&mut self) {
+            self.did.push("show host".into());
         }
         fn select(&mut self, target: Target, settle: bool) {
             self.did.push(format!("select {} {settle}", target.name()));
@@ -603,7 +601,7 @@ mod tests {
     #[test]
     fn a_chord_is_exactly_its_keys() {
         for (scans, does) in [
-            (&[HOME][..], "show true"),
+            (&[HOME][..], "home"),
             (&[HOME, COMMAND1], "select bt1 false"),
             (&[HOME, SPACE], "perkins"),
             (&[HOME, COMMAND6], "select usb false"),
@@ -805,7 +803,7 @@ mod tests {
         let ours = |s: &usize| matches!(*s, HOME | VOLUME_UP | VOLUME_DOWN | POWER);
         let volume = |s: usize| matches!(s, VOLUME_UP | VOLUME_DOWN);
         let does = |held: &[usize]| match held {
-            [HOME] => Some("show true"),
+            [HOME] => Some("home"),
             [VOLUME_UP] => Some("select usb true"),
             [VOLUME_DOWN] => Some("select bt5 true"),
             [HOME, COMMAND1 | DOT1] => Some("select bt1 false"),
@@ -900,13 +898,13 @@ mod tests {
         key(&mut k, &mut fw, COMMAND1, false, 0.3);
         key(&mut k, &mut fw, HOME, true, 0.4);
         key(&mut k, &mut fw, HOME, false, 0.5);
-        assert_eq!(fw.did, ["show true"]);
+        assert_eq!(fw.did, ["home"]);
         key(&mut k, &mut fw, SPACE, false, 0.6);
         key(&mut k, &mut fw, HOME, true, 1.0);
         key(&mut k, &mut fw, SPACE, true, 1.1);
         key(&mut k, &mut fw, SPACE, false, 1.2);
         key(&mut k, &mut fw, HOME, false, 1.3);
-        assert_eq!(fw.did, ["show true", "perkins"]);
+        assert_eq!(fw.did, ["home", "perkins"]);
         // After Home they all count, so this is no chord.
         key(&mut k, &mut fw, HOME, true, 1.4);
         key(&mut k, &mut fw, COMMAND1, true, 1.5);
@@ -1024,7 +1022,7 @@ mod tests {
     #[test]
     fn released_before_its_hold_is_short_and_without_one_always() {
         for (scans, time, does) in [
-            (&[HOME][..], EXIT_HOLD - 0.1, "show true"),
+            (&[HOME][..], EXIT_HOLD - 0.1, "home"),
             (&[HOME, COMMAND1], HOLD - 0.1, "select bt1 false"),
             (&[HOME, VOLUME_DOWN], 9.0, "bluetooth false"),
             (&[HOME, VOLUME_UP], HOLD - 0.1, "bluetooth true"),
@@ -1109,7 +1107,7 @@ mod tests {
         key(&mut k, &mut fw, ROUTING, false, 6.1);
         key(&mut k, &mut fw, HOME, true, 7.0);
         key(&mut k, &mut fw, HOME, false, 7.1);
-        assert_eq!(fw.did, ["release all", "show true"]);
+        assert_eq!(fw.did, ["release all", "home"]);
     }
 
     #[test]
@@ -1225,7 +1223,7 @@ mod tests {
     #[test]
     fn a_short_key_of_ours_that_wakes_or_stops_pairing_does_nothing_else() {
         for (asleep, pairing) in [(true, false), (false, true)] {
-            for (scan, does) in [(HOME, "show true"), (VOLUME_UP, "select usb true")] {
+            for (scan, does) in [(HOME, "home"), (VOLUME_UP, "select usb true")] {
                 let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
                 for expected in [&[][..], &[does]] {
                     key(&mut k, &mut fw, scan, true, 0.0);
@@ -1238,7 +1236,7 @@ mod tests {
 
     #[test]
     fn a_pc_that_comes_or_leaves() {
-        for (usb, does) in [((true, false), "show false"), ((false, true), "select usb false"), ((false, false), "")] {
+        for (usb, does) in [((true, false), "show host"), ((false, true), "select usb false"), ((false, false), "")] {
             let (mut k, mut fw) = (keys(), Fake { usb, ..Fake::default() });
             key(&mut k, &mut fw, COMMAND1, true, 0.0);
             k.set_usb(&mut fw, true);

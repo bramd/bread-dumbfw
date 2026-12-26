@@ -14,7 +14,7 @@ use dumbfw::rt9428::Rt9428;
 use dumbfw::tusb320::Tusb320;
 use dumbfw::hosts::{self, Hosts, Target};
 use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
-use dumbfw::messages::{self, Message};
+use dumbfw::messages::{self, Message, Text};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
 use dumbfw::sound::Route;
@@ -180,7 +180,7 @@ impl Shared {
     /// Every host sees all keys released: what is pressed on the status stays here.
     fn show(&mut self, on_status: bool) {
         self.activity();
-        (self.on_status, self.line, self.message) = (on_status, 0, None);
+        (self.on_status, self.line) = (on_status, 0);
         self.pressed = [0; 256];
         self.send_usb_keys();
         self.send_bluetooth_keys();
@@ -202,12 +202,23 @@ impl Shared {
         }
     }
 
-    fn notice(&mut self, text: &str) {
-        self.put_message(Message::notice(text, now()));
-        say!("shown: {text}");
+    fn notice(&mut self, text: Text) {
+        self.notice_of(text, "", "");
     }
 
-    /// Not logged, as it can have the name of a device or the serial number.
+    /// Of a slot, a device or both. The device's name isn't logged.
+    fn notice_of(&mut self, text: Text, slot: &str, device: &str) {
+        let logged = text.fill(slot, "...");
+        let Some(message) = Message::notice(self.message.as_ref(), text.group, text.fill(slot, device), now()) else {
+            return say!("not shown now: {logged}");
+        };
+        if message.stays() {
+            self.wake();
+        }
+        self.put_message(message);
+        say!("shown: {logged}");
+    }
+
     fn put_message(&mut self, message: Message) {
         self.activity();
         self.message = Some(message);
@@ -215,9 +226,11 @@ impl Shared {
         wake_main(); // for the time it ends
     }
 
-    /// Facts about the reader.
+    /// Facts about the reader. Not logged, as they can have the name of a device or the serial number.
     fn details(&mut self, facts: &[String]) {
-        self.put_message(Message::details(status::pages(facts, cells()), now()));
+        if !self.message.as_ref().is_some_and(Message::stays) {
+            self.put_message(Message::details(facts, now()));
+        }
     }
 
     /// The switch right under a routing key.
@@ -293,19 +306,8 @@ fn fw() -> &'static Fw {
     FW.get().expect("firmware state")
 }
 
-fn notice(text: &str) {
+fn notice(text: Text) {
     fw().state.lock().unwrap().notice(text);
-}
-
-/// Shown until something else replaces it: errors, installing, switching off.
-fn announce(text: &str) {
-    fw().state.lock().unwrap().wake();
-    message(text, f64::INFINITY);
-}
-
-fn message(text: &str, seconds: f64) {
-    fw().state.lock().unwrap().put_message(Message::new(text, seconds, now()));
-    say!("shown: {text}");
 }
 
 /// Saves a setting as it is by then, and says so when that fails: it still holds then. Takes a
@@ -313,7 +315,7 @@ fn message(text: &str, seconds: f64) {
 fn save(name: &str, get: fn(&Settings) -> bool) {
     if let Err(e) = settings::save(name, || get(&fw().state.lock().unwrap().settings)) {
         say!("settings: {name} not saved: {e}");
-        notice(messages::SETTING_NOT_SAVED);
+        notice(messages::SAVE_SETTING_FAILED);
     }
 }
 
@@ -354,7 +356,7 @@ fn heard(from: Target, protocol: Protocol) {
     if !st.hosts.heard(from, protocol) {
         return;
     }
-    say!("{}: the host speaks the {} protocol", from.name(), protocol.name());
+    say!("{}: the host speaks the {} protocol", from.name(), protocol.name().text);
     // Keys that are down go again, in this protocol.
     if from == Target::Usb { st.send_usb_keys() } else { st.send_bluetooth_keys() }
 }
@@ -426,12 +428,15 @@ impl Firmware for Real {
         }
     }
 
-    fn show(&mut self, on_status: bool) {
-        fw().state.lock().unwrap().show(on_status);
+    fn home(&mut self) {
+        let mut st = fw().state.lock().unwrap();
+        st.message = None;
+        let on_status = st.host_view();
+        st.show(on_status);
     }
 
-    fn host_view(&mut self) -> bool {
-        fw().state.lock().unwrap().host_view()
+    fn show_host(&mut self) {
+        fw().state.lock().unwrap().show(false);
     }
 
     fn select(&mut self, target: Target, settle: bool) {
@@ -460,9 +465,9 @@ impl Firmware for Real {
         if active != st.pressed_on {
             return; // another device took over while the keys were held
         }
-        let Target::Slot(slot) = active else { return st.notice(messages::NO_SLOT) };
+        let Target::Slot(slot) = active else { return st.notice(messages::CONN_NO_SLOT) };
         if !st.hosts.empty(slot) {
-            return st.notice(&messages::slot(active.name(), messages::ALREADY_EMPTY));
+            return st.notice_of(messages::CONN_ALREADY_EMPTY, active.name(), "");
         }
         st.save_hosts();
         st.show(false);
@@ -669,7 +674,7 @@ fn main() {
     }
 
     let Some(ep0) = usb::start(model, braille_reports, keyboard_reports, media_reports) else {
-        announce(messages::USB_FAILED);
+        notice(messages::STAY_USB_FAILED);
         dumbfw::stop_here();
     };
     let mut cable = cable::Cable::open(is_reader && model.is_bi40x());
@@ -677,7 +682,6 @@ fn main() {
         shutdown::quiet_ds1337();
     }
     let mut battery = battery::Battery::open(is_reader, model.is_bi40x());
-    fw().state.lock().unwrap().message = None;
     say("ready");
     say!("boot: {}", dumbfw::boot_stats());
     // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
@@ -783,7 +787,7 @@ fn main() {
         let held = keys.held(&mut Real, now());
         match held {
             Some(Held::Upgrade) => install::upgrade(model),
-            Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::POWER_OFF, model.sound),
+            Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::STAY_POWER_OFF, model.sound),
             _ => {}
         }
         {
@@ -838,17 +842,17 @@ fn main() {
         let exit = held == Some(Held::Exit) || input.confirmed(now());
         if is_reader && fw().state.lock().unwrap().sleep.off_due(now()) {
             say("no activity since the cells went off: switching off");
-            shutdown::power_off(messages::POWER_OFF, model.sound);
+            shutdown::power_off(messages::STAY_POWER_OFF, model.sound);
         }
         // With no keypad and no buttons there is no way to leave, so go back to stock.
         let no_input = input.none() && now() >= 20.0;
         if no_input && is_reader {
             say("no keypad or buttons 20 s after boot");
-            announce(messages::NO_KEYS);
+            notice(messages::STAY_NO_KEYS);
             msleep(3000);
         }
         if is_reader && (exit || no_input) {
-            announce(messages::REBOOTING);
+            notice(messages::STAY_REBOOTING);
             shutdown::finish_up();
             sys::sync();
             sys::reboot();
@@ -877,11 +881,11 @@ fn main() {
         first_line_shown = shows;
         let chips = minute || appeared || cable_changed || charger_changed || now() >= battery_due;
         if chips && battery.step((cable.attached, cable.offer), minute, charger_changed) {
-            shutdown::power_off(messages::BATTERY_EMPTY, model.sound);
+            shutdown::power_off(messages::STAY_BATTERY_EMPTY, model.sound);
         }
         let cue = charger_cue.step(now(), battery.power_at_once(), usb_link.up);
         if let Some(cue) = cue {
-            notice(if cue == sound::Cue::ChargerIn { messages::CHARGER_CONNECTED } else { messages::CHARGER_DISCONNECTED });
+            notice(if cue == sound::Cue::ChargerIn { messages::POWER_CHARGER_CONNECTED } else { messages::POWER_CHARGER_DISCONNECTED });
             beep(cue);
         }
         settling = (connected && !usb_link.up) || usb_link.waiting() || charger_cue.waiting();
@@ -1022,6 +1026,7 @@ mod testing {
 mod tests {
     use super::*;
     use hid::{REP_KEYBOARD, REP_MEDIA};
+    use messages::Group;
 
     /// What goes to the hosts for a key: only the report that it changes.
     #[test]
@@ -1115,12 +1120,12 @@ mod tests {
             Press::Switch(_) => "another switch",
             Press::ToHost => "host",
         };
-        message("a message", f64::INFINITY);
+        notice(messages::STAY_NO_KEYS);
         handle_output(Target::Usb, false, &[REP_CELLS, 0, 0, 1, 9]);
-        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("a message")));
+        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("no keys")));
         assert_eq!([press(DOT1), press(first), press(DOT1)], ["taken", "changed", "host"]);
         Real.release(DOT1);
-        Real.show(true);
+        Real.home();
         assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
         assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
         assert_eq!(testing::state().pressed, [0; 256]);
@@ -1144,7 +1149,7 @@ mod tests {
         }
         // A message whose time is over takes no key, though it is still there.
         testing::state().hosts.set_connected(Target::Usb, true);
-        testing::state().message = Some(Message::notice("over", 0.0));
+        testing::state().message = Message::notice(None, Group::Set, "over".into(), 0.0);
         assert!(matches!(Real.press(DOT1), Press::ToHost));
     }
 
@@ -1152,9 +1157,10 @@ mod tests {
     fn refused_braille_is_tried_again_less_and_less_often() {
         use std::os::unix::net::UnixDatagram;
         let _firmware = testing::firmware();
+        let braille = || Message::notice(None, Group::Stay, "braille".into(), 0.0);
         let mut st = testing::state();
         testing::display_on(&testing::write_to("/dev/full"));
-        st.message = Some(Message::new("braille", f64::INFINITY, now()));
+        st.message = braille();
         for wait in [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0] {
             st.display_retry.0 = 0.0;
             let before = now();
@@ -1169,12 +1175,12 @@ mod tests {
             let mut buf = [0; 64];
             cells_end.recv(&mut buf).ok().map(|n| buf[..n].to_vec())
         };
-        let braille = Some(dumbfw::text_cells("braille")[..cells()].to_vec());
+        let on_cells = Some(dumbfw::text_cells("braille")[..cells()].to_vec());
         st.refresh();
         assert_eq!(written(), None, "too soon");
         st.display_retry.0 = 0.0;
         st.refresh();
-        assert_eq!((written(), st.display_failed, st.display_retry.1), (braille.clone(), false, 1.0));
+        assert_eq!((written(), st.display_failed, st.display_retry.1), (on_cells.clone(), false, 1.0));
         st.refresh();
         assert_eq!(written(), None, "it is there");
         // After sleep it isn't any more. Here only the write of blanks can turn the cells off.
@@ -1182,9 +1188,9 @@ mod tests {
         st.cells_off();
         assert_eq!(written(), Some(vec![0; cells()]));
         st.wake();
-        st.message = Some(Message::new("braille", f64::INFINITY, now()));
+        st.message = braille();
         st.refresh();
-        assert_eq!(written(), braille);
+        assert_eq!(written(), on_cells);
     }
 
     #[test]
@@ -1207,6 +1213,32 @@ mod tests {
     }
 
     #[test]
+    fn messages_stay_when_the_view_changes_except_by_home() {
+        let _firmware = testing::firmware();
+        notice(messages::SAVE_LOG_SAVED);
+        Real.show_host();
+        slots::select(Target::Usb, 0.0);
+        assert_eq!(testing::now_shown(), "usb, log saved");
+        Real.home();
+        assert!(testing::state().message.is_none());
+    }
+
+    #[test]
+    fn what_stays_wakes_the_cells_and_nothing_comes_over_it() {
+        let _firmware = testing::firmware();
+        testing::state().sleep.turn_off(now());
+        notice(messages::POWER_CHARGER_CONNECTED);
+        assert!(testing::state().sleep.asleep(), "off by power");
+        notice(messages::STAY_UPGRADING);
+        assert!(!testing::state().sleep.asleep());
+        notice(messages::POWER_CHARGER_DISCONNECTED);
+        testing::state().details(&["fact".into()]);
+        assert_eq!(testing::now_shown(), "upgrading");
+        notice(messages::JOB_UPGRADE_FAILED);
+        assert_eq!(testing::now_shown(), "upgrade failed");
+    }
+
+    #[test]
     fn the_main_loop_wakes_for_each_timer_and_no_old_one() {
         let _firmware = testing::firmware();
         let start = now();
@@ -1216,7 +1248,7 @@ mod tests {
             (st.due() - start).round()
         };
         assert_eq!(due(&|_| {}), f64::INFINITY);
-        assert_eq!(due(&|st| st.message = Some(Message::new("", 3.0, start))), 3.0);
+        assert_eq!(due(&|st| st.message = Message::notice(None, Group::Set, "".into(), start)), 3.0);
         let save = |st: &mut Shared| {
             st.bluetooth.on = Some(true);
             st.save_hosts();
@@ -1262,7 +1294,7 @@ mod tests {
                 change(st);
             })
         };
-        assert!(!over_clock(&|st| st.message = Some(Message::notice("", 0.0))));
+        assert!(!over_clock(&|st| st.message = Message::notice(None, Group::Set, "".into(), 0.0)));
         assert!(!over_clock(&|st| st.hosts.set_connected(Target::Usb, true)));
         assert!(!over_clock(&|st| {
             st.sleep.turn_off(0.0);

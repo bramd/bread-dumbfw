@@ -4,115 +4,162 @@
 //!
 //! In lower case, with the slot first. What went wrong is "... failed", what is missing "no ...".
 
+use crate::status::pages;
+
 /// The build stops at a message that doesn't fit on the smallest readers.
 const CELLS: usize = 20;
 
+/// A new message replaces that of its own group, and stands before those of the others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Group {
+    /// Connections.
+    Conn,
+    /// Settings.
+    Set,
+    Power,
+    /// What is written: log, settings, slots.
+    Save,
+    /// What came of a job: installing, a test.
+    Job,
+    /// Alone, until another of these or what came of the job.
+    Stay,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Text {
+    pub group: Group,
+    /// With `{slot}` and `{device}` still to fill in.
+    pub text: &'static str,
+}
+
+impl Text {
+    pub fn fill(&self, slot: &str, device: &str) -> String {
+        self.text.replace("{slot}", slot).replace("{device}", device)
+    }
+}
+
+/// The cells a text takes with a slot's name in it. That of a device may be longer than the
+/// cells: then it pans.
+const fn length(text: &str) -> usize {
+    let (text, mut i, mut n) = (text.as_bytes(), 0, 0);
+    while i < text.len() {
+        if text[i] == b'{' {
+            n += if text[i + 1] == b's' { "bt1".len() } else { 0 };
+            while text[i] != b'}' {
+                i += 1;
+            }
+        } else {
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
 macro_rules! messages {
-    ($room:expr; $($name:ident = $text:literal;)*) => {
-        $(pub const $name: &str = {
-            assert!($text.len() <= $room, concat!("'", $text, "' doesn't fit on 20 cells, with the slot's name if it has one"));
-            $text
+    ($group:expr; $($name:ident = $text:literal;)*) => {
+        $(pub const $name: Text = {
+            assert!(length($text) <= CELLS, "this message doesn't fit on 20 cells");
+            Text { group: $group, text: $text }
         };)*
     };
 }
 
-messages! { CELLS;
-    STARTING = "starting";
-    REBOOTING = "rebooting";
-    POWER_OFF = "power off";
-    BATTERY_EMPTY = "battery empty";
-    CHARGER_CONNECTED = "charger connected";
-    CHARGER_DISCONNECTED = "charger disconnected";
-    USB_FAILED = "usb failed";
-    NO_KEYS = "no keys";
+messages! { Group::Conn;
+    CONN_USB = "usb";
+    CONN_DEVICE = "{slot}: {device}";
+    CONN_NO_HOST = "no host";
     // The protocol, until a screen reader sends anything.
-    UNKNOWN = "unknown";
-    NO_HOST = "no host";
-    // Until the screen reader sends braille.
-    BRAILLE_DISPLAY = "braille display";
-
-    SOUND_ON = "sound on";
-    SOUND_OFF = "sound off";
-    PERKINS_ON = "perkins on";
-    PERKINS_OFF = "perkins off";
-    SETTING_NOT_SAVED = "setting not saved";
-    SLOTS_NOT_SAVED = "slots not saved";
-
-    BLUETOOTH_ON = "bluetooth on";
-    BLUETOOTH_OFF = "bluetooth off";
-    BLUETOOTH_STARTING = "bluetooth starting";
-    BLUETOOTH_STOPPING = "bluetooth stopping";
-    BLUETOOTH_BUSY = "bluetooth busy";
-    BLUETOOTH_FAILED = "bluetooth failed";
-    NO_BLUETOOTH_YET = "no bluetooth yet";
-    PAIRING_STOPPED = "pairing stopped";
-    NO_SLOT = "no slot in use";
-
-    // The stick, and the reader's own storage.
-    LOG_SAVED = "log saved";
-    LOG_NOT_SAVED = "log not saved";
-    NO_STICK = "no stick";
-    NO_FIRMWARE = "no firmware";
-    ONLY_ON_BI40X = "only on BI 40X";
-    INSTALLING = "installing";
-    INSTALLED = "installed";
-    INSTALL_FAILED = "install failed";
-    REMOVING = "removing";
-    REMOVED = "removed";
-    REMOVE_FAILED = "remove failed";
-    CHECKING = "checking";
-    UPGRADING = "upgrading";
-    UPGRADED = "upgraded: power off";
-    UPGRADE_FAILED = "upgrade failed";
-
-    SLEEPING = "sleeping a minute";
-    SLEEP_TEST_OK = "sleep test ok";
-    SLEEP_TEST_FAILED = "sleep test failed";
-    POWER_TEST_STARTED = "power test started";
-    POWER_TEST_DONE = "power test done";
-    UNPLUG_CHARGER = "unplug charger first";
+    CONN_UNKNOWN = "unknown";
+    CONN_HUMANWARE = "humanware";
+    CONN_STANDARD = "standard";
+    CONN_PAIRING = "{slot} pairing";
+    CONN_PAIRING_STOPPED = "pairing stopped";
+    CONN_PAIRED = "paired: {device}";
+    CONN_UNPAIRED = "{slot} unpaired by host";
+    CONN_KEY_CHECK_FAILED = "{slot} key check failed";
+    CONN_ALREADY_EMPTY = "{slot} already empty";
+    CONN_NO_SLOT = "no slot in use";
 }
 
-// After the slot's name.
-messages! { CELLS - "bt1 ".len();
-    PAIRING = "pairing";
-    ALREADY_EMPTY = "already empty";
-    UNPAIRED = "unpaired by host";
-    KEY_CHECK_FAILED = "key check failed";
+messages! { Group::Set;
+    SET_SOUND_ON = "sound on";
+    SET_SOUND_OFF = "sound off";
+    SET_PERKINS_ON = "perkins on";
+    SET_PERKINS_OFF = "perkins off";
+    SET_BLUETOOTH_ON = "bluetooth on";
+    SET_BLUETOOTH_OFF = "bluetooth off";
+    SET_BLUETOOTH_STARTING = "bluetooth starting";
+    SET_BLUETOOTH_STOPPING = "bluetooth stopping";
+    SET_BLUETOOTH_BUSY = "bluetooth busy";
+    SET_BLUETOOTH_FAILED = "bluetooth failed";
+    SET_NO_BLUETOOTH_YET = "no bluetooth yet";
 }
 
-// In place of the device's name.
-messages! { CELLS - "bt1: ".len();
-    EMPTY = "empty";
-    UNNAMED = "unnamed";
+messages! { Group::Power;
+    POWER_CHARGER_CONNECTED = "charger connected";
+    POWER_CHARGER_DISCONNECTED = "charger disconnected";
 }
 
-/// One of the messages about a slot.
-pub fn slot(slot: &str, text: &str) -> String {
-    format!("{slot} {text}")
+messages! { Group::Save;
+    SAVE_LOG_SAVED = "log saved";
+    SAVE_LOG_FAILED = "log not saved";
+    SAVE_SETTING_FAILED = "setting not saved";
+    SAVE_SLOTS_FAILED = "slots not saved";
 }
 
-/// A device's name can make this and `paired` longer than the cells: then they pan.
-pub fn slot_device(slot: &str, device: &str) -> String {
-    format!("{slot}: {device}")
+messages! { Group::Job;
+    JOB_INSTALLED = "installed";
+    JOB_INSTALL_FAILED = "install failed";
+    JOB_REMOVED = "removed";
+    JOB_REMOVE_FAILED = "remove failed";
+    JOB_UPGRADE_FAILED = "upgrade failed";
+    JOB_NO_STICK = "no stick";
+    JOB_NO_FIRMWARE = "no firmware";
+    JOB_ONLY_ON_BI40X = "only on BI 40X";
+    JOB_SLEEP_TEST_OK = "sleep test ok";
+    JOB_SLEEP_TEST_FAILED = "sleep test failed";
+    JOB_POWER_TEST_STARTED = "power test started";
+    JOB_POWER_TEST_DONE = "power test done";
+    JOB_UNPLUG_CHARGER = "unplug charger first";
 }
 
-pub fn paired(device: &str) -> String {
-    format!("paired: {device}")
+messages! { Group::Stay;
+    // Before there is anything else to show.
+    STAY_STARTING = "starting";
+    STAY_REBOOTING = "rebooting";
+    STAY_POWER_OFF = "power off";
+    STAY_BATTERY_EMPTY = "battery empty";
+    STAY_USB_FAILED = "usb failed";
+    STAY_NO_KEYS = "no keys";
+    STAY_INSTALLING = "installing";
+    STAY_REMOVING = "removing";
+    STAY_CHECKING = "checking";
+    STAY_UPGRADING = "upgrading";
+    STAY_UPGRADED = "upgraded: power off";
+    STAY_TEST_FREEZER = "sleep test: freezer";
+    STAY_TEST_DEVICES = "sleep test: devices";
+    STAY_TEST_PLATFORM = "sleep test: platform";
+    STAY_TEST_CORE = "sleep test: core";
+    STAY_SLEEPING = "sleeping a minute";
+    STAY_POWER_TEST_DONE = "power test done";
 }
 
-pub fn sleep_test(level: &str) -> String {
-    format!("sleep test: {level}")
-}
+// Not messages: in place of a device's name, and of braille until the host sends any.
+pub const EMPTY: &str = "empty";
+pub const UNNAMED: &str = "unnamed";
+pub const BRAILLE_DISPLAY: &str = "braille display";
 
-/// How long a message shows, in seconds, unless said otherwise.
+/// How long messages show, in seconds, after the last one came.
 pub const NOTICE: f64 = 3.0;
 /// How long a page of details shows: longer, as there is more to read and a key ends it.
 const DETAILS: f64 = 10.0;
 
-/// On the cells over everything else, for a while. The thumb keys go through its pages, and
-/// each time it stays that long again.
+/// On the cells over everything else, for a while: messages or details. The thumb keys go
+/// through its pages, and each time it stays that long again.
 pub struct Message {
+    /// The newest first; none for details.
+    texts: Vec<(Group, String)>,
     pages: Vec<String>,
     page: usize,
     /// From the last page back to the first.
@@ -122,19 +169,26 @@ pub struct Message {
 }
 
 impl Message {
-    /// One line. What doesn't fit on the cells is on the next pages.
-    pub fn new(text: &str, seconds: f64, now: f64) -> Message {
-        let text: Vec<char> = text.chars().collect();
-        let pages = text.chunks(crate::cells()).map(String::from_iter).collect();
-        Message { pages, page: 0, round: false, seconds, until: now + seconds }
+    /// Along with the messages `there`, or in place of details. None if it can't be shown now.
+    /// One whose time is over counts too: after a slow start `installed` is still to be read.
+    pub fn notice(there: Option<&Message>, group: Group, text: String, now: f64) -> Option<Message> {
+        if there.is_some_and(Message::stays) && !matches!(group, Group::Job | Group::Stay) {
+            return None;
+        }
+        let kept = there.into_iter().flat_map(|m| &m.texts).filter(|t| t.0 != group && t.0 != Group::Stay && group != Group::Stay);
+        let texts: Vec<_> = std::iter::once((group, text)).chain(kept.cloned()).collect();
+        let pages = pages(&texts.iter().map(|t| t.1.clone()).collect::<Vec<_>>(), crate::cells());
+        let seconds = if group == Group::Stay { f64::INFINITY } else { NOTICE };
+        Some(Message { texts, pages, page: 0, round: false, seconds, until: now + seconds })
     }
 
-    pub fn notice(text: &str, now: f64) -> Message {
-        Message::new(text, NOTICE, now)
+    pub fn details(facts: &[String], now: f64) -> Message {
+        Message { texts: Vec::new(), pages: pages(facts, crate::cells()), page: 0, round: true, seconds: DETAILS, until: now + DETAILS }
     }
 
-    pub fn details(pages: Vec<String>, now: f64) -> Message {
-        Message { pages, page: 0, round: true, seconds: DETAILS, until: now + DETAILS }
+    /// Whether it is one of `Group::Stay`.
+    pub fn stays(&self) -> bool {
+        self.until == f64::INFINITY
     }
 
     pub fn text(&self) -> &str {
@@ -168,14 +222,76 @@ impl Message {
 mod tests {
     use super::*;
 
+    /// The messages one after the other, and what is there then.
+    fn shown(texts: &[Text]) -> Message {
+        texts.iter().fold(None, |there: Option<Message>, t| Message::notice(there.as_ref(), t.group, t.fill("bt1", "phone"), 0.0).or(there)).unwrap()
+    }
+
+    const ONE_OF_EACH: [Text; 5] = [CONN_DEVICE, SET_SOUND_ON, POWER_CHARGER_CONNECTED, SAVE_LOG_SAVED, JOB_INSTALLED];
+
+    #[test]
+    fn a_message_replaces_its_own_group_and_goes_before_the_others() {
+        let all = |m: Message| m.texts.into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(all(shown(&ONE_OF_EACH)), ["installed", "log saved", "charger connected", "sound on", "bt1: phone"]);
+        for text in ONE_OF_EACH {
+            let other = Text { group: text.group, text: "new" };
+            let mut want = all(shown(&ONE_OF_EACH));
+            want.retain(|t| *t != text.fill("bt1", "phone"));
+            want.insert(0, "new".into());
+            assert_eq!(all(shown(&[&ONE_OF_EACH[..], &[other]].concat())), want);
+        }
+    }
+
+    #[test]
+    fn what_stays_is_alone_until_the_job_is_done() {
+        let there = shown(&[&ONE_OF_EACH[..], &[STAY_INSTALLING]].concat());
+        assert_eq!((there.text(), there.texts.len(), there.until()), ("installing", 1, f64::INFINITY));
+        for text in ONE_OF_EACH {
+            let new = Message::notice(Some(&there), text.group, text.text.into(), 5.0);
+            assert_eq!(new.map(|m| (m.text().to_string(), m.until())), (text == JOB_INSTALLED).then(|| ("installed".into(), 8.0)));
+        }
+        assert_eq!(shown(&[STAY_CHECKING, STAY_UPGRADING]).text(), "upgrading");
+        assert_eq!(shown(&[STAY_INSTALLING, JOB_INSTALLED, SAVE_LOG_SAVED]).pages.concat(), "log saved, installed");
+    }
+
+    #[test]
+    fn a_new_message_starts_the_time_and_the_pages_again() {
+        let long = "x".repeat(crate::cells());
+        let mut m = Message::notice(None, Group::Conn, long.clone() + "y", 0.0).unwrap();
+        assert!(m.turn_page(true, 1.0));
+        let m = Message::notice(Some(&m), Group::Save, "z".into(), 2.0).unwrap();
+        assert_eq!((m.text(), m.until()), ("z,", 5.0));
+        assert_eq!(m.pages[1..], [long, "y".into()]);
+    }
+
+    #[test]
+    fn details_and_messages_replace_each_other() {
+        let details = Message::details(&["fact".into()], 0.0);
+        let m = Message::notice(Some(&details), Group::Set, "sound on".into(), 1.0).unwrap();
+        assert_eq!((m.pages.concat(), m.until()), ("sound on".into(), 4.0));
+    }
+
+    #[test]
+    fn a_message_still_there_after_its_time_joins_too() {
+        let there = shown(&[JOB_INSTALLED]);
+        assert!(there.over(10.0));
+        assert_eq!(Message::notice(Some(&there), Group::Save, "log saved".into(), 10.0).unwrap().pages.concat(), "log saved, installed");
+    }
+
+    #[test]
+    fn a_device_cannot_have_a_slot_filled_in() {
+        assert_eq!(CONN_DEVICE.fill("bt1", "{slot}"), "bt1: {slot}");
+        assert_eq!([CONN_DEVICE, CONN_PAIRED, CONN_USB].map(|t| length(t.text)), [5, 8, 3]);
+    }
+
     #[test]
     fn a_notice_is_over_3_s_after_the_last_thumb_key() {
-        let mut m = Message::notice(LOG_SAVED, 10.0);
+        let mut m = Message::notice(None, Group::Save, "log saved".into(), 10.0).unwrap();
         assert_eq!((m.text(), m.until()), ("log saved", 13.0));
         assert!(!m.over(12.9) && m.over(13.0));
         assert!(!m.turn_page(true, 12.0), "only one page");
         assert_eq!((m.text(), m.until()), ("log saved", 15.0));
-        let mut m = Message::new(INSTALLING, f64::INFINITY, 0.0);
+        let mut m = shown(&[STAY_INSTALLING]);
         m.turn_page(true, 1.0);
         assert!(!m.over(1e9), "stays until something replaces it");
     }
@@ -183,21 +299,23 @@ mod tests {
     #[test]
     fn a_long_notice_pans_and_stops_at_both_ends() {
         let pages = ["é".repeat(crate::cells()), "b".repeat(crate::cells()), "c".into()];
-        let mut m = Message::notice(&pages.concat(), 0.0);
+        let notice = |text| Message::notice(None, Group::Conn, text, 0.0).unwrap();
+        let mut m = notice(pages.concat());
         assert_eq!(m.text(), pages[0]);
         for (forward, turned, page) in [(false, false, 0), (true, true, 1), (true, true, 2), (true, false, 2), (false, true, 1)] {
             assert_eq!((m.turn_page(forward, 1.0), m.text()), (turned, pages[page].as_str()));
         }
-        assert!(!Message::notice(&pages[0], 0.0).turn_page(true, 0.0), "just fits");
+        assert!(!notice(pages[0].clone()).turn_page(true, 0.0), "just fits");
     }
 
     #[test]
     fn details_go_round_and_each_page_stays_10_s() {
-        let mut m = Message::details(["a", "b", "c"].map(String::from).to_vec(), 0.0);
-        assert_eq!((m.text(), m.until()), ("a", 10.0));
-        for (forward, text) in [(true, "b"), (true, "c"), (true, "a"), (false, "c"), (false, "b")] {
+        let pages = ["a", "b", "c"].map(|t| t.repeat(crate::cells()));
+        let mut m = Message::details(&pages, 0.0);
+        assert_eq!((m.text(), m.until()), (pages[0].as_str(), 10.0));
+        for (forward, page) in [(true, 1), (true, 2), (true, 0), (false, 2), (false, 1)] {
             assert!(m.turn_page(forward, 5.0));
-            assert_eq!((m.text(), m.until()), (text, 15.0));
+            assert_eq!((m.text(), m.until()), (pages[page].as_str(), 15.0));
         }
     }
 }

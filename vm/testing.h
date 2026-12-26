@@ -103,7 +103,7 @@ static inline int display_matches(const unsigned char *want, long timeout_ms)
     return 0;
 }
 
-/* A message in letters, digits and spaces. */
+/* A message in letters, digits, spaces and commas. */
 static inline void check_says(const char *text, long timeout_ms)
 {
     static const unsigned char letters[] = {
@@ -112,7 +112,7 @@ static inline void check_says(const char *text, long timeout_ms)
     static const unsigned char digits[] = {0x34, 0x02, 0x06, 0x12, 0x32, 0x22, 0x16, 0x36, 0x26, 0x14};
     unsigned char want[CELLS] = {0};
     for (int i = 0; text[i]; i++)
-        want[i] = text[i] == ' ' ? 0 : isdigit(text[i]) ? digits[text[i] - '0'] : letters[text[i] - 'a'];
+        want[i] = text[i] == ' ' ? 0 : text[i] == ',' ? 0x20 : isdigit(text[i]) ? digits[text[i] - '0'] : letters[text[i] - 'a'];
     check(display_matches(want, timeout_ms), text, "(message)");
 }
 
