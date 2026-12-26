@@ -336,7 +336,7 @@ make_stick
 # The PC there from the start takes over from the remembered slot, as its device isn't connected.
 want 'dumbfw: slots: bt2 active' "$log"
 want 'dumbfw: bluetooth: on after' "$log"
-want 'dumbfw: slots: saved, usb active' "$log"
+want 'dumbfw: slots: saved, active usb' "$log"
 want 'dumbfw: shown: power off' "$log"
 switched_off
 if grep -E 'BAD|Oops|BUG:|panicked' "$log"; then bad "see above"; fi

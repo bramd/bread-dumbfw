@@ -48,7 +48,6 @@ fn put(dir: &str, name: &str, value: &str) -> Option<()> {
 /// Brings the gadget up, with the threads of its endpoints; returns endpoint 0, for `serve`.
 pub(super) fn start(m: &Model, braille: mpsc::Receiver<Vec<u8>>, keyboard: mpsc::Receiver<Vec<u8>>, media: mpsc::Receiver<Vec<u8>>) -> Option<File> {
     let ep0 = setup_gadget(m)?;
-    std::thread::spawn(out_thread);
     std::thread::spawn(|| in_thread(1, braille));
     if fw().keyboard.is_some() {
         std::thread::spawn(|| in_thread(3, keyboard));
@@ -101,6 +100,7 @@ fn setup_gadget(m: &Model) -> Option<File> {
 /// loop's `soft_connect` then ends the wait.
 pub(super) fn serve(ep0: File) -> mpsc::Receiver<Event> {
     let (sender, events) = mpsc::channel();
+    std::thread::spawn(out_thread);
     std::thread::spawn(move || loop {
         handle_events(&ep0, |event| {
             let _ = sender.send(event);

@@ -108,7 +108,7 @@ pub(super) fn load() {
 }
 
 pub(super) fn save() {
-    let name = {
+    {
         let mut st = fw().state.lock().unwrap();
         // Back where it was, as after going round with the volume keys: no write at all,
         // which would also replay the journal of a partition stock left unclean.
@@ -116,8 +116,7 @@ pub(super) fn save() {
         if st.saving.unchanged(&text) {
             return say("slots: unchanged");
         }
-        st.hosts.active().name()
-    };
+    }
     let mut written = String::new();
     let saved = hosts::save(settings::PART, || {
         let mut st = fw().state.lock().unwrap();
@@ -128,7 +127,7 @@ pub(super) fn save() {
     let mut st = fw().state.lock().unwrap();
     match saved {
         Ok(()) => {
-            say!("slots: saved, {name} active");
+            say!("slots: saved, {}", written.lines().nth(1).unwrap_or_default());
             let text = st.hosts.to_text();
             st.saving.saved(written, &text);
         }
