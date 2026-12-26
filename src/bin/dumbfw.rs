@@ -601,7 +601,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     if is_reader {
-        dumbfw::reader_init();
+        if !dumbfw::reader_init() {
+            say("unknown model or cell type, or unreadable EEPROM: back to stock");
+            return sys::reboot();
+        }
         if let Err(e) = sys::let_ram_sleep() {
             say!("the RAM stays awake: {e}");
         }
@@ -611,10 +614,7 @@ fn main() {
     }
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
-    let Some(model) = pick_model(arg("--model").as_deref()) else {
-        say("unknown model or unreadable EEPROM: back to stock");
-        return sys::reboot();
-    };
+    let model = pick_model(arg("--model").as_deref()).expect("a known model");
     let mut keymap = arg("--keymap");
 
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes

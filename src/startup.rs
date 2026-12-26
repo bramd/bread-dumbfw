@@ -33,7 +33,8 @@ fn clear_bootinprod(run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
 /// power-on doesn't boot the stick again. The caller carries on after a failure.
-pub fn reader_init() {
+/// Returns whether the cells' type is known. Without it they stay dark.
+pub fn reader_init() -> bool {
     let nosuid_nodev = libc::MS_NOSUID | libc::MS_NODEV;
     let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", 0, "");
     let _ = sys::mount("proc", "/proc", "proc", 0, "");
@@ -77,6 +78,7 @@ pub fn reader_init() {
     if read_file("/sys/bus/platform/devices/reboot-marker/ready").as_deref() != Some("1") {
         say("reboot marker not ready: a restart may power the reader off instead");
     }
+    cell_type.is_some()
 }
 
 /// Where the time since boot went, for the log: the CPU's share and each disk's reads and

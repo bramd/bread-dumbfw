@@ -445,7 +445,7 @@ the same stick.
   controller has no VBUS line. Without a cable it is off, so a PC connects anew with each
   cable, and a charger is never taken for a PC.
 - **The reader's own USB IDs (1C71) and product names, by model.**
-  - The model comes from the EEPROM (`src/model.rs`). If it is unknown or unreadable, the reader goes back to stock.
+  - The model comes from the EEPROM (`src/model.rs`). If it, or the type of its cells, is unknown or unreadable, the reader goes back to stock.
   - The Mantis, Chameleon, BrailleOne and eReader each get their own PID, as in stock, NVDA
     and BRLTTY. `_HWQT40` gets the Mantis's, which those two know.
 - **Keys:** our keypad driver (leaven's, in `device/drivers/`) also emits each raw
