@@ -962,8 +962,25 @@ mod testing {
     type Sent = (Receiver<Vec<u8>>, Receiver<Vec<u8>>);
     static SENT: Mutex<Option<Sent>> = Mutex::new(None);
 
-    fn fresh() -> Shared {
+    pub fn fresh() -> Shared {
         Shared::new(Settings::default(), Sleep::new(None, None, 0.0))
+    }
+
+    /// Off by themselves, not by the user.
+    pub fn cells_asleep() {
+        let mut st = state();
+        st.sleep = Sleep::new(Some(0.0), None, 0.0);
+        assert!(st.sleep.due(0.0));
+    }
+
+    /// Where writes to the cells go, until the next `firmware()`.
+    pub fn display_on(file: &impl AsRawFd) {
+        let cells = fw().display.as_ref().unwrap().as_raw_fd();
+        assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), cells) }, cells);
+    }
+
+    pub fn write_to(path: &str) -> File {
+        OpenOptions::new().write(true).open(path).unwrap()
     }
 
     /// Only one of these at a time, so not twice in one statement that keeps them.
@@ -990,12 +1007,13 @@ mod testing {
         let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
         let (keyboard, media) = sent.get_or_insert_with(|| {
             let ((braille, _), (keyboard, keyboard_sent), (media, media_sent)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
-            let _ = FW.set(Fw { state: Mutex::new(fresh()), display: None, report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
+            let _ = FW.set(Fw { state: Mutex::new(fresh()), display: Some(write_to("/dev/null")), report_desc: Vec::new(), braille, keyboard: Some(keyboard), media, product: "" });
             (keyboard_sent, media_sent)
         });
         keyboard.try_iter().chain(media.try_iter()).for_each(drop);
         fw().state.clear_poison();
         *state() = fresh();
+        display_on(&write_to("/dev/null"));
         sent
     }
 }
@@ -1106,5 +1124,176 @@ mod tests {
         assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
         assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
         assert_eq!(testing::state().pressed, [0; 256]);
+    }
+
+    #[test]
+    fn thumb_keys_go_round_the_status_and_through_pages() {
+        const DOT1: u8 = 2;
+        const COMMAND1: u8 = 11;
+        const BACK: u8 = 18;
+        const FORWARD: u8 = 20;
+        let _firmware = testing::firmware();
+        for (code, line) in [(BACK, 2), (BACK, 1), (FORWARD, 2), (FORWARD, 0)] {
+            assert!(matches!(Real.press(code), Press::Taken(true)));
+            assert_eq!(testing::state().line, line);
+        }
+        testing::state().details(&["the first page".into(), "the second".into()]);
+        for (code, turns, page) in [(FORWARD, true, "the second"), (COMMAND1, false, "the second"), (BACK, true, "the first page,")] {
+            assert!(matches!(Real.press(code), Press::Taken(turned) if turned == turns));
+            assert_eq!((testing::now_shown().as_str(), testing::state().line), (page, 0));
+        }
+        // A message whose time is over takes no key, though it is still there.
+        testing::state().hosts.set_connected(Target::Usb, true);
+        testing::state().message = Some(Message::notice("over", 0.0));
+        assert!(matches!(Real.press(DOT1), Press::ToHost));
+    }
+
+    #[test]
+    fn refused_braille_is_tried_again_less_and_less_often() {
+        use std::os::unix::net::UnixDatagram;
+        let _firmware = testing::firmware();
+        let mut st = testing::state();
+        testing::display_on(&testing::write_to("/dev/full"));
+        st.message = Some(Message::new("braille", f64::INFINITY, now()));
+        for wait in [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0] {
+            st.display_retry.0 = 0.0;
+            let before = now();
+            st.refresh();
+            assert!(st.display_failed && st.shown.is_none());
+            assert!((before + wait..=now() + wait).contains(&st.display_retry.0), "{wait}");
+        }
+        let (cells_end, ours) = UnixDatagram::pair().unwrap();
+        cells_end.set_nonblocking(true).unwrap();
+        testing::display_on(&ours);
+        let written = || {
+            let mut buf = [0; 64];
+            cells_end.recv(&mut buf).ok().map(|n| buf[..n].to_vec())
+        };
+        let braille = Some(dumbfw::text_cells("braille")[..cells()].to_vec());
+        st.refresh();
+        assert_eq!(written(), None, "too soon");
+        st.display_retry.0 = 0.0;
+        st.refresh();
+        assert_eq!((written(), st.display_failed, st.display_retry.1), (braille.clone(), false, 1.0));
+        st.refresh();
+        assert_eq!(written(), None, "it is there");
+        // After sleep it isn't any more. Here only the write of blanks can turn the cells off.
+        st.sleep.turn_off(now());
+        st.cells_off();
+        assert_eq!(written(), Some(vec![0; cells()]));
+        st.wake();
+        st.message = Some(Message::new("braille", f64::INFINITY, now()));
+        st.refresh();
+        assert_eq!(written(), braille);
+    }
+
+    #[test]
+    fn the_main_loop_wakes_for_each_timer_and_no_old_one() {
+        let _firmware = testing::firmware();
+        let start = now();
+        let due = |change: &dyn Fn(&mut Shared)| {
+            let mut st = testing::fresh();
+            change(&mut st);
+            (st.due() - start).round()
+        };
+        assert_eq!(due(&|_| {}), f64::INFINITY);
+        assert_eq!(due(&|st| st.message = Some(Message::new("", 3.0, start))), 3.0);
+        let save = |st: &mut Shared| {
+            st.bluetooth.on = Some(true);
+            st.save_hosts();
+        };
+        assert_eq!(due(&save), 2.0);
+        assert_eq!(due(&|st| st.hosts.select_from(Target::Slot(0), start + 50.0)), 50.0);
+        assert_eq!(due(&|st| (st.display_failed, st.display_retry.0) = (true, start + 20.0)), 20.0);
+        let pairing = |echo| {
+            due(&move |st| {
+                st.hosts.start_pairing(0, start);
+                st.bluetooth.pairing_echo = start + echo;
+            })
+        };
+        assert_eq!((pairing(5.0), pairing(500.0)), (5.0, 180.0));
+        assert_eq!(due(&|st| st.bluetooth.pairing_echo = 0.0), f64::INFINITY, "of an earlier pairing");
+        // With the cells off nothing is written, so only deep sleep is left.
+        let asleep = |st: &mut Shared| {
+            (st.display_failed, st.display_retry.0) = (true, start + 20.0);
+            st.sleep.turn_off(start);
+        };
+        assert_eq!(due(&asleep), 180.0);
+    }
+
+    #[test]
+    fn only_the_clock_and_the_pairing_symbol_tick() {
+        let _firmware = testing::firmware();
+        let ticks = |change: &dyn Fn(&mut Shared)| {
+            let mut st = testing::fresh();
+            change(&mut st);
+            st.ticks()
+        };
+        let clock = |st: &mut Shared| st.line = status::CLOCK_LINE;
+        let pairing = |st: &mut Shared| st.hosts.start_pairing(0, 0.0);
+        assert!(!ticks(&|_| {}) && ticks(&clock) && ticks(&pairing));
+        // Not on another line, nor when something else is on the cells or nothing is.
+        assert!(!ticks(&|st| {
+            pairing(st);
+            st.line = 2;
+        }));
+        let over_clock = |change: &dyn Fn(&mut Shared)| {
+            ticks(&|st| {
+                clock(st);
+                change(st);
+            })
+        };
+        assert!(!over_clock(&|st| st.message = Some(Message::notice("", 0.0))));
+        assert!(!over_clock(&|st| st.hosts.set_connected(Target::Usb, true)));
+        assert!(!over_clock(&|st| {
+            st.sleep.turn_off(0.0);
+        }));
+    }
+
+    #[test]
+    fn braille_of_a_device_in_the_background_stays_there() {
+        let _firmware = testing::firmware();
+        {
+            let mut st = testing::state();
+            testing::pair_two(&mut st);
+            st.hosts.set_device_connected("one", true, now());
+            st.hosts.set_device_connected("two", true, now());
+        }
+        testing::cells_asleep();
+        let write = |slot, dots| {
+            handle_output(Target::Slot(slot), false, &[REP_STANDARD, dots]);
+            let st = testing::state();
+            (st.sleep.asleep(), st.shown.map(|cells| cells[0]))
+        };
+        assert_eq!(write(1, 5), (true, None));
+        assert_eq!(write(0, 7), (false, Some(7)));
+        assert_eq!(write(1, 6), (false, Some(7)));
+        testing::state().hosts.select(Target::Slot(1));
+        testing::state().refresh();
+        assert_eq!(testing::state().shown.unwrap()[0], 6);
+        // Only power wakes them now.
+        testing::state().sleep.turn_off(now());
+        assert!(write(1, 9).0);
+    }
+
+    #[test]
+    fn braille_over_usb_means_that_the_bus_is_awake() {
+        const A: u8 = KEYBOARD + 4;
+        let firmware = testing::firmware();
+        let (usb, _) = firmware.as_ref().unwrap();
+        {
+            let mut st = testing::state();
+            testing::pair_two(&mut st);
+            st.hosts.select(Target::Usb);
+            st.hosts.set_connected(Target::Usb, true);
+            st.count_key(A, true);
+            st.note_usb_asleep(true);
+            st.count_key(A, false);
+        }
+        assert_eq!(usb.try_iter().count(), 1, "no release while it sleeps");
+        handle_output(Target::Slot(0), false, &[REP_STANDARD, 1]);
+        assert_eq!(usb.try_iter().count(), 0);
+        handle_output(Target::Usb, false, &[REP_STANDARD, 1]);
+        assert_eq!(usb.try_iter().collect::<Vec<_>>(), [hid::keyboard_report(&[0; 256])]);
     }
 }

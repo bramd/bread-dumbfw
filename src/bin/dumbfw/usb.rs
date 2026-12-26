@@ -415,6 +415,40 @@ mod tests {
     }
 
     #[test]
+    fn control_requests_are_answered_or_refused() {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+        const DOT1: u8 = 2;
+        const INPUT: u8 = 1;
+        const FEATURE: u8 = 3;
+        let _firmware = testing::firmware();
+        testing::pair_two(&mut testing::state());
+        testing::state().pressed[DOT1 as usize] = 1;
+        let (kernel, ep0) = UnixDatagram::pair().unwrap();
+        kernel.set_nonblocking(true).unwrap();
+        ep0.set_nonblocking(true).unwrap();
+        let ep0 = File::from(OwnedFd::from(ep0));
+        let answer = |setup: [u8; 8]| {
+            kernel.send(&[&setup[..], &[4, 0, 0, 0]].concat()).unwrap();
+            handle_events(&ep0, |_| {});
+            let mut buf = [0; 512];
+            kernel.recv(&mut buf).ok().map(|n| buf[..n].to_vec())
+        };
+        let get = |kind, id, len| answer([0xa1, 0x01, id, kind, 0, 0, len, 0]);
+        // The PC doesn't learn what is typed for a slot.
+        let none = hid::keys_report(&[0; 256]);
+        assert_eq!(get(INPUT, hid::REP_KEYS, 64).as_ref(), Some(&none));
+        testing::state().hosts.select(Target::Usb);
+        let dot1 = hid::keys_report(&testing::state().pressed);
+        assert_ne!(dot1, none);
+        assert_eq!(get(INPUT, hid::REP_KEYS, 64).as_ref(), Some(&dot1));
+        assert_eq!(get(INPUT, hid::REP_KEYS, 3).as_deref(), Some(&dot1[..3]));
+        assert_eq!(get(INPUT, 99, 64), None);
+        assert_eq!(get(FEATURE, hid::REP_KEYS, 64), None);
+        // More than a report of ours can have, 300 bytes: the stall is an empty write.
+        assert_eq!(answer([0x21, 0x09, hid::REP_CELLS, 2, 0, 0, 44, 1]), Some(vec![]));
+    }
+
+    #[test]
     fn cells_by_control_request() {
         use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
         let _firmware = testing::firmware();

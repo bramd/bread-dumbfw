@@ -163,6 +163,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cue_has_silence_around_it() {
+        // 100 ms and 200 ms, at 96 samples a ms in stereo.
+        const BEFORE: usize = 9600;
+        const AFTER: usize = 19200;
+        for cue in ALL {
+            let pcm = tone_pcm(cue, 100);
+            let (before, rest) = pcm.split_at(BEFORE);
+            let (sound, after) = rest.split_at(rest.len() - AFTER);
+            assert!(before.iter().chain(after).all(|&s| s == 0));
+            assert!(sound.chunks(2).all(|both| both[0] == both[1]));
+            // It begins at once, and has the time for all notes to fade.
+            assert!(sound[..96].iter().any(|&s| s != 0), "{cue:?}");
+            let tune = cue.tune();
+            let ms = tune.notes.iter().map(|n| n.1).max().unwrap() + 5 * tune.decay_ms;
+            assert_eq!(sound.len(), 96 * ms as usize, "{cue:?}");
+        }
+    }
+
+    #[test]
     fn a_fading_sine_is_what_the_formula_says() {
         let play = |notes, decay_ms, partials| struck(&Tune { notes, decay_ms, partials, level: 1.0 });
         let at = |i: usize| (-(i as f64) / 3360.0).exp() * (2.0 * std::f64::consts::PI * i as f64 / 48.0).sin();

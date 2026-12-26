@@ -314,8 +314,7 @@ mod tests {
         let _firmware = testing::firmware();
         let chip = ChargerChip::Bq25895(File::open("/dev/null").unwrap(), Default::default());
         let mut battery = Battery { charger: Some(chip), power: Some(true), last_power: Some(true), ..Default::default() };
-        testing::state().sleep = Sleep::new(Some(0.0), None, 0.0);
-        assert!(testing::state().sleep.due(0.0));
+        testing::cells_asleep();
         battery.step((2, None), false, true);
         assert_eq!((battery.power, battery.last_power), (None, Some(true)));
         let st = testing::state();
