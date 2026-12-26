@@ -89,8 +89,8 @@ pub(super) const DATA_PORT: u32 = 0x10000;
 /// Commands and their answers, once the firmware runs (Laird's lrdmwl driver, sdio.c).
 pub(super) const CMD_PORT: u32 = DATA_PORT | 0x8000;
 
-/// Polls until `check` gives a value. The kernel's tick makes every sleep 10 ms or more,
-/// and the chip is ready far sooner, so this only sleeps once the chip is slow.
+/// Polls until `check` gives a value. The chip is mostly ready at once, so this only sleeps
+/// once it is slow.
 pub(super) fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
     let begin = Instant::now();
     loop {
@@ -103,7 +103,7 @@ pub(super) fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io
             return Err(format!("{what}: timeout"));
         }
         if waited > Duration::from_millis(5) {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

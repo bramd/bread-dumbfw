@@ -65,7 +65,7 @@ impl Image {
 pub struct Loaded {
     pub bytes: usize,
     pub pieces: usize,
-    /// Pieces sent again: the chip reported a wrong checksum or lost its place.
+    /// Pieces sent again: the chip reported a wrong checksum.
     pub resent: usize,
     /// Requests for another length than the image's own layout.
     pub odd_lengths: usize,

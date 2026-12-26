@@ -201,7 +201,10 @@ impl ChargerCue {
 
     /// `power`: external power, None while unknown. `usb`: a computer has connected.
     pub(super) fn step(&mut self, now: f64, power: Option<bool>, usb: bool) -> Option<Cue> {
-        let power = power?;
+        let Some(power) = power else {
+            self.power = self.told.unwrap_or_default(); // nothing to wait for
+            return None;
+        };
         let told = *self.told.get_or_insert(power);
         if power != self.power {
             (self.power, self.since) = (power, now);
@@ -369,5 +372,7 @@ mod tests {
         assert_eq!(charger_cues(&[(10.0, None, false), (20.0, on, false)]), []);
         assert_eq!(charger_cues(&[(10.0, on, false), (11.0, off, false), (20.0, on, false), (25.0, None, false)]), []);
         assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, off, false)]), []);
+        // Unknown before it was told: not waited for.
+        assert_eq!(charger_cues(&[(10.0, off, false), (12.0, on, false), (20.0, None, false)]), []);
     }
 }
