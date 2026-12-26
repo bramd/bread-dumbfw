@@ -170,8 +170,8 @@ pub struct Message {
 
 impl Message {
     /// Along with the messages `there`, or in place of details. None if it can't be shown now.
-    /// One whose time is over counts too: after a slow start `installed` is still to be read.
     pub fn notice(there: Option<&Message>, group: Group, text: String, now: f64) -> Option<Message> {
+        let there = there.filter(|m| !m.over(now)); // the main loop may be late to take it away
         if there.is_some_and(Message::stays) && !matches!(group, Group::Job | Group::Stay) {
             return None;
         }
@@ -272,10 +272,11 @@ mod tests {
     }
 
     #[test]
-    fn a_message_still_there_after_its_time_joins_too() {
+    fn a_message_whose_time_is_over_does_not_come_back() {
         let there = shown(&[JOB_INSTALLED]);
-        assert!(there.over(10.0));
-        assert_eq!(Message::notice(Some(&there), Group::Save, "log saved".into(), 10.0).unwrap().pages.concat(), "log saved, installed");
+        for (now, text) in [(2.9, "log saved, installed"), (3.0, "log saved")] {
+            assert_eq!(Message::notice(Some(&there), Group::Save, "log saved".into(), now).unwrap().pages.concat(), text);
+        }
     }
 
     #[test]

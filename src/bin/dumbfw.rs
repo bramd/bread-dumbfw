@@ -664,11 +664,11 @@ fn main() {
     };
     let mut input = input::Input::open(home_known);
     let mut tests = measure::Tests::default();
-    let mut log_saved = false;
+    let (mut log_saved, mut installed) = (false, None);
     if have_stick {
         tests.ask_deep_sleep(STICK);
         stick::trace_if_asked();
-        install::emmc_job(model);
+        installed = install::emmc_job(model);
         log_saved = stick::save_log("boot");
         stick::unmount();
     }
@@ -683,6 +683,9 @@ fn main() {
     }
     let mut battery = battery::Battery::open(is_reader, model.is_bi40x());
     say("ready");
+    if let Some(text) = installed {
+        notice(text);
+    }
     say!("boot: {}", dumbfw::boot_stats());
     // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
     tests.ready(now(), arg("--power-test").and_then(|s| s.parse().ok()));

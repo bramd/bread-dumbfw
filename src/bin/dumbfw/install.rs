@@ -10,44 +10,45 @@ fn asked(stick: &str) -> Option<&'static str> {
     [UNINSTALL, INSTALL].into_iter().find(|f| Path::new(&format!("{stick}/{f}")).exists())
 }
 
-/// Whether this model may; says so if not.
-fn allowed(model: &Model) -> bool {
+/// What to show if this model may not.
+fn refused(model: &Model) -> Option<Text> {
     // shortcut: BI 40X only, until a tester's model has booted this way.
-    if !model.is_bi40x() {
-        say("emmc: only tried on the BI 40X");
-        notice(messages::JOB_ONLY_ON_BI40X);
+    if model.is_bi40x() {
+        return None;
     }
-    model.is_bi40x()
+    say("emmc: only tried on the BI 40X");
+    Some(messages::JOB_ONLY_ON_BI40X)
 }
 
 /// Installs or removes the eMMC boot, as asked by a file on the stick, which is deleted
-/// once done so the next stick boot doesn't repeat it.
-pub(super) fn emmc_job(model: &Model) {
-    let Some(t) = asked(STICK) else { return };
+/// once done so the next stick boot doesn't repeat it. Returns what came of it, to show once the
+/// reader is ready.
+pub(super) fn emmc_job(model: &Model) -> Option<Text> {
+    let t = asked(STICK)?;
     say!("emmc: {t} asked");
-    if !allowed(model) {
-        return;
+    if let Some(text) = refused(model) {
+        return Some(text);
     }
     let install = t == INSTALL;
     notice(if install { messages::STAY_INSTALLING } else { messages::STAY_REMOVING });
-    match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
+    Some(match if install { emmc::install(STICK, &feed_watchdog) } else { emmc::uninstall() } {
         Ok(()) => {
             let _ = fs::remove_file(format!("{STICK}/{t}"));
             say!("emmc: {t} done");
-            notice(if install { messages::JOB_INSTALLED } else { messages::JOB_REMOVED });
+            if install { messages::JOB_INSTALLED } else { messages::JOB_REMOVED }
         }
         Err(e) => {
             say!("emmc: {t} failed: {e}");
-            notice(if install { messages::JOB_INSTALL_FAILED } else { messages::JOB_REMOVE_FAILED });
+            if install { messages::JOB_INSTALL_FAILED } else { messages::JOB_REMOVE_FAILED }
         }
-    }
+    })
 }
 
 /// Installs the stick's image on the eMMC and turns the reader off: the next power-on starts it.
 pub(super) fn upgrade(model: &Model) {
     say("emmc: upgrade asked");
-    if !allowed(model) {
-        return;
+    if let Some(text) = refused(model) {
+        return notice(text);
     }
     let work = || {
         notice(messages::STAY_CHECKING);
@@ -77,7 +78,6 @@ pub(super) fn upgrade(model: &Model) {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{firmware, now_shown, state};
     use super::*;
 
     #[test]
@@ -95,11 +95,8 @@ mod tests {
 
     #[test]
     fn only_on_the_bi40x() {
-        let _firmware = firmware();
         for model in MODELS {
-            state().message = None;
-            assert_eq!(allowed(model), model.product == "Brailliant BI 40X");
-            assert_eq!(now_shown(), if allowed(model) { "" } else { "only on BI 40X" });
+            assert_eq!(refused(model), (model.product != "Brailliant BI 40X").then_some(messages::JOB_ONLY_ON_BI40X));
         }
     }
 }

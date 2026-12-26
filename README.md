@@ -817,7 +817,7 @@ Not chosen, for later:
 ## Booting from the reader's own storage (BI 40X)
 
 Put an empty file named `dumbfw-emmc-install` on the dumbfw stick and boot it as usual.
-The cells show `installing`, then `installed`, and the file is deleted. From
+The cells show `installing`, then `log saved, installed`, and the file is deleted. From
 then on:
 
 - **Power on** shows `starting` on the cells and vibrates for 0.125 s (stock: `Starting`, 0.25 s),
