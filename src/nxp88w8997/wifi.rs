@@ -100,6 +100,17 @@ mod tests {
     }
 
     #[test]
+    fn wifi_answers_of_any_length_without_the_status_bit() {
+        for len in [12, 256, 257, 4096] {
+            let mut answers = vec![answer(TYPE_EVENT, 5, 0), answer(TYPE_CMD, 0x9209, 0)];
+            answers[0].resize(300, 0);
+            answers[1].resize(len, 0);
+            let mut chip = SdioRom { answers, no_status: true, ..Default::default() };
+            assert_eq!(deep_sleep(&mut chip), Ok(0), "{len} bytes");
+        }
+    }
+
+    #[test]
     fn wifi_answers_that_make_no_sense() {
         for (wrong, error) in [
             (answer(TYPE_CMD, 0x9210, 0), "unexpected answer: type 1, code 9210"),

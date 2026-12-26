@@ -128,6 +128,8 @@ pub(super) mod testing {
         /// Answers waiting on the command port.
         pub answers: Vec<Vec<u8>>,
         pub commands: Vec<Vec<u8>>,
+        /// The status bit of an answer is missed.
+        pub no_status: bool,
     }
 
     impl Sdio for SdioRom {
@@ -140,7 +142,7 @@ pub(super) mod testing {
                 reg::WANTED_1 => want.to_le_bytes()[1],
                 reg::FW_STATUS_0 if done => 0xdc,
                 reg::FW_STATUS_1 if done => 0xfe,
-                reg::INT_STATUS => if self.answers.is_empty() { 0 } else { 0x40 },
+                reg::INT_STATUS => if self.answers.is_empty() || self.no_status { 0 } else { 0x40 },
                 reg::CMD_LEN_0 => self.answers.first().map_or(0, |a| a.len() as u8),
                 reg::CMD_LEN_1 => self.answers.first().map_or(0, |a| (a.len() >> 8) as u8),
                 _ => self.regs.get(&addr).copied().unwrap_or(0),

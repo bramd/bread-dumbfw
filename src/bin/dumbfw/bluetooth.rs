@@ -501,6 +501,58 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_stays_with_its_own_device() {
+        const DOT1: u8 = 2;
+        let _firmware = firmware();
+        with_two_devices();
+        Bluetooth.connected("one", true);
+        state().count_key(DOT1, true);
+        assert_eq!(Bluetooth.reports().len(), 3);
+        // Another comes, uses the other protocol, and goes.
+        Bluetooth.connected("two", true);
+        Bluetooth.output("two", false, &[hid::REP_STANDARD, 9]);
+        Bluetooth.connected("two", false);
+        assert_eq!(Bluetooth.reports(), []);
+        let released = [("one".to_string(), hid::keys_report(&[0; 256]))];
+        state().count_key(DOT1, false);
+        assert_eq!(Bluetooth.reports(), released);
+        // "two" takes over, as "one" has long sent nothing: the key is let go there, and only there.
+        state().count_key(DOT1, true);
+        assert_eq!(Bluetooth.reports().len(), 1);
+        state().hosts.set_device_connected("one", true, now() - 1000.0);
+        Bluetooth.connected("two", true);
+        assert_eq!(state().hosts.active(), Target::Slot(1));
+        assert_eq!(Bluetooth.reports(), released);
+        state().count_key(DOT1, false);
+        assert_eq!(Bluetooth.reports(), []);
+    }
+
+    #[test]
+    fn what_the_connection_key_tells() {
+        let _firmware = firmware();
+        with_two_devices();
+        let shown = |target| {
+            state().hosts.select(target);
+            show_connection();
+            now_shown()
+        };
+        assert_eq!(shown(Target::Usb), messages::NO_HOST);
+        state().hosts.set_connected(Target::Usb, true);
+        assert_eq!(shown(Target::Usb), messages::UNKNOWN);
+        handle_output(Target::Usb, false, &[hid::REP_STANDARD, 9]);
+        assert_eq!(shown(Target::Usb), "standard");
+        assert_eq!(shown(Target::Slot(2)), messages::EMPTY);
+        for _ in 0..2 {
+            assert_eq!(shown(Target::Slot(0)), "one");
+            Bluetooth.connected("one", true);
+            assert_eq!(shown(Target::Slot(0)), "one");
+            Bluetooth.output("one", false, &[hid::REP_CELLS, 0, 0, 1, 9]);
+            assert_eq!(shown(Target::Slot(0)), "one, humanware");
+            Bluetooth.connected("one", false);
+        }
+    }
+
+    #[test]
     fn a_device_that_takes_over_meanwhile_keeps_its_slot() {
         use dumbfw::keys::{Keys, COMMAND_KEYS, HOME_CODE};
         const HOME: usize = 1;

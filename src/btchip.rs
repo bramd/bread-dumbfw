@@ -151,6 +151,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_start_gives_the_chip_back() {
+        struct Fake(std::sync::Arc<std::sync::Mutex<String>>);
+        impl Module for Fake {
+            fn start(&mut self) -> Result<u16, String> {
+                self.0.lock().unwrap().push('s');
+                Err("no answer".into())
+            }
+            fn release(&mut self) {
+                self.0.lock().unwrap().push('r');
+            }
+        }
+        // Without a power line here, so that switching off fails too.
+        let done = std::sync::Arc::default();
+        let mut chip = Chip { chip: Box::new(Fake(std::sync::Arc::clone(&done))), hci: Some(7) };
+        assert_eq!(chip.start(), Err("no answer".into()));
+        assert_eq!((done.lock().unwrap().as_str(), chip.number()), ("srsr", None));
+    }
+
+    #[test]
     fn tries_twice() {
         // The attempts that fail, then what was done and how it ended.
         for (failing, steps, ok) in [(0, "s", true), (1, "sus", true), (2, "susu", false)] {
