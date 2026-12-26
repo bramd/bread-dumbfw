@@ -182,7 +182,7 @@ enum Step {
 /// - unattached: at once;
 /// - as device: at the next unplug, as the role is right already;
 /// - as host: it lets go of the cable for a moment (Rd and Rp off), sets the mode and takes
-///   it back. If it doesn't let go within `LET_GO`, it waits until the cable goes.
+///   it back. When that fails, it only lets go again once the mode has been set.
 pub struct DeviceOnly {
     letting_go: Option<f64>,
     gave_up: bool,
@@ -200,12 +200,9 @@ impl DeviceOnly {
     /// `state`: as from `attached`; `control`: register 0x0A, if it could be read.
     fn step(&mut self, now: f64, state: i32, control: Option<u8>) -> Step {
         self.again = f64::INFINITY;
-        if state == 0 {
-            self.gave_up = false;
-        }
         let set = control.is_some_and(is_device_only);
         if set {
-            self.set_tries = 0;
+            (self.gave_up, self.set_tries) = (false, 0);
         }
         if let Some(since) = self.letting_go {
             if set || now - since >= LET_GO {
@@ -313,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chip_that_doesnt_let_go_is_left_alone_until_the_cable_goes() {
+    fn a_chip_that_doesnt_let_go_is_left_alone_until_the_mode_is_set() {
         let mut d = DeviceOnly::default();
         assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
         assert_eq!(d.step(1.5, 1, Some(0x00)), Step::Nothing);
@@ -321,21 +318,22 @@ mod tests {
         assert_eq!(d.due(), f64::INFINITY);
         assert!((3..60).all(|i| d.step(i as f64, 1, Some(0x00)) == Step::Nothing));
         assert_eq!(d.step(61.0, 0, Some(0x00)), Step::SetMode(0x10));
-        // The mode didn't take, and the next cable makes us host again: a new try.
+        assert_eq!(d.step(61.1, 0, Some(0x10)), Step::Nothing);
+        // The chip lost the mode, and a cable makes us host again: a new try.
         assert_eq!(d.step(62.0, 1, Some(0x00)), Step::LetGo);
     }
 
     #[test]
-    fn a_mode_that_never_sticks_lets_go_only_once_per_cable() {
+    fn a_mode_that_never_sticks_lets_go_only_once() {
         let mut d = DeviceOnly::default();
         assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
         assert_eq!(d.step(1.1, 0, Some(0x00)), Step::SetMode(0x10));
         assert_eq!(d.step(1.9, 0, Some(0x00)), Step::SetMode(0x10));
         assert_eq!(d.step(2.0, 0, Some(0x00)), Step::Reconnect);
-        assert_eq!(d.step(2.2, 1, Some(0x00)), Step::Nothing, "or the cable would go again and again");
+        // Also when read before the cable is back: or it would go again and again.
+        assert_eq!(d.step(2.1, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(2.2, 1, Some(0x00)), Step::Nothing);
         assert_eq!(d.due(), f64::INFINITY);
-        assert_eq!(d.step(9.0, 0, Some(0x00)), Step::SetMode(0x10));
-        assert_eq!(d.step(10.0, 1, Some(0x00)), Step::LetGo);
     }
 
     #[test]
