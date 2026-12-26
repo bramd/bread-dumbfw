@@ -43,14 +43,13 @@ pub(super) fn load_keys(model: &Model, path: Option<String>) -> (Keys, bool) {
 fn keys(model: &Model, map: &[u8; KEYPAD_SCANS], path: &str) -> (Keys, bool) {
     let mut keys = Keys::default();
     keys.map[..KEYPAD_SCANS].copy_from_slice(map);
-    // The Mantis Q40's Home is the OK button (PE24), not a keypad key.
-    let ok_is_home = model.product == "APH Mantis Q40";
+    // The Mantis Q40's Home is a button (KEY_OK in the device tree), not a keypad key.
+    let home_is_button = model.product == "APH Mantis Q40";
     // Without a known Home, dot 8 is the way back to stock. Models without a key map of their own
     // get the BI 40X's, whose Home needn't be theirs.
-    let home_known = ok_is_home || map.contains(&HOME_CODE) && (path != built_in(model) || ["_HWBI40", "_HWBI20"].contains(&model.eeprom));
-    // shortcut: OK does nothing, unless it is Home.
-    let ok = if ok_is_home { HOME_CODE } else { 0 };
-    for ((_, scan), code) in BUTTONS.into_iter().zip([ok, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
+    let home_known = home_is_button || map.contains(&HOME_CODE) && (path != built_in(model) || ["_HWBI40", "_HWBI20"].contains(&model.eeprom));
+    let home = if home_is_button { HOME_CODE } else { 0 };
+    for ((_, scan), code) in BUTTONS.into_iter().zip([home, VOLUME_UP_CODE, VOLUME_DOWN_CODE, POWER_CODE]) {
         keys.map[scan] = code;
     }
     (keys, home_known)
@@ -305,7 +304,7 @@ mod tests {
         assert_eq!(state().hosts.active(), Target::Slot(0));
         press(&mut bi40, KEY_VOLUMEDOWN);
         assert_eq!(state().hosts.active(), Target::Usb);
-        // OK does nothing here, and is Home on the Mantis.
+        // KEY_OK does nothing here, and is Home on the Mantis.
         let presses = state().bluetooth.presses;
         press(&mut bi40, KEY_OK);
         assert_eq!(state().bluetooth.presses, presses);

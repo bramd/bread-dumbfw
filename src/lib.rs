@@ -52,7 +52,7 @@ use std::time::Duration;
 pub const STICK: &str = "/mnt";
 const MARKER: &str = "boottoprod.cca106dead404bcdbfa2092c5c89ffda";
 pub const KEYPAD_NAME: &str = "stm32hw-keypad";
-/// Our gpio-keys node's label (device/dts/): power, volume and OK buttons.
+/// Our gpio-keys node's label (device/dts/): power, volume and the Mantis's Home.
 pub const BUTTONS_NAME: &str = "dumbfw-buttons";
 /// The lines of the fuel gauge, the charger and, but for the BI 40X, the cable (device/dts/).
 pub const WAKE_NAME: &str = "dumbfw-wake";

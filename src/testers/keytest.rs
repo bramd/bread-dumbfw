@@ -123,7 +123,7 @@ impl Tester {
         }
     }
 
-    /// Power, volume and OK come through gpio-keys, not the keypad controller.
+    /// Power, volume and the Mantis's Home come through gpio-keys, not the keypad controller.
     fn log_buttons(&mut self) {
         let Some(b) = self.buttons.as_mut() else { return };
         for ev in dumbfw::read_events(b).unwrap_or_default().into_iter().filter(|e| e.kind == EV_KEY) {
