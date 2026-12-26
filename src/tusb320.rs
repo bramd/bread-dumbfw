@@ -323,6 +323,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_that_never_sticks_lets_go_only_once_per_cable() {
+        let mut d = DeviceOnly::default();
+        assert_eq!(d.step(1.0, 1, Some(0x00)), Step::LetGo);
+        assert_eq!(d.step(1.1, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(1.9, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(2.0, 0, Some(0x00)), Step::Reconnect);
+        assert_eq!(d.step(2.2, 1, Some(0x00)), Step::Nothing, "or the cable would go again and again");
+        assert_eq!(d.due(), f64::INFINITY);
+        assert_eq!(d.step(9.0, 0, Some(0x00)), Step::SetMode(0x10));
+        assert_eq!(d.step(10.0, 1, Some(0x00)), Step::LetGo);
+    }
+
+    #[test]
     fn an_unread_chip_is_left_alone() {
         let mut d = DeviceOnly::default();
         assert_eq!(d.step(1.0, -1, None), Step::Nothing);

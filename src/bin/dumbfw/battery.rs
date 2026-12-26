@@ -287,6 +287,54 @@ mod tests {
         assert_eq!(testing::state().info.power, Power::None);
     }
 
+    #[test]
+    fn a_lost_interrupt_is_dropped_and_only_the_chargers_keys_count() {
+        use std::io::Write;
+        const GAUGE: u16 = 148; // KEY_PROG1
+        let (mut keys, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut battery = Battery { irq: Some(std::os::fd::OwnedFd::from(reader).into()), power: Some(true), ..Default::default() };
+        assert!(!battery.interrupt());
+        for (kind, code, charger) in
+            [(EV_KEY, sys::KEY_CONNECT, true), (EV_KEY, sys::KEY_BATTERY, true), (EV_KEY, sys::KEY_PROG2, true), (EV_KEY, GAUGE, false), (0, sys::KEY_CONNECT, false)]
+        {
+            let time = [[0; 2]; 4];
+            keys.write_all(&[&time.concat()[..], &kind.to_le_bytes(), &code.to_le_bytes(), &1i32.to_le_bytes()].concat()).unwrap();
+            assert_eq!(battery.interrupt(), charger, "{kind} {code}");
+        }
+        assert_eq!(battery.power_at_once(), Some(true));
+        // A file that can't be read would wake the main loop all the time.
+        battery.irq = Some(File::open("/").unwrap());
+        assert!(battery.interrupt() && battery.irq.is_none());
+        assert!(battery.power_at_once().is_none() && !battery.interrupt());
+    }
+
+    #[test]
+    fn an_unreadable_charger_is_not_an_unplugged_one() {
+        let _firmware = testing::firmware();
+        let chip = ChargerChip::Bq25895(File::open("/dev/null").unwrap(), Default::default());
+        let mut battery = Battery { charger: Some(chip), power: Some(true), last_power: Some(true), ..Default::default() };
+        testing::state().sleep = Sleep::new(Some(0.0), None, 0.0);
+        assert!(testing::state().sleep.due(0.0));
+        battery.step((2, None), false, true);
+        assert_eq!((battery.power, battery.last_power), (None, Some(true)));
+        let st = testing::state();
+        assert_eq!(st.info.power, Power::None);
+        assert!(st.sleep.asleep(), "no news to wake the cells for");
+    }
+
+    #[test]
+    fn after_deep_sleep_the_reader_stays_awake_to_notice_an_empty_battery() {
+        let low = Some(0x02ff);
+        let (mut sleep, mut battery) = (Sleep::new(None, None, 0.0), Battery::default());
+        sleep.turn_off(0.0);
+        assert!(sleep.deep_due(1000.0));
+        sleep.back(1000.0);
+        assert!(!battery.empty.read(low, 0, 1001.0));
+        let due = battery.due();
+        assert!(!sleep.deep_due(due) && battery.empty.read(low, 0, due));
+    }
+
     /// Runs steps of 0.25 s: (until, power, usb).
     fn charger_cues(parts: &[(f64, Option<bool>, bool)]) -> Vec<(f64, Cue)> {
         let (mut c, mut now, mut cues) = (ChargerCue::default(), 0.0, Vec::new());
