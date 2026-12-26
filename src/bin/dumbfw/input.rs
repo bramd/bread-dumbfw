@@ -175,7 +175,11 @@ mod tests {
     const STICKS: &str = "/mnt/dumbfw-keymap.txt";
 
     fn event(kind: u16, code: u16, value: i32) -> sys::InputEvent {
-        sys::InputEvent { time: now(), kind, code, value }
+        at(now(), kind, code, value)
+    }
+
+    fn at(time: f64, kind: u16, code: u16, value: i32) -> sys::InputEvent {
+        sys::InputEvent { time, kind, code, value }
     }
 
     fn no_devices(home_known: bool) -> Input {
@@ -269,6 +273,26 @@ mod tests {
         button_events(&mut keys, &mut Real, down());
         no_devices(true).read_buttons(&mut keys, &mut Real, libc::POLLHUP);
         assert_eq!(keys.held(&mut Real, now() + 60.0), None);
+    }
+
+    /// Not from when a busy main loop got to it.
+    #[test]
+    fn holds_count_from_the_time_of_the_event() {
+        let _firmware = firmware();
+        let mut map = [0; KEYPAD_SCANS];
+        map[5] = HOME_CODE;
+        let (mut keys, _) = keys(&MODELS[0], &map, STICKS);
+        let t = now().floor() + 100.0;
+        button_events(&mut keys, &mut Real, vec![at(t, EV_KEY, KEY_POWER, 1), at(t + 2.0, EV_KEY, KEY_POWER, 0)]);
+        assert_eq!(keys.held(&mut Real, t + 2.0), Some(Held::PowerOff));
+        // A repeat doesn't start it again.
+        button_events(&mut keys, &mut Real, vec![at(t, EV_KEY, KEY_POWER, 1), at(t + 1.0, EV_KEY, KEY_POWER, 2)]);
+        assert_eq!((keys.held(&mut Real, t + 1.9), keys.held(&mut Real, t + 2.0)), (None, Some(Held::PowerOff)));
+        let mut input = no_devices(false);
+        input.keypad_events(&mut keys, &mut Real, vec![at(t, EV_MSC, MSC_SCAN, 0x85), at(t + 3.0, EV_MSC, MSC_SCAN, 5)]);
+        assert_eq!(keys.held(&mut Real, t + 3.0), Some(Held::Exit));
+        input.keypad_events(&mut keys, &mut Real, vec![at(t, EV_KEY, KEY_BRL_DOT8, 1)]);
+        assert!(!input.confirmed(t + 4.9) && input.confirmed(t + 5.0));
     }
 
     #[test]

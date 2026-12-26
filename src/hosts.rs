@@ -723,6 +723,72 @@ mod tests {
     }
 
     #[test]
+    fn pairing_the_same_device_again_replaces_its_key() {
+        let mut h = Hosts::default();
+        let new = LinkKey { value: [0xcd; 16], ..KEY };
+        for key in [KEY, new] {
+            h.start_pairing(0, 0.0);
+            assert!(h.paired(A, "PC", key));
+            h.set_device_connected(A, true, 50.0);
+            h.write(Slot(0), 0, &[1]);
+        }
+        assert!(h.keys == [(A.to_string(), new)] && Hosts::from_text(&h.to_text()).keys == h.keys);
+        // The connection it pairs over stays, with its braille.
+        h.start_pairing(0, 60.0);
+        assert!(h.paired(A, "PC", KEY));
+        assert_eq!((h.slot_of(A), h.connected(Slot(0)), h.cells()[0]), (Some(Slot(0)), true, 1));
+    }
+
+    #[test]
+    fn pairing_goes_on_when_the_old_device_leaves_or_unpairs() {
+        let mut h = Hosts::default();
+        h.start_pairing(3, 0.0);
+        assert!(h.paired(A, "PC", KEY));
+        h.select(Usb);
+        h.set_device_connected(A, true, 5.0);
+        h.start_pairing(3, 10.0);
+        h.set_device_connected(A, false, 11.0);
+        h.remove_device(A);
+        assert_eq!((h.active(), h.pairing_ends()), (Slot(3), 190.0));
+        assert!(h.to_text().contains("active usb") && !h.to_text().contains(A));
+        assert!(h.paired(A, "PC", KEY) && h.active_address() == Some(A));
+    }
+
+    #[test]
+    fn damaged_keys_are_skipped() {
+        let hex = "ab".repeat(16);
+        // The first two are 32 bytes too; `+1` is a number to Rust.
+        for key in ["+1".repeat(16) + " 7 0", "a\u{20ac}".repeat(8) + " 7 0", format!("{hex} 256 0"), format!("{hex} 7"), hex.clone(), String::new()] {
+            let h = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} {key}\n"));
+            assert_eq!((h.active_address(), h.keys().len(), h.slot_of(A)), (None, 0, Some(Slot(0))), "{key}");
+        }
+        let odd = Hosts::from_text(&format!("bt1 {} PC\n", "\u{e9}:".repeat(5) + "\u{e9}"));
+        assert!(odd.devices[0].is_none());
+    }
+
+    #[test]
+    fn the_fullest_file_fits() {
+        let mut h = Hosts::default();
+        for slot in 0..SLOTS {
+            h.start_pairing(slot, 0.0);
+            assert!(h.paired(&format!("00:00:5E:00:53:0{slot}"), &"\u{1f600}".repeat(100), LinkKey { kind: 255, pin_len: 255, ..KEY }));
+        }
+        let text = h.to_text();
+        assert!(text.len() as u64 <= FILE_MAX, "{}", text.len());
+        let back = Hosts::from_text(&text);
+        assert!(back.devices == h.devices && back.keys == h.keys && back.keys.len() == SLOTS);
+    }
+
+    #[test]
+    fn the_link_key_among_the_other_keys_of_stock() {
+        let other = |name: &str| format!("[{name}]\nKey={}\nType=9\n\n", "11".repeat(16));
+        let info = format!("[General]\nName=A=B\n\n{}[LinkKey]\nKey={}\nType=4\n\n[DeviceID]\nSource=1\n", other("IdentityResolvingKey") + &other("LongTermKey"), "AB".repeat(16));
+        assert!(bluez_key(&info) == Some(LinkKey { kind: 4, ..KEY }));
+        assert_eq!(ini_value(&info, "General", "Name"), Some("A=B"));
+        assert!(bluez_key(&other("LongTermKey")).is_none());
+    }
+
+    #[test]
     fn devices_that_connect_by_themselves() {
         let mut h = Hosts::default();
         const C: &str = "00:00:5E:00:53:0C";

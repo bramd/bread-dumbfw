@@ -222,6 +222,31 @@ mod tests {
         assert!(!saving.take_due(100.0) && !saving.unsaved());
     }
 
+    /// Here there is no partition to read or write.
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_saved_over_and_a_failing_save_shows_once() {
+        let _firmware = testing::firmware();
+        load();
+        state().bluetooth.on = Some(true);
+        select(Target::Slot(1), 0.0);
+        assert!(!state().saving.unsaved() && state().saving.due_at() == f64::INFINITY);
+        // Read well, but then writing fails.
+        state().saving = Saving::default();
+        select(Target::Slot(2), 0.0);
+        for shown in [messages::SLOTS_NOT_SAVED, "none"] {
+            state().notice("none");
+            state().saving.take_due(f64::INFINITY);
+            save();
+            assert_eq!(now_shown(), shown);
+            assert!(state().saving.unsaved() && state().saving.due_at() < f64::INFINITY);
+        }
+        // The file has it already: nothing to write.
+        let text = state().hosts.to_text();
+        state().saving.on_disk = Some(text);
+        save();
+        assert!(!state().saving.unsaved());
+    }
+
     #[test]
     fn choosing_a_connection() {
         let _firmware = testing::firmware();

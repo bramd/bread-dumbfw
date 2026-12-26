@@ -1188,6 +1188,25 @@ mod tests {
     }
 
     #[test]
+    fn home_switches_between_the_status_and_the_braille() {
+        let _firmware = testing::firmware();
+        testing::state().hosts.set_connected(Target::Usb, true);
+        // Also with a message on the cells, here details.
+        for (on_status, message) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut keys = Keys::default();
+            keys.map[1] = HOME_CODE;
+            testing::state().show(on_status);
+            if message {
+                testing::state().details(&["a".into()]);
+            }
+            keys.handle_scan(&mut Real, 1, true, 0.0);
+            keys.handle_scan(&mut Real, 1, false, 0.1);
+            let st = testing::state();
+            assert_eq!((st.on_status, st.message.is_none()), (!on_status, true));
+        }
+    }
+
+    #[test]
     fn the_main_loop_wakes_for_each_timer_and_no_old_one() {
         let _firmware = testing::firmware();
         let start = now();

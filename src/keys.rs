@@ -508,8 +508,8 @@ mod tests {
         fn select(&mut self, target: Target, settle: bool) {
             self.did.push(format!("select {} {settle}", target.name()));
         }
-        fn step(&mut self, _: bool) -> Target {
-            Target::Usb
+        fn step(&mut self, up: bool) -> Target {
+            if up { Target::Usb } else { Target::Slot(4) }
         }
         fn usb_connected(&mut self, _: bool) -> (bool, bool) {
             self.usb
@@ -795,23 +795,36 @@ mod tests {
     }
 
     /// Every order of five presses and releases, power among them, against the rules: the host
-    /// has exactly the keys that are down, none once a key of ours is, and after a wrong
-    /// combination, or a chord with a key left down, nothing happens until all are up.
+    /// has exactly the keys that are down, none once a key of ours is. The first release after
+    /// exactly a chord does what that is for, once. After a wrong combination, a chord with a
+    /// key left down, or a key that woke the cells or stopped a pairing, nothing happens until
+    /// all are up.
     #[test]
     fn every_order_keeps_to_the_rules() {
         const ALL: [usize; 10] = [ROUTING, DOT1, SPACE, SPACE2, COMMAND1, COMMAND2, HOME, VOLUME_UP, VOLUME_DOWN, POWER];
         let ours = |s: &usize| matches!(*s, HOME | VOLUME_UP | VOLUME_DOWN | POWER);
         let volume = |s: usize| matches!(s, VOLUME_UP | VOLUME_DOWN);
-        for n in 0..ALL.len().pow(5) {
-            let (mut k, mut fw) = (keys(), Fake::default());
-            let mut steps: Vec<usize> = (0..5).map(|i| ALL[n / ALL.len().pow(i) % ALL.len()]).collect();
-            let (mut held, mut blocked, mut at) = (Vec::<usize>::new(), false, 0);
+        let does = |held: &[usize]| match held {
+            [HOME] => Some("show true"),
+            [VOLUME_UP] => Some("select usb true"),
+            [VOLUME_DOWN] => Some("select bt5 true"),
+            [HOME, COMMAND1 | DOT1] => Some("select bt1 false"),
+            [HOME, COMMAND2] => Some("select bt2 false"),
+            [HOME, SPACE | SPACE2] => Some("perkins"),
+            [HOME, VOLUME_UP] | [VOLUME_UP, HOME] => Some("bluetooth true"),
+            [HOME, VOLUME_DOWN] | [VOLUME_DOWN, HOME] => Some("bluetooth false"),
+            _ => None,
+        };
+        let orders = [(5, false, false), (4, true, false), (4, false, true)];
+        for (count, asleep, pairing, n) in orders.into_iter().flat_map(|(c, a, p)| (0..ALL.len().pow(c)).map(move |n| (c, a, p, n))) {
+            let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
+            let mut steps: Vec<usize> = (0..count).map(|i| ALL[n / ALL.len().pow(i) % ALL.len()]).collect();
+            let (mut held, mut blocked, mut pressed, mut at) = (Vec::<usize>::new(), false, false, 0);
             while at < steps.len() {
                 let s = steps[at];
                 let down = !held.contains(&s);
-                let count = |fw: &Fake| fw.did.iter().filter(|d| *d != "release all" && *d != "cells off").count();
-                let done = count(&fw);
-                let was_blocked = blocked;
+                let expected = if !down && pressed && !blocked { does(&held) } else { None };
+                pressed = down;
                 if down {
                     held.push(s);
                     blocked |= held.iter().any(ours)
@@ -821,6 +834,7 @@ mod tests {
                             [one, HOME] => volume(one),
                             _ => false,
                         };
+                    blocked |= at == 0 && (asleep || pairing);
                 } else {
                     held.retain(|&h| h != s);
                     blocked |= s == HOME;
@@ -829,9 +843,8 @@ mod tests {
                 let host: Vec<u8> = if blocked || held.iter().any(ours) { vec![] } else { held.iter().map(|&h| k.map[h]).collect() };
                 let sorted = |mut v: Vec<u8>| { v.sort(); v };
                 assert_eq!(sorted(fw.host.clone()), sorted(host), "{:?}", &steps[..=at]);
-                if was_blocked {
-                    assert_eq!(count(&fw), done, "{:?}", &steps[..=at]);
-                }
+                fw.did.retain(|d| d != "release all" && d != "cells off");
+                assert_eq!(std::mem::take(&mut fw.did), Vec::from_iter(expected), "{:?}", &steps[..=at]);
                 blocked &= !held.is_empty();
                 at += 1;
                 if at == steps.len() {
@@ -1026,6 +1039,63 @@ mod tests {
             scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, time));
             assert_eq!(fw.did, [does], "{scans:?}");
         }
+    }
+
+    #[test]
+    fn a_hold_let_go_before_the_main_loop_looked_still_counts() {
+        for (scans, hold, does, asks) in [
+            (&[HOME, COMMAND1][..], HOLD, "pair 0", None),
+            (&[HOME, COMMAND6], HOLD, "empty", None),
+            (&[VOLUME_UP], HOLD, "sound true", None),
+            (&[HOME, VOLUME_UP], HOLD, "", Some(Held::Upgrade)),
+            (&[HOME], EXIT_HOLD, "", Some(Held::Exit)),
+        ] {
+            let (mut k, mut fw) = (keys(), Fake::default());
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
+            scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, 1.0 + hold));
+            assert_eq!((fw.did.concat().as_str(), k.held(&mut fw, 9.0), k.held(&mut fw, 9.0)), (does, asks, None), "{scans:?}");
+        }
+    }
+
+    #[test]
+    fn keys_that_wake_or_stop_pairing_start_no_hold_but_the_exit() {
+        for (asleep, pairing) in [(true, false), (false, true)] {
+            for scans in [&[VOLUME_UP][..], &[VOLUME_DOWN], &[HOME, COMMAND1], &[HOME, COMMAND6], &[HOME, VOLUME_UP], &[FN, DIGIT1], &[FN, BACKSPACE]] {
+                let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
+                scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
+                assert_eq!(k.held(&mut fw, 60.0), None, "{scans:?}");
+                scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, 61.0));
+                assert!(fw.did.is_empty() && fw.saw.is_empty(), "{scans:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lost_buttons_leave_the_keypads_keys_alone() {
+        let (mut k, mut fw) = (keys(), Fake::default());
+        key(&mut k, &mut fw, DOT1, true, 0.0);
+        k.forget_buttons();
+        assert_eq!((&fw.host[..], fw.did.len()), (&[2][..], 0));
+        key(&mut k, &mut fw, DOT1, false, 0.1);
+        assert!(fw.host.is_empty());
+        // Volume took the dot from the host: it stays blocked until it is up.
+        key(&mut k, &mut fw, DOT1, true, 1.0);
+        key(&mut k, &mut fw, VOLUME_UP, true, 1.1);
+        k.forget_buttons();
+        key(&mut k, &mut fw, ROUTING, true, 1.2);
+        assert!(fw.host.is_empty());
+        key(&mut k, &mut fw, ROUTING, false, 1.3);
+        key(&mut k, &mut fw, DOT1, false, 1.4);
+        key(&mut k, &mut fw, DOT1, true, 1.5);
+        assert_eq!(fw.host, [2]);
+        key(&mut k, &mut fw, DOT1, false, 1.6);
+        // Nor does it end a chord of the keypad.
+        key(&mut k, &mut fw, HOME, true, 2.0);
+        key(&mut k, &mut fw, COMMAND1, true, 2.0);
+        fw.did.clear();
+        k.forget_buttons();
+        k.held(&mut fw, 2.0 + HOLD);
+        assert_eq!(fw.did, ["pair 0"]);
     }
 
     #[test]
