@@ -525,7 +525,8 @@ the same stick.
   - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
     over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits
     0.6 s first: `fix_hci_h5` in `scripts/fetch.sh` makes that 0.25 s, as the chip answers
-    132 ms after it goes on (100 starts on a Mantis).
+    132 ms after it goes on (100 starts on a Mantis). It also drops unsent bytes when
+    Bluetooth goes off, as closing the port could wait 30 s for them.
   - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
   - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
     Bluetooth works without it.
@@ -577,8 +578,8 @@ the same stick.
     are logged once a minute at most, with a count. If the management socket keeps failing,
     the service stops and says so.
   - **Two devices at full speed.** A second link made braille on the first half as fast (a
-    write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS and flow
-    specification, best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
+    write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS,
+    best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
     report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
     show the chip polls every 10 ms whatever is asked. Leading every link (below) doesn't change
     the speed.

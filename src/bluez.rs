@@ -326,7 +326,6 @@ pub const LINK_QUALITY: u16 = 0x1403;
 pub const RSSI: u16 = 0x1405;
 pub const AFH_MAP: u16 = 0x1406;
 pub const QOS_SETUP: u16 = 0x0807;
-pub const FLOW_SPEC: u16 = 0x0810;
 pub const PACKET_TYPE: u16 = 0x040f;
 pub const READ_ADDRESS: u16 = 0x1009;
 /// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
@@ -347,26 +346,17 @@ impl LinkTuning {
     }
 
     /// Packets of one slot, so that a device can't take the radio for 3 ms at a time, and a turn
-    /// every `LATENCY_US`.
+    /// every `LATENCY_US`. No flow specification after it: the Realtek then never confirms the QoS.
     pub fn link(&self, handle: u16) {
         let h = handle.to_le_bytes();
         let t = ONE_SLOT.to_le_bytes();
         let _ = hci_command(&self.0, PACKET_TYPE, &[h[0], h[1], t[0], t[1]]);
-        let (service, rate, latency) = (1u8, TOKEN_RATE, LATENCY_US);
-        let mut qos = vec![h[0], h[1], 0, service];
-        qos.extend(rate.to_le_bytes());
+        let mut qos = vec![h[0], h[1], 0, 1]; // best effort
+        qos.extend(TOKEN_RATE.to_le_bytes());
         qos.extend(0u32.to_le_bytes()); // peak: not given
-        qos.extend(latency.to_le_bytes());
+        qos.extend(LATENCY_US.to_le_bytes());
         qos.extend(u32::MAX.to_le_bytes()); // delay variation: don't care
         let _ = hci_command(&self.0, QOS_SETUP, &qos);
-        for direction in [0u8, 1] {
-            let mut flow = vec![h[0], h[1], 0, direction, service];
-            flow.extend(rate.to_le_bytes());
-            flow.extend(0u32.to_le_bytes()); // bucket: none
-            flow.extend(0u32.to_le_bytes()); // peak: not given
-            flow.extend(latency.to_le_bytes());
-            let _ = hci_command(&self.0, FLOW_SPEC, &flow);
-        }
     }
 }
 
@@ -630,9 +620,7 @@ pub(crate) mod tests {
         LinkTuning(socket).link(11);
         assert_eq!(sent(&theirs), [1, 0x0f, 0x04, 4, 11, 0, 0x18, 0x33]);
         assert_eq!(sent(&theirs), [1, 0x07, 0x08, 20, 11, 0, 0, 1, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0xff, 0xff, 0xff, 0xff]);
-        for direction in [0, 1] {
-            assert_eq!(sent(&theirs), [1, 0x10, 0x08, 21, 11, 0, 0, direction, 1, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0]);
-        }
+        assert!(theirs.recv(&mut [0; 64]).is_err(), "nothing more");
     }
 
     #[test]

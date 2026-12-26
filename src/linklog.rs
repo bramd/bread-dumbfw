@@ -3,7 +3,7 @@
 //! Everything comes as text for the log; devices are known by their link's handle.
 
 use crate::btsnoop;
-use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, FLOW_SPEC, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, READ_ADDRESS, RSSI};
+use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, READ_ADDRESS, RSSI};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
@@ -91,7 +91,7 @@ impl LinkLog {
     /// packet we send, so only with the trace.
     pub fn filter(&self, sent: bool) -> io::Result<()> {
         let mut events = if sent { 1u64 << 0x13 } else { 0 };
-        for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x21, 0x2e, 0x30, 0x38] {
+        for e in [0x03, 0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x12, 0x14, 0x1a, 0x1b, 0x1d, 0x2e, 0x30, 0x38] {
             events |= 1 << e;
         }
         hear_events(&self.socket, events)
@@ -215,10 +215,6 @@ fn event(code: u8, p: &[u8]) -> Option<Note> {
             };
             link(h16(p, 1), format!("{what} (status {:02x})", p[0]))
         }
-        0x21 if len >= 22 => link(
-            h16(p, 1),
-            format!("flow {}: service {}, rate {}, bucket {}, peak {}, latency {} us (status {:02x})", if p[4] == 0 { "out" } else { "in" }, p[5], word(6), word(10), word(14), word(18), p[0]),
-        ),
         0x1a if len >= 1 => Some(Note::Chip { text: format!("buffer overflow, link type {}", p[0]), now: true }),
         0x1b if len >= 3 => link(h16(p, 0), format!("packets up to {} slots", p[2])),
         0x1d if len >= 5 => link(h16(p, 1), format!("packet types {:04x} (status {:02x})", h16(p, 3), p[0])),
@@ -238,7 +234,7 @@ fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
     if status != 0 {
         let ours = LINK_QUESTIONS.contains(&op)
             || CHIP_QUESTIONS.contains(&op)
-            || matches!(op, TX_POWER | QOS_SETUP | FLOW_SPEC | PACKET_TYPE | WRITE_PAGE_SCAN_ACTIVITY);
+            || matches!(op, TX_POWER | QOS_SETUP | PACKET_TYPE | WRITE_PAGE_SCAN_ACTIVITY);
         return ours.then(|| Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
     }
     let len = r.len();
@@ -581,14 +577,6 @@ pub(crate) mod tests {
     fn events_read_the_spec_layouts() {
         // Mode Change: status, handle, mode 2 (sniff), interval 160 slots.
         assert_eq!(text(event(0x14, &[0, 1, 0, 2, 160, 0])), "asleep, wakes every 100 ms (status 00)");
-        // Flow Specification Complete: 22 bytes, latency at the end.
-        let mut flow = vec![0, 2, 0, 0, 1, 1];
-        flow.extend(8000u32.to_le_bytes());
-        flow.extend(0u32.to_le_bytes());
-        flow.extend(0u32.to_le_bytes());
-        flow.extend(10_000u32.to_le_bytes());
-        assert_eq!(text(event(0x21, &flow)), "flow in: service 1, rate 8000, bucket 0, peak 0, latency 10000 us (status 00)");
-        assert_eq!(text(event(0x21, &flow[..21])), "none");
         // Role Change: we lead.
         assert_eq!(text(event(0x12, &[0, 1, 2, 3, 4, 5, 6, 0])), "we lead now");
         assert_eq!(text(event(0x12, &[0, 1, 2, 3, 4, 5, 6, 1])), "it leads now");
