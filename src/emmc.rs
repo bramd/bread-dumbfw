@@ -6,6 +6,7 @@
 //! An upgrade fills and checks a new folder, then switches with one write of the bootloader's
 //! environment. U-Boot keeps that twice (`fw_env.config`), so a cut-off write leaves the old
 //! image in use. The old folder stays as a fallback until the next upgrade.
+use crate::messages::{self, Text};
 use crate::{run, say, sys};
 use std::fs;
 
@@ -257,11 +258,12 @@ fn own_fallback_lines(env: &dyn Fn(&str) -> Option<String>, active: Option<&str>
 }
 
 /// The one write that makes `new` the image booted: our variables, the new folder, the
-/// one it replaces as fallback, and a fresh count of tries.
+/// one it replaces as fallback, and a fresh count of tries. `dumbfwnew` is for `boot_lines`.
 fn switch_lines(env: &dyn Fn(&str) -> Option<String>, new: &str, active: Option<&str>) -> Vec<(String, String)> {
     let mut lines = script_changes(env);
     lines.push(("dumbfwdir".into(), new.into()));
     lines.push(("dumbfwold".into(), active.unwrap_or(new).into()));
+    lines.push(("dumbfwnew".into(), new.into()));
     lines.push(("dumbfwtries".into(), "0".into()));
     lines
 }
@@ -323,7 +325,7 @@ pub fn install(src: &str, feed: &dyn Fn()) -> Result<(), String> {
 
 /// What an uninstall writes: first stock's hook, then none of our variables.
 fn uninstall_lines() -> Vec<(String, String)> {
-    let ours = ENV_SCRIPT.into_iter().map(|(k, _)| k).filter(|k| *k != "testRecoveryButton").chain(["dumbfwdir", "dumbfwold", "dumbfwtries"]);
+    let ours = ENV_SCRIPT.into_iter().map(|(k, _)| k).filter(|k| *k != "testRecoveryButton").chain(["dumbfwdir", "dumbfwold", "dumbfwnew", "dumbfwtries"]);
     [("testRecoveryButton", STOCK_HOOK)].into_iter().chain(ours.map(|k| (k, ""))).map(|(k, v)| (k.into(), v.into())).collect()
 }
 
@@ -345,8 +347,8 @@ pub fn uninstall() -> Result<(), String> {
 
 /// What a good boot from `booted` writes: the tries back to 0, this firmware's own
 /// variables, and that folder as the active one. Also a line for the log if tries before it
-/// failed.
-fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>) {
+/// failed, and whether this is the fallback of a newer image that didn't start.
+fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(String, String)>, Option<String>, bool) {
     let mut lines = script_changes(env);
     let tries: u32 = env("dumbfwtries").and_then(|t| t.parse().ok()).unwrap_or(0);
     let mut news = (tries > 1).then(|| format!("emmc: failed tries before this one: {}; now on {booted}", tries - 1));
@@ -362,24 +364,32 @@ fn boot_lines(env: &dyn Fn(&str) -> Option<String>, booted: &str) -> (Vec<(Strin
     if env("dumbfwtries").as_deref() != Some("0") {
         lines.push(("dumbfwtries".into(), "0".into()));
     }
-    (lines, news)
+    // Told once: from now on `booted` counts as the newest.
+    let newer = env("dumbfwnew").is_some_and(|n| n != booted);
+    if newer {
+        lines.push(("dumbfwnew".into(), booted.into()));
+    }
+    // An older firmware upgrades without setting `dumbfwnew`: then `booted` is the new one, not the fallback.
+    (lines, news, newer && env("dumbfwold").as_deref() == Some(booted))
 }
 
-/// Called once our main loop runs: this boot counts as good. One environment write.
-pub fn boot_succeeded(cmdline: &str) {
+/// Called once our main loop runs: this boot counts as good. One environment write. Returns what
+/// the user should know.
+pub fn boot_succeeded(cmdline: &str) -> Option<Text> {
     let booted = booted_dir(cmdline);
-    let (lines, news) = boot_lines(&getenv, &booted);
+    let (lines, news, old) = boot_lines(&getenv, &booted);
     if let Some(news) = news {
         say(&news);
     }
-    if lines.is_empty() {
-        return;
+    if !lines.is_empty() {
+        let names = lines.iter().map(|l| l.0.as_str()).collect::<Vec<_>>().join(", ");
+        if let Err(e) = setenv(&lines) {
+            say!("emmc: booted {booted}, setting {names} failed: {e}");
+            return Some(messages::JOB_BOOT_SETUP_FAILED);
+        }
+        say!("emmc: booted {booted}, set {names}");
     }
-    let names: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
-    match setenv(&lines) {
-        Ok(()) => say!("emmc: booted {booted}, set {}", names.join(", ")),
-        Err(e) => say!("emmc: booted {booted}, setting {} failed: {e}", names.join(", ")),
-    }
+    old.then_some(messages::JOB_OLD_VERSION)
 }
 
 #[cfg(test)]
@@ -564,7 +574,7 @@ mod tests {
         assert_eq!(active.as_deref(), Some("dumbfw-11111111"));
         let lines = switch_lines(&env, "dumbfw-22222222", active.as_deref());
         let set = by_name(&lines);
-        assert_eq!(set.len(), 3, "our variables are already right: {lines:?}");
+        assert_eq!(set.len(), 4, "our variables are already right: {lines:?}");
         assert_eq!(set["dumbfwdir"], "dumbfw-22222222");
         assert_eq!(set["dumbfwold"], "dumbfw-11111111");
         assert_eq!(set["dumbfwtries"], "0");
@@ -604,7 +614,7 @@ mod tests {
         let set = by_name(&lines);
         assert_eq!(set["testRecoveryButton"], OUR_HOOK);
         assert_eq!(set["dumbfwold"], "dumbfw-22222222", "never empty: its tries would load from the root");
-        assert_eq!(lines.len(), ENV_SCRIPT.len() + 3);
+        assert_eq!(lines.len(), ENV_SCRIPT.len() + 4);
     }
 
     #[test]
@@ -612,7 +622,7 @@ mod tests {
         let env = env_of(&[("testRecoveryButton", OUR_HOOK), ("dumbfwload", "fatload mmc 0:2 0x21000000 dumbfw/${dtb_name}"), ("dumbfwtries", "0")]);
         assert_eq!(active_dir(&env).as_deref(), Some("dumbfw"));
         // Its first boot of this firmware: our variables, and its folder named.
-        let (lines, news) = boot_lines(&env, "dumbfw");
+        let (lines, news, _) = boot_lines(&env, "dumbfw");
         let set = by_name(&lines);
         assert_eq!(news, None);
         assert_eq!(set["dumbfwdir"], "dumbfw");
@@ -624,7 +634,7 @@ mod tests {
     #[test]
     fn a_good_boot_resets_the_tries_and_nothing_else() {
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "1")]));
-        let (lines, news) = boot_lines(&env, "dumbfw-22222222");
+        let (lines, news, _) = boot_lines(&env, "dumbfw-22222222");
         assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
         assert_eq!(news, None);
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "2")]));
@@ -637,7 +647,7 @@ mod tests {
     fn a_boot_of_the_fallback_is_logged_and_it_stays_active() {
         // U-Boot saved the switch itself.
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
-        let (lines, news) = boot_lines(&env, "dumbfw-11111111");
+        let (lines, news, _) = boot_lines(&env, "dumbfw-11111111");
         assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
         assert_eq!(news.as_deref(), Some("emmc: failed tries before this one: 2; now on dumbfw-11111111"));
     }
@@ -665,12 +675,12 @@ mod tests {
             self.run("testDumbfw").expect("a script that ends must start stock")
         }
 
-        /// What our firmware does once it runs: the line it logs.
-        fn good_boot(&mut self, folder: &str) -> Option<String> {
+        /// What our firmware does once it runs: the line it logs, and whether it is the fallback.
+        fn good_boot(&mut self, folder: &str) -> (Option<String>, bool) {
             let saved = self.saved.clone();
-            let (lines, news) = boot_lines(&|k| saved.get(k).cloned(), folder);
+            let (lines, news, old) = boot_lines(&|k| saved.get(k).cloned(), folder);
             self.saved.extend(lines);
-            news
+            (news, old)
         }
 
         fn run(&mut self, name: &str) -> Option<String> {
@@ -735,11 +745,11 @@ mod tests {
                 let started = uboot.power_on();
                 assert_eq!(started, *start, "loads {loads:?}, good {good:?}");
                 if good.contains(&started.as_str()) {
-                    news.extend(uboot.good_boot(&started));
+                    news.extend(Some(uboot.good_boot(&started)).filter(|n| *n != (None, false)));
                     assert_eq!((&uboot.saved["dumbfwdir"], uboot.saved["dumbfwtries"].as_str()), (&started, "0"));
                 }
             }
-            let line = failed.map(|n| format!("emmc: failed tries before this one: {n}; now on {OLD}"));
+            let line = failed.map(|n| (Some(format!("emmc: failed tries before this one: {n}; now on {OLD}")), true));
             assert_eq!(news, Vec::from_iter(line));
         }
         // It hangs only once.
@@ -750,9 +760,37 @@ mod tests {
     }
 
     #[test]
+    fn the_fallback_is_told_once_after_each_upgrade() {
+        const OLD: &str = "dumbfw-11111111";
+        let fail = |uboot: &mut UBoot, times| (0..times).for_each(|_| drop(uboot.power_on()));
+        let good = |uboot: &mut UBoot| {
+            let started = uboot.power_on();
+            let old = uboot.good_boot(&started).1;
+            (started, old)
+        };
+        let mut uboot = UBoot::installed("dumbfw-22222222", OLD, &[OLD, "dumbfw-22222222", "dumbfw-33333333"]);
+        fail(&mut uboot, 1);
+        assert_eq!(good(&mut uboot), ("dumbfw-22222222".into(), false), "a try that failed, no fallback");
+        fail(&mut uboot, 2);
+        assert_eq!(good(&mut uboot), (OLD.into(), true));
+        fail(&mut uboot, 1);
+        assert_eq!(good(&mut uboot), (OLD.into(), false), "told already");
+        // The next upgrade, also by a firmware that doesn't know `dumbfwnew`.
+        for knows in [true, false] {
+            let mut uboot = UBoot { saved: uboot.saved.clone(), ram: HashMap::new(), loads: uboot.loads.clone() };
+            let saved = uboot.saved.clone();
+            let lines = switch_lines(&|k| saved.get(k).cloned(), "dumbfw-33333333", Some(OLD));
+            uboot.saved.extend(lines.into_iter().filter(|(k, _)| knows || k != "dumbfwnew"));
+            assert_eq!(good(&mut uboot), ("dumbfw-33333333".into(), false));
+            fail(&mut uboot, 2);
+            assert_eq!(good(&mut uboot), (OLD.into(), true));
+        }
+    }
+
+    #[test]
     fn a_boot_from_another_folder_than_the_active_one_makes_it_active() {
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "1")]));
-        let (lines, news) = boot_lines(&env, "dumbfw-11111111");
+        let (lines, news, _) = boot_lines(&env, "dumbfw-11111111");
         let set = by_name(&lines);
         assert_eq!(set["dumbfwdir"], "dumbfw-11111111");
         assert_eq!(set["dumbfwold"], "dumbfw-11111111");
@@ -763,7 +801,7 @@ mod tests {
     #[test]
     fn a_new_firmware_writes_its_own_variables_at_boot() {
         let env = env_of(&[("testRecoveryButton", OUR_HOOK), ("dumbfwdir", "dumbfw-22222222"), ("dumbfwtries", "1"), ("dumbfwvibrate", "gpio set 59; sleep 0.5; gpio clear 59")]);
-        let (lines, _) = boot_lines(&env, "dumbfw-22222222");
+        let (lines, ..) = boot_lines(&env, "dumbfw-22222222");
         let set = by_name(&lines);
         assert_eq!(set["dumbfwvibrate"], VIBRATE);
         assert!(set.contains_key("testDumbfw") && set.contains_key("bootToDumbfw"));

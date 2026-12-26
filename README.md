@@ -833,7 +833,9 @@ then on:
   installs it.
 - **If dumbfw fails to start** twice in a row, the image before it is started, then stock:
   four tries in all. A missing or unreadable image takes one try. U-Boot saves the switch
-  to the older image itself, so that one stays in use; the log counts the failed tries.
+  to the older image itself, so that one stays in use: `old version started`. The log
+  counts the failed tries. `boot setup failed`: the count was not reset, so later starts
+  can fall back too.
 - **Uninstalling:** `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`,
   removes the variables and deletes the image folders.
 
@@ -845,9 +847,9 @@ Installing and upgrading go the same way:
    (`mmc 0:2`, stock's files untouched): `dumbfw-` with the first 8 hex digits of its
    `SHA256SUMS`'s SHA-256. It is checked after a remount, so the eMMC itself is read.
 4. One write of the U-Boot environment switches over: `dumbfwdir` to the new folder,
-   `dumbfwold` to the one before it, `dumbfwtries` to 0. U-Boot keeps its environment twice
-   and uses the newest whole copy, so a power cut leaves either the old image or the new
-   one, never a mix. The image before stays as fallback until the next upgrade.
+   `dumbfwold` to the one before it, `dumbfwnew` to the new one (to tell a fallback by),
+   `dumbfwtries` to 0. U-Boot keeps its environment twice and uses the newest whole copy, so
+   a power cut leaves either the old image or the new one, never a mix. The image before stays as fallback until the next upgrade.
 
 What it writes: the image folders, and the U-Boot variables in `src/emmc.rs`: new ones,
 and the else branch of `testRecoveryButton` changed from `run bootToOSNormal` to

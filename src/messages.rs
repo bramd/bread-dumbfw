@@ -117,6 +117,8 @@ messages! { Group::Job;
     JOB_NO_STICK = "no stick";
     JOB_NO_FIRMWARE = "no firmware";
     JOB_ONLY_ON_BI40X = "only on BI 40X";
+    JOB_OLD_VERSION = "old version started";
+    JOB_BOOT_SETUP_FAILED = "boot setup failed";
     JOB_SLEEP_TEST_OK = "sleep test ok";
     JOB_SLEEP_TEST_FAILED = "sleep test failed";
     JOB_POWER_TEST_STARTED = "power test started";

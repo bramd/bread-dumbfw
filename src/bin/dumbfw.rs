@@ -710,7 +710,11 @@ fn main() {
     *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
     if from_emmc {
-        std::thread::spawn(move || emmc::boot_succeeded(&cmdline));
+        std::thread::spawn(move || {
+            if let Some(text) = emmc::boot_succeeded(&cmdline) {
+                notice(text);
+            }
+        });
     }
     let mut idle = dumbfw::idle::Idle::new(now());
     let mut last_wanted = None;
