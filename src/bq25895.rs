@@ -269,6 +269,9 @@ impl Control {
                     }
                     if have != input_code(ma) {
                         let how = self.raise(chip, v, ma);
+                        if !how.is_empty() {
+                            self.target = from; // tried again
+                        }
                         log.push(format!("charger: USB-C offers {ma} mA: input limit {} -> {ma} mA{how}", input_ma(v)));
                     }
                 }
@@ -755,6 +758,16 @@ mod tests {
         assert_eq!(input_ma(chip.regs[0]), 1500);
         c.step(&mut chip, 1.0, (2, Some(0x00)), false, false);
         assert_eq!(input_ma(chip.regs[0]), 500);
+        // Nor when it is the lower of the two.
+        let mut c = Control::default();
+        chip.regs[0] = 0x40 | 63;
+        c.step(&mut chip, 0.0, (2, Some(0x30)), false, false);
+        chip.read_only = true;
+        c.step(&mut chip, 0.5, (2, Some(0x10)), false, false);
+        c.step(&mut chip, 0.6, (2, Some(0x10)), false, false);
+        chip.read_only = false;
+        c.step(&mut chip, 1.0, (2, Some(0x00)), false, false);
+        assert_eq!(chip.regs[0] & IINLIM, 63);
         // Its own limit and another offer seen in the same step.
         let mut c = Control::default();
         chip.regs[0] = 0x40 | 63;

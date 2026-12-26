@@ -73,6 +73,9 @@ impl Tusb320 {
                 // Twice if need be: while they are off, no cable attaches.
                 let r = self.set_terminations(true).or_else(|_| self.set_terminations(true));
                 say!("USB-C: host, taking back the cable for the device-only mode: {r:?}");
+                if r.is_err() {
+                    mode.letting_go = Some(f64::NEG_INFINITY); // again at the next look
+                }
             }
         }
     }
@@ -349,6 +352,10 @@ mod tests {
         assert_eq!(d.step(1.5, 0, None), Step::Nothing);
         assert_eq!(d.due(), 1.5 + SOON);
         assert_eq!(d.step(2.0, 0, None), Step::Reconnect);
+        // Taking it back failed: once more at the next look, whatever that finds.
+        d.letting_go = Some(f64::NEG_INFINITY);
+        assert_eq!(d.step(60.0, 0, Some(0x10)), Step::Reconnect);
+        assert_eq!(d.step(61.0, 0, Some(0x10)), Step::Nothing);
     }
 
     #[test]
