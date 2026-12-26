@@ -713,6 +713,7 @@ static void phone_test(int buttons)
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
     check(shows(PC, 5000), "stopped: still the old device", NULL);
+    lseek(log, 0, SEEK_END); /* the link ended before too */
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone2");

@@ -12,7 +12,7 @@
  * link times out; COME, it calls, which only works while the reader has page scan on;
  * FORGET, it drops its key for the reader; UNPLUG, it ends the pairing. With a 2 after it,
  * the second phone.
- * Usage: fakechip POWER_VALUE_FILE [dead] */
+ * Usage: fakechip POWER_VALUE_FILE [dead|hang] */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/ioctl.h>
