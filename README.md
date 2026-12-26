@@ -283,7 +283,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      a slot can also call the reader.
    - When a device ends the connection, the reader waits until you press one of those keys
      or change slots: calling could wake a PC that just went to sleep. After a timeout (out of range) it calls the
-     device back on its own at once, in the same series, also in the background.
+     device back on its own at once, with a series like that, also in the background.
    - A device that has removed the reader is removed from its slot (`bt2 unpaired by
      host`). Another failed link key check shows `bt2 key check failed`, and then the reader
      waits as above.

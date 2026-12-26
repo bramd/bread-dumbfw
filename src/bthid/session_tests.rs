@@ -272,6 +272,11 @@ impl World {
         std::iter::from_fn(|| self.kernel.recv(&mut p).ok().map(|n| (u16::from_le_bytes([p[0], p[1]]), p[6..n].to_vec()))).collect()
     }
 
+    /// The same without what came with them.
+    fn opcodes(&self) -> Vec<u16> {
+        self.commands().iter().map(|c| c.0).collect()
+    }
+
     /// An event of the chip, and what the session does with it.
     fn chip_says(&mut self, event: u8, data: &[u8]) {
         self.chip.send(&[&[4, event, data.len() as u8], data].concat()).unwrap();
@@ -302,11 +307,6 @@ impl World {
         let channels = (self.control.connect(address), self.interrupt.connect(address));
         self.session.accept();
         channels
-    }
-
-    /// The same without what came with them.
-    fn opcodes(&self) -> Vec<u16> {
-        self.commands().iter().map(|c| c.0).collect()
     }
 
     /// Serves each channel once, as the thread's loop does.

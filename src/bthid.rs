@@ -294,10 +294,6 @@ impl Calls {
         Calls { address: address.into(), made: 0, next: now, lost: false, said: false }
     }
 
-    fn after_loss(address: &str, now: Instant) -> Calls {
-        Calls { lost: true, ..Calls::at_once(address, now) }
-    }
-
     fn over(&self) -> bool {
         self.made == TRIES
     }
@@ -640,7 +636,7 @@ impl Session {
             return;
         }
         let (clients, reader, target) = (&self.clients, &self.reader, self.target.as_deref());
-        let Some(c) = self.calls.iter_mut().find(|c| !c.over() && now >= c.next && !clients.iter().any(|k| k.address == c.address)) else { return };
+        let Some(c) = self.calls.iter_mut().find(|c| now >= c.next && !clients.iter().any(|k| k.address == c.address)) else { return };
         c.tried(now);
         // Another slot's device only while there is room: it may not push one in use away.
         // Then the try counts as made.
@@ -906,7 +902,7 @@ impl Session {
                             const TIMEOUT: u8 = 0x08;
                             const LMP_TIMEOUT: u8 = 0x22;
                             if matches!(reason, TIMEOUT | LMP_TIMEOUT) {
-                                self.call(Calls::after_loss(&address, Instant::now()));
+                                self.call(Calls { lost: true, ..Calls::at_once(&address, Instant::now()) });
                             }
                         }
                         None => say_seldom!("bluetooth: a link not ours ended, reason {}", linklog::why(reason)),
@@ -1318,9 +1314,7 @@ mod tests {
     #[test]
     fn calls_twice_in_a_row_then_with_growing_pauses_then_stops() {
         let start = Instant::now();
-        let pauses = [0, 5120, 15360, 30720, 51200, 76800];
-        assert_eq!(tries(Calls::at_once("a", start), start), pauses);
-        assert_eq!(tries(Calls::after_loss("a", start), start), pauses);
+        assert_eq!(tries(Calls::at_once("a", start), start), [0, 5120, 15360, 30720, 51200, 76800]);
     }
 
     #[test]
