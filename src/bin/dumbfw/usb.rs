@@ -27,6 +27,12 @@ impl Shared {
         }
     }
 
+    /// A new connection is awake. Returns whether the PC was known already.
+    pub(super) fn note_usb_connected(&mut self) -> bool {
+        self.usb_asleep = false;
+        self.hosts.connected(Target::Usb)
+    }
+
     pub(super) fn note_usb_asleep(&mut self, asleep: bool) {
         if std::mem::replace(&mut self.usb_asleep, asleep) != asleep {
             say_seldom!("usb: bus {}", if asleep { "suspended" } else { "resumed" });
@@ -391,6 +397,12 @@ mod tests {
         assert!(keyboard.try_recv().is_err());
         st.note_usb_asleep(false);
         assert_eq!(keyboard.try_iter().last().unwrap()[2], 0);
+        // Unplugged while asleep: the next connection gets keys at once.
+        st.note_usb_asleep(true);
+        st.note_usb_connected();
+        st.count_key(A, true);
+        assert_eq!(keyboard.try_iter().last().unwrap()[2], 4);
+        st.count_key(A, false);
         // What is held for a slot is not for the PC.
         testing::pair_two(&mut st);
         st.pressed[usize::from(A)] = 1;

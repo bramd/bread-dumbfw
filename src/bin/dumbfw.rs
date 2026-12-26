@@ -343,6 +343,11 @@ const MINUTE: f64 = 60.0;
 /// leave room for two missed.
 const HOUSEKEEPING: f64 = dumbfw::BEAT;
 
+/// How long to wait in poll: rounded up, or it would wake too early again and again.
+fn wait_ms(seconds: f64, busy: bool) -> libc::c_int {
+    (seconds * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 }) as libc::c_int
+}
+
 fn feed_watchdog() {
     if let Some(w) = WATCHDOG.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         let _ = w.write_all(b"\0");
@@ -752,8 +757,7 @@ fn main() {
         let battery_due = battery.due();
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
         let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, tests.due(now())].into_iter().fold(f64::INFINITY, f64::min);
-        let wait = ((next - now()) * 1000.0).ceil().clamp(0.0, if busy { 250.0 } else { HOUSEKEEPING * 1000.0 });
-        unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait as libc::c_int) };
+        unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait_ms(next - now(), busy)) };
         let timed = now() >= next;
         let woken = p[0].revents & libc::POLLIN != 0;
         if woken {
@@ -775,11 +779,7 @@ fn main() {
             match event {
                 usb::Event::Connected => {
                     say("usb connected");
-                    let known = {
-                        let mut st = fw().state.lock().unwrap();
-                        st.usb_asleep = false;
-                        st.hosts.connected(Target::Usb)
-                    };
+                    let known = fw().state.lock().unwrap().note_usb_connected();
                     if !known {
                         keys.set_usb(&mut Real, true);
                     }
@@ -1039,6 +1039,13 @@ mod tests {
     use super::*;
     use hid::{REP_KEYBOARD, REP_MEDIA};
     use messages::Group;
+
+    #[test]
+    fn waits_never_too_short_nor_past_the_watchdog() {
+        assert_eq!([-5.0, 0.0, 0.0001, 0.1].map(|s| wait_ms(s, false)), [0, 0, 1, 100]);
+        assert_eq!([0.1, 0.3, f64::INFINITY].map(|s| wait_ms(s, true)), [100, 250, 250]);
+        assert_eq!(wait_ms(f64::INFINITY, false), 10_000);
+    }
 
     /// What goes to the hosts for a key: only the report that it changes.
     #[test]
