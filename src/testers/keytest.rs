@@ -182,7 +182,7 @@ impl Tester {
     /// Routing keys: pressed left to right, one new scan code per cell, until all
     /// cells are done or 20 s pass without a key. The skip key skips the whole run.
     fn ask_routing(&mut self) {
-        show(&format!("routing left to right {} skips", self.skip_name));
+        show(&format!("routing {} skips", self.skip_name));
         let mut done = 0;
         while done < cells() {
             let Some(scan) = self.next_press(PROMPT_MS) else { break };
@@ -456,6 +456,7 @@ fn main() {
                 }
                 None => {
                     let _ = writeln!(t.log, "prompt {skip_name}: no key (timeout)");
+                    t.partial = true;
                 }
             }
             show_for(&format!("{skip_name} skips a key"), 2500);
@@ -482,7 +483,7 @@ fn main() {
             t.free_run();
             let written = t.write_keymap();
             let _ = writeln!(t.log, "prompts skipped with {skip_name}: {}", t.skipped);
-            if !written || t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
+            if !written || t.skip_scan.is_none() || t.events_dropped > 0 || (t.routing_recorded != cells() && !t.routing_skipped) {
                 show_for("warning see log", 4000);
             }
             log = std::mem::take(&mut t.log);
