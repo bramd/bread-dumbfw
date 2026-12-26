@@ -1254,6 +1254,15 @@ static void hang_test(void)
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "hanging chip: back to the braille display");
 }
 
+/* No USB controller: the start goes on, and keys and messages work. */
+static void no_usb_test(void)
+{
+    check_says("usb failed, log saved", 60000);
+    sleep_ms(6000); /* Bluetooth starts */
+    tap(KEYBOARD_KEY, 50);
+    check_says("perkins on", 5000);
+}
+
 static int has_arg(int argc, char **argv, const char *name)
 {
     for (int i = 1; i < argc; i++)
@@ -1370,6 +1379,10 @@ int main(int argc, char **argv)
         pause();
     if (has_arg(argc, argv, "--slots")) {
         slots_test(buttons);
+        goto done;
+    }
+    if (has_arg(argc, argv, "--no-usb")) {
+        no_usb_test();
         goto done;
     }
     int switches = has_arg(argc, argv, "--switches");

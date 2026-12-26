@@ -673,10 +673,7 @@ fn main() {
         stick::unmount();
     }
 
-    let Some(ep0) = usb::start(model, braille_reports, keyboard_reports, media_reports) else {
-        notice(messages::STAY_USB_FAILED);
-        dumbfw::stop_here();
-    };
+    let ep0 = usb::start(model, braille_reports, keyboard_reports, media_reports);
     let mut cable = cable::Cable::open(is_reader && model.is_bi40x());
     if is_reader && model.is_bi40x() {
         shutdown::quiet_ds1337();
@@ -693,9 +690,12 @@ fn main() {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
     }
-    let usb_events = usb::serve(ep0); // braille goes to the slots just loaded
+    let usb_events = ep0.map(usb::serve); // braille goes to the slots just loaded
     if have_stick {
         notice(stick::log_message(log_saved));
+    }
+    if usb_events.is_none() {
+        notice(messages::CONN_USB_FAILED); // the rest works without
     }
 
     let mut usb_link = usb::Link::default();
@@ -709,7 +709,8 @@ fn main() {
     say(if watchdog.is_some() { "watchdog on" } else { "no watchdog" });
     *WATCHDOG.lock().unwrap() = watchdog;
     let fd = |f: &Option<File>| f.as_ref().map_or(-1, |f| f.as_raw_fd());
-    if from_emmc {
+    // Without USB it is no good boot: an image that broke it makes way for the one before.
+    if from_emmc && usb_events.is_some() {
         std::thread::spawn(move || {
             if let Some(text) = emmc::boot_succeeded(&cmdline) {
                 notice(text);
@@ -766,7 +767,7 @@ fn main() {
         if minute {
             next_minute = dumbfw::next_beat(now(), MINUTE);
         }
-        for event in usb_events.try_iter() {
+        for event in usb_events.iter().flat_map(|e| e.try_iter()) {
             match event {
                 usb::Event::Connected => {
                     say("usb connected");

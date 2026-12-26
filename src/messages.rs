@@ -69,6 +69,7 @@ messages! { Group::Conn;
     CONN_USB = "usb";
     CONN_DEVICE = "{slot}: {device}";
     CONN_NO_HOST = "no host";
+    CONN_USB_FAILED = "usb failed";
     // The protocol, until a screen reader sends anything.
     CONN_UNKNOWN = "unknown";
     CONN_HUMANWARE = "humanware";
@@ -132,7 +133,6 @@ messages! { Group::Stay;
     STAY_REBOOTING = "rebooting";
     STAY_POWER_OFF = "power off";
     STAY_BATTERY_EMPTY = "battery empty";
-    STAY_USB_FAILED = "usb failed";
     STAY_NO_KEYS = "no keys";
     STAY_INSTALLING = "installing";
     STAY_REMOVING = "removing";

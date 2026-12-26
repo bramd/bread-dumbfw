@@ -13,13 +13,14 @@
 # 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
 # 10. Deep sleep, and what wakes it or holds it off.
 # 11. The charger, the USB-C port and an empty battery.
+# 12. No USB controller: the rest works.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts, autooff, power, hang, deep-sleep or charging; without one, all in turn. Each case
-# has a folder of its own, so they can run side by side.
+# powercuts, autooff, power, hang, no-usb, deep-sleep or charging; without one, all in turn.
+# Each case has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts autooff power hang deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots failures powercuts autooff power hang no-usb deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -228,6 +229,17 @@ run 'hang radio.hang=1' $with_profile
 want 'fakechip: power on' "$log"
 want 'dumbfw: settings: saved' "$log"
 if grep -q 'bluetooth: on after\|bluetooth: attempt' "$log"; then bad "the chip did not hang"; fi
+;;
+
+no-usb)
+echo "== no USB controller"
+make_tree
+make_profile
+make_stick
+run 'no-usb dummy_hcd.num=0' $with_profile
+want 'dumbfw: no USB device controller' "$log"
+want 'dumbfw: bluetooth: on after' "$log"
+want 'dumbfw: settings: saved' "$log"
 ;;
 
 powercuts)

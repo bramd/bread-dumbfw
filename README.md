@@ -100,6 +100,7 @@ everything in CI, without privileges or KVM.
     reader, its slot is emptied. Windows may
     behave differently.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
+  - Without a USB controller, the cells show `usb failed` and the rest works.
   - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
     setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
@@ -831,8 +832,8 @@ then on:
   starts the new image. Without a stick: `no stick`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.
-- **If dumbfw fails to start** twice in a row, the image before it is started, then stock:
-  four tries in all. A missing or unreadable image takes one try. U-Boot saves the switch
+- **If dumbfw fails to start**, or to set up USB, twice in a row, the image before it is
+  started, then stock: four tries in all. A missing or unreadable image takes one try. U-Boot saves the switch
   to the older image itself, so that one stays in use: `old version started`. The log
   counts the failed tries. `boot setup failed`: the count was not reset, so later starts
   can fall back too.
