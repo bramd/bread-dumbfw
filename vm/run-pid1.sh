@@ -4,7 +4,8 @@
 # 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
 #    so it must come out byte for byte the same.
 # 3. Switching the keyboard and Bluetooth, saved in stock's file.
-# 4. Bluetooth slots, pairing and the remembered connection, with two simulated phones.
+# 4. Bluetooth slots and the keys for them. Pairing and the remembered connection, with two
+#    simulated phones, is phones.
 # 5. A dead chip and a damaged profile partition: nothing is written.
 # 6. The power failing while settings are saved.
 # 7. Switching off after a while without activity, with a PC connected.
@@ -14,13 +15,13 @@
 # 10. Deep sleep, and what wakes it or holds it off.
 # 11. The charger, the USB-C port and an empty battery.
 # 12. No USB controller: the rest works.
-# Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, failures,
-# powercuts, autooff, power, hang, no-usb, deep-sleep or charging; without one, all in turn.
+# Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, phones,
+# failures, powercuts, autooff, power, hang, no-usb, deep-sleep or charging; without one, all in turn.
 # Each case has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots failures powercuts autooff power hang no-usb deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots phones failures powercuts autooff power hang no-usb deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -104,6 +105,18 @@ cat >"$tree/userprofile/userTime.xml" <<'XML'
 XML
 }
 
+# Two remembered devices, never seen.
+make_slots() {
+    printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$tree/userprofile/dumbfw-slots.txt"
+}
+saved_slots() {
+    debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
+    printf "$1" | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
+}
+no_names() {
+    if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7{8}|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
+}
+
 case $CASE in
 plain)
 echo "== no profile partition"
@@ -168,23 +181,39 @@ debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep dumbfw && bad "a t
 slots)
 echo "== slots"
 make_tree
-slots=$tree/userprofile/dumbfw-slots.txt
-printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$slots"
+make_slots
 # Stock's airplane mode keeps Bluetooth off at the start, until it is switched on.
 sed -i '/Airplane/s/false/true/' "$config"
 make_profile
 make_stick
-mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run slots $with_profile
-want 'dumbfw: bluetooth: trace on' "$log"
 want 'dumbfw: slots: usb active' "$log"
-debugfs -R 'cat /userprofile/dumbfw-slots.txt' "$profile" 2>/dev/null | grep -v '^#' >"$WORK/pid1-slots.txt"
-printf 'active bt5\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n' | cmp - "$WORK/pid1-slots.txt" || { cat "$WORK/pid1-slots.txt"; bad "not the right slots saved"; }
+want 'dumbfw: bluetooth: no slots: not connectable' "$log"
+saved_slots 'active bt5\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n'
+no_names
+# Off at boot; each on loads the firmware, and it ends on.
+loads=$(grep -c 'fakechip: bluetooth runs' "$log")
+offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
+[ "$offs" -ge 40 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
+compare '/Airplane/s/true/false/' "$profile" || bad "airplane mode not ended by bluetooth on"
+e2fsck -fn "$profile" || bad "the profile partition is damaged"
+;;
+
+phones)
+echo "== phones"
+make_tree
+make_slots
+make_profile
+make_stick
+mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
+run phones $with_profile
+want 'dumbfw: bluetooth: trace on' "$log"
+saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
+no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.
 want 'dumbfw: bluetooth: bt1 connected' "$log"
 want 'fakechip: 39 bytes of capabilities, 40 cells' "$log"
-want 'dumbfw: bluetooth: no slots: not connectable' "$log"
 want 'dumbfw: sound: PairingStarted' "$log"
 want 'dumbfw: sound: PairingEnded' "$log"
 # Fast while pairing, and slow again after.
@@ -199,12 +228,7 @@ want 'dumbfw: shown: bt3 unpaired by host' "$log"
 want 'dumbfw: bt3: VoiceOver on iOS' "$log"
 want 'dumbfw: bt3: the host speaks the standard protocol' "$log"
 want 'dumbfw: bt1: the host speaks the humanware protocol' "$log"
-if grep -aiE '00:00:5E|dumbfw: .*(06:05:04|7{8}|secret|phone|PC \(2)' "$log"; then bad "an address or name in the log"; fi
-# Off at boot; each on loads the firmware, and it ends on.
-loads=$(grep -c 'fakechip: bluetooth runs' "$log")
-offs=$(grep -c 'dumbfw: bluetooth: off, chip off' "$log")
-[ "$offs" -ge 40 ] && [ "$loads" = $((offs + 1)) ] || bad "the firmware was loaded $loads times for $offs offs"
-compare '/Airplane/s/true/false/' "$profile" || bad "airplane mode not ended by bluetooth on"
+compare '' "$profile" || bad "other settings than at the start"
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
 ;;
 

@@ -572,6 +572,8 @@ static void standard_usb_test(int perkins_off)
 #define PHONE_NAME "⠎⠑⠉⠗⠑⠞ ⠏⠓⠕⠝⠑"
 static void phone_test(int buttons)
 {
+    check(shows(BRAILLE_DISPLAY, 60000), "usb in use", NULL);
+    sleep_ms(3500); /* Bluetooth starts */
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone");
@@ -1217,9 +1219,8 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
-    phone_test(buttons);
     home_command(5, 100);
-    check_shows(SAYS(BT5, EMPTY), "back to slot 5");
+    check_shows(SAYS(BT5, EMPTY), "to slot 5");
 
     home_command(2, 100);
     sleep_ms(500);
@@ -1379,6 +1380,10 @@ int main(int argc, char **argv)
         pause();
     if (has_arg(argc, argv, "--slots")) {
         slots_test(buttons);
+        goto done;
+    }
+    if (has_arg(argc, argv, "--phones")) {
+        phone_test(buttons);
         goto done;
     }
     if (has_arg(argc, argv, "--no-usb")) {

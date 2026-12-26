@@ -50,7 +50,7 @@ if grep -q autooff /proc/cmdline; then
     /usr/bin/hidtest --keys-only &
     exec /usr/sbin/dumbfw --sleep 15 --off 20
 fi
-mode=$(grep -oE 'switches|failures|saving|slots|hang|no-usb' /proc/cmdline) && {
+mode=$(grep -oE 'switches|failures|saving|slots|phones|hang|no-usb' /proc/cmdline) && {
     /usr/bin/hidtest --hold-exit --$mode &
     exec /usr/sbin/dumbfw
 }
