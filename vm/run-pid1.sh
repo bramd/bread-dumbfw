@@ -15,13 +15,14 @@
 # 10. Deep sleep, and what wakes it or holds it off.
 # 11. The charger, the USB-C port and an empty battery.
 # 12. No USB controller: the rest works.
+# 13. A model we do not know: back to stock at once.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, phones,
-# failures, powercuts, autooff, power, hang, no-usb, deep-sleep or charging; without one, all in turn.
+# failures, powercuts, autooff, power, hang, no-usb, unknown, deep-sleep or charging; without one, all in turn.
 # Each case has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots phones failures powercuts autooff power hang no-usb deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in plain dirty switches slots phones failures powercuts autooff power hang no-usb unknown deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -343,6 +344,15 @@ if grep -E 'BAD|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 asleep=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: cells: asleep.*/\1/p' "$log" | tail -1)
 off=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: no activity since.*/\1/p' "$log" | head -1)
 [ -n "$asleep" ] && [ -n "$off" ] && [ $((off - asleep)) -ge 19 ] && [ $((off - asleep)) -le 22 ] || bad "off at $off s, asleep at $asleep s"
+;;
+
+unknown)
+echo "== an unknown model"
+make_stick
+(vm fake_display.model=8) | tee "$log" || true
+want 'dumbfw: unknown model .*back to stock' "$log"
+want 'reboot: Restarting system' "$log"
+if grep -E 'dumbfw: .*(usb|bluetooth)|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 ;;
 
 deep-sleep|charging)

@@ -31,7 +31,7 @@ mkdir -p "$results"
 
 # Longest first, so the last ones to start are short.
 all="dumbfw pid1-slots pid1-phones pid1-powercuts pid1-deep-sleep pid1-switches pid1-power
-pid1-plain pid1-dirty keytest pid1-autooff pid1-charging pid1-failures mantis pid1-hang pid1-no-usb"
+pid1-plain pid1-dirty keytest pid1-autooff pid1-charging pid1-failures mantis pid1-hang pid1-no-usb pid1-unknown"
 tests=${*:-$all}
 
 start=$(date +%s)

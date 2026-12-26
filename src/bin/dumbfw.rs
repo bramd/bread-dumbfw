@@ -586,18 +586,9 @@ fn cells_power_off() -> std::io::Result<()> {
     dumbfw::write_file(&format!("{}cells_off", dumbfw::DISPLAY_DEV), what)
 }
 
-fn pick_model(forced: Option<&str>) -> &'static Model {
-    let name = match forced {
-        Some(f) => f,
-        None => dumbfw::model::record().and_then(|r| dumbfw::model::name(&r)).unwrap_or_else(|| {
-            say("no valid model in the EEPROM; choosing it by cell count");
-            ""
-        }),
-    };
-    MODELS
-        .iter()
-        .find(|m| m.eeprom == name)
-        .unwrap_or(&MODELS[if cells() == 40 { 0 } else { 1 }])
+fn pick_model(forced: Option<&str>) -> Option<&'static Model> {
+    let name = forced.or_else(|| dumbfw::model::name(&dumbfw::model::record()?))?;
+    MODELS.iter().find(|m| m.eeprom == name)
 }
 
 fn main() {
@@ -620,7 +611,10 @@ fn main() {
     }
     dumbfw::read_cells();
     let display = OpenOptions::new().write(true).open("/dev/brailledisplay").ok();
-    let model = pick_model(arg("--model").as_deref());
+    let Some(model) = pick_model(arg("--model").as_deref()) else {
+        say("unknown model or unreadable EEPROM: back to stock");
+        return sys::reboot();
+    };
     let mut keymap = arg("--keymap");
 
     // All stick I/O comes before the gadget is bound, so nothing on the USB side changes
@@ -1098,7 +1092,7 @@ mod tests {
     #[test]
     fn every_model_in_the_eeprom_is_known() {
         for (name, _) in dumbfw::model::MODELS {
-            assert_eq!(pick_model(Some(name)).eeprom, name);
+            assert_eq!(pick_model(Some(name)).unwrap().eeprom, name);
         }
     }
 
