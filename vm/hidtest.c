@@ -656,13 +656,11 @@ static void phone_test(int buttons)
     sleep_ms(3500);
     check_shows(PC, "with its braille");
 
-    /* Its link times out: called back by itself, slowly. Ended by the device: not. */
+    /* Its link times out: called back by itself, at once. Ended by the device: not. */
     phone("lost");
     check(logs(log, "bt1 link ended, reason 08 (timeout)", 3000), "a link that times out: its reason logged", NULL);
-    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "the device is gone");
-    sleep_ms(5000);
-    check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "not called back at once");
-    check(shows(PC, 15000), "called back after 10 s", NULL);
+    check(logs(log, "bluetooth: bt1 connected", 4000), "called back at once", NULL);
+    check_shows(PC, "with its braille again");
     phone("leave");
     check(logs(log, "bt1 link ended, reason 13 (host ended it)", 3000), "a link the device ends: its reason logged", NULL);
     check_shows(SLOT(BT1, "⡇⢸", "⣮⣵"), "it left"); /* a key from before that doesn't count */
@@ -763,7 +761,7 @@ static void phone_test(int buttons)
     check(shows(PC, 10000), "and the first, the second in the background", NULL);
     phone("lost2");
     check(logs(log, "bt3 link ended, reason 08 (timeout)", 3000), "the second times out", NULL);
-    check(logs(log, "bluetooth: bt3 connected", 20000), "it is called back in the background", NULL);
+    check(logs(log, "bluetooth: bt3 connected", 4000), "it is called back in the background", NULL);
     check_shows(PC, "the first stays in use");
 
     /* A device that dropped its key: its slot is emptied. */

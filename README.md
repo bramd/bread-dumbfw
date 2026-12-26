@@ -277,11 +277,12 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
      on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
      Home, Fn's slot keys), while it isn't connected.
-     It tries at once, then waits 10, 20, 40 and 80 s between tries, and stops. Devices in a
-     slot can also call the reader.
+     It tries twice in a row, 5.12 s each (the time to search all frequencies once), then four
+     more times with a pause of 5, 10, 15 and 20 s before each, and stops after 82 s. Devices in
+     a slot can also call the reader.
    - When a device ends the connection, the reader waits until you press one of those keys
      or change slots: calling could wake a PC that just went to sleep. After a timeout (out of range) it calls the
-     device back on its own from 10 s on, also in the background.
+     device back on its own at once, in the same series, also in the background.
    - A device that has removed the reader is removed from its slot (`bt2 unpaired by
      host`). Another failed link key check shows `bt2 key check failed`, and then the reader
      waits as above.

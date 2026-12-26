@@ -27,16 +27,15 @@ mod diagnosis;
 #[cfg(test)]
 mod session_tests;
 
-/// When a key calls the active slot's device: at once, but no sooner than the first wait
-/// after the last call, so typing doesn't keep the chip paging.
+/// When a key calls the active slot's device: at once, or when the last try has had its time.
 fn key_call_at(last_call: Option<Instant>, now: Instant) -> Instant {
-    last_call.map_or(now, |l| now.max(l + CALL_AFTER[0]))
+    last_call.map_or(now, |l| now.max(l + TRY))
 }
 
-/// Tries to reach a device: one at once, then one after each of these waits. A try takes the
-/// chip up to 5 s.
-const CALL_AFTER: [Duration; 4] =
-    [Duration::from_secs(10), Duration::from_secs(20), Duration::from_secs(40), Duration::from_secs(80)];
+/// How long the chip looks for a device in one try: once over all frequencies. The kernel's default.
+const TRY: Duration = Duration::from_millis(5120);
+/// Tries in a series: two in a row, then with a pause of 1, 2, 3 and 4 times `TRY` before each.
+const TRIES: u32 = 6;
 /// We call a device this long after it paired, once it has looked at our services.
 const AFTER_PAIRING: Duration = Duration::from_secs(15);
 /// For a device that opened one channel, or that we are connecting to.
@@ -282,7 +281,7 @@ enum Fate {
 /// The tries to reach one device: how many were made, and when the next is due.
 struct Calls {
     address: String,
-    made: usize,
+    made: u32,
     next: Instant,
     /// Its link timed out: the tries go on when the slot changes or the link's end is seen.
     lost: bool,
@@ -295,18 +294,17 @@ impl Calls {
         Calls { address: address.into(), made: 0, next: now, lost: false, said: false }
     }
 
-    /// Its link timed out: as if the first try failed just now.
     fn after_loss(address: &str, now: Instant) -> Calls {
-        Calls { address: address.into(), made: 1, next: now + CALL_AFTER[0], lost: true, said: false }
+        Calls { lost: true, ..Calls::at_once(address, now) }
     }
 
     fn over(&self) -> bool {
-        self.made > CALL_AFTER.len()
+        self.made == TRIES
     }
 
     fn tried(&mut self, now: Instant) {
-        self.next = now + CALL_AFTER.get(self.made).copied().unwrap_or_default();
         self.made += 1;
+        self.next = now + TRY * self.made;
     }
 }
 
@@ -349,7 +347,7 @@ struct Session {
     /// Devices being reached, the target's first.
     calls: Vec<Calls>,
     presses: u32,
-    /// When the last call started: keys call no sooner than `CALL_AFTER[0]` after it.
+    /// When the last call started: keys call no sooner than `TRY` after it.
     last_call: Option<Instant>,
     /// Devices that failed the key check lately, and when: their lines and messages come
     /// seldom, as one that keeps trying would fill the log and keep the cells awake.
@@ -624,7 +622,7 @@ impl Session {
         }
         if wanted.presses != self.presses {
             self.presses = wanted.presses;
-            if let Some(t) = self.target.clone().filter(|t| self.client(t).is_none()) {
+            if let Some(t) = self.target.clone().filter(|t| self.client(t).is_none_or(|i| self.clients[i].opening())) {
                 self.call(Calls::at_once(&t, key_call_at(self.last_call, now)));
             }
         }
@@ -904,7 +902,7 @@ impl Session {
                             let (_, address) = self.known_links.remove(i);
                             let line = format!("bluetooth: {} link ended, reason {}", self.reader.label(&address), linklog::why(reason));
                             self.say_for(&address, &line);
-                            // Out of range, or silent: called back from 10 s on.
+                            // Out of range, or silent: called back.
                             const TIMEOUT: u8 = 0x08;
                             const LMP_TIMEOUT: u8 = 0x22;
                             if matches!(reason, TIMEOUT | LMP_TIMEOUT) {
@@ -1306,36 +1304,31 @@ fn wait_until(looked: Instant, now: Instant, most: Duration, deadlines: impl Int
 mod tests {
     use super::*;
 
-    /// When each try of a series is made, in seconds from `start`.
-    fn tries(mut c: Calls, start: Instant) -> Vec<u64> {
+    /// When each try of a series is made, in ms from `start`.
+    fn tries(mut c: Calls, start: Instant) -> Vec<u128> {
         let mut at = Vec::new();
         while !c.over() {
             let now = c.next;
-            at.push((now - start).as_secs());
+            at.push((now - start).as_millis());
             c.tried(now);
         }
         at
     }
 
     #[test]
-    fn calls_at_once_then_after_10_20_40_80_s_then_stops() {
+    fn calls_twice_in_a_row_then_with_growing_pauses_then_stops() {
         let start = Instant::now();
-        assert_eq!(tries(Calls::at_once("a", start), start), [0, 10, 30, 70, 150]);
+        let pauses = [0, 5120, 15360, 30720, 51200, 76800];
+        assert_eq!(tries(Calls::at_once("a", start), start), pauses);
+        assert_eq!(tries(Calls::after_loss("a", start), start), pauses);
     }
 
     #[test]
-    fn keys_call_no_more_than_once_in_10_s() {
+    fn keys_let_the_last_try_have_its_time() {
         let now = Instant::now();
-        let s = Duration::from_secs;
         assert_eq!(key_call_at(None, now), now);
-        assert_eq!(key_call_at(Some(now - s(4)), now), now + s(6));
-        assert_eq!(key_call_at(Some(now - s(30)), now), now);
-    }
-
-    #[test]
-    fn a_timed_out_link_is_called_from_10_s_on() {
-        let start = Instant::now();
-        assert_eq!(tries(Calls::after_loss("a", start), start), [10, 30, 70, 150]);
+        assert_eq!(key_call_at(Some(now - TRY / 4), now), now + TRY * 3 / 4);
+        assert_eq!(key_call_at(Some(now - TRY * 2), now), now);
     }
 
     #[test]

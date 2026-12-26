@@ -413,18 +413,18 @@ fn a_device_we_call_gets_both_channels() {
 }
 
 #[test]
-fn a_device_that_is_away_is_called_five_times_until_a_key() {
+fn a_device_that_is_away_is_called_six_times_until_a_key() {
     let mut w = World::new(&[A]);
     PHONE.with_borrow_mut(|phone| phone.answers = Answers::Never);
     w.firmware.want(|f| f.connect = Some(A.into()));
     w.session.follow();
-    for wait in CALL_AFTER {
+    for made in 1..TRIES {
         let next = w.session.calls[0].next.saturating_duration_since(Instant::now());
-        assert!(next <= wait && next + Duration::from_secs(5) > wait, "{next:?} of {wait:?}");
+        assert!(next <= TRY * made && next > TRY * (made - 1), "{next:?} after {made}");
         w.call_now();
     }
     w.session.follow();
-    assert_eq!((w.called().len(), w.session.calls.len()), (5, 0));
+    assert_eq!((w.called().len(), w.session.calls.len()), (6, 0));
     // A key calls again, but not right after the last call.
     w.firmware.want(|f| f.presses += 1);
     w.session.follow();
@@ -466,14 +466,48 @@ fn only_a_link_that_timed_out_is_called_back() {
         let mut w = World::new(&[A]);
         w.link_made(1, A);
         w.chip_says(0x05, &[0, 1, 0, reason]);
-        w.session.follow();
-        assert!(w.called().is_empty(), "not at once");
-        assert_eq!(w.session.calls.len(), back as usize, "{reason:02x}");
-        if back {
-            w.call_now(); // though its slot isn't the active one
-            assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
-        }
+        w.session.follow(); // at once, though its slot isn't the active one
+        assert_eq!((w.called().len(), w.session.calls.len()), (back as usize, back as usize), "{reason:02x}");
     }
+}
+
+#[test]
+fn a_connected_device_that_times_out_is_called_back_once_its_channels_are_gone() {
+    let mut w = World::new(&[A]);
+    let _channels = w.connects(A);
+    w.link_made(1, A);
+    w.chip_says(0x05, &[0, 1, 0, 0x08]);
+    w.session.follow();
+    assert!(w.called().is_empty());
+    w.session.remove(0);
+    w.session.follow();
+    assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
+}
+
+#[test]
+fn a_lost_device_gets_its_turn_while_the_slots_device_is_away() {
+    let mut w = World::new(&[A, B]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Never);
+    w.firmware.want(|f| f.connect = Some(B.into()));
+    w.link_made(1, A);
+    w.chip_says(0x05, &[0, 1, 0, 0x08]);
+    w.session.follow();
+    w.session.follow();
+    assert_eq!(w.called(), [on(B, PSM_CONTROL), on(A, PSM_CONTROL)]);
+}
+
+#[test]
+fn a_key_during_a_try_starts_the_series_again_after_it() {
+    let mut w = World::new(&[A]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Later);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    w.session.follow();
+    assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
+    w.firmware.want(|f| f.presses += 1);
+    w.session.follow();
+    let calls = &w.session.calls[0];
+    assert!(w.session.clients.len() == 1 && calls.made == 0 && calls.next > Instant::now() + TRY / 2);
+    assert!(w.called().is_empty());
 }
 
 /// A moment this long ago.
@@ -689,7 +723,7 @@ fn keys_and_slots_decide_whom_we_call() {
         w.session.follow();
         w.session.calls[0].next
     });
-    assert!(next[0] == next[1] && next[0] > Instant::now() + CALL_AFTER[0] / 2);
+    assert!(next[0] == next[1] && next[0] > Instant::now() + TRY / 2);
     // Another slot: at once, and the first device no more.
     w.firmware.want(|f| f.connect = Some(B.into()));
     w.session.follow();
