@@ -121,7 +121,7 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image) -> Result<Loaded, String> {
             Ok((len > 0).then_some(len))
         })?;
         let again = wanted & 1 == 1 && !last.is_empty();
-        if wanted > MAX_WANTED {
+        if wanted & !1 > MAX_WANTED {
             return Err(format!("chip wants {wanted} bytes {at}"));
         }
         let range = if again {
@@ -227,6 +227,10 @@ mod tests {
         let mut chip = SdioRom { bad: (3..100).collect(), ..rom() };
         assert!(load(&mut chip, &image).unwrap_err().starts_with("too many errors at 2080 of 2412"));
         assert_eq!(chip.sends, 3 + MAX_RESENT);
+        // The largest block may be wrong once too.
+        let largest = image_bytes(&[MAX_WANTED], false);
+        let mut chip = SdioRom { image: largest.clone(), wanted: vec![16, MAX_WANTED, 16], bad: vec![2], ..Default::default() };
+        assert_eq!(load(&mut chip, &Image::parse(largest).unwrap()).unwrap().resent, 1);
         // No more blocks after one it refuses.
         let mut chip = SdioRom { refuses_after: Some(2), ..rom() };
         assert_eq!(load(&mut chip, &image).unwrap_err(), "ready for data at 32 of 2412: timeout");
