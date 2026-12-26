@@ -23,6 +23,7 @@ static const struct { const char *prompt; unsigned int scan; } answers[] = {
     {"press command6", 56}, {"press thumb previous", 60}, {"press thumb left", 61},
     {"press thumb right", 62}, {"press thumb next", 63},
     {"press space2", 50}, {"press home", 123}, {"press volume down", 124},
+    {"other keys then wait", 120},
 };
 
 static void sleep_ms(long ms)

@@ -543,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_takes_a_new_key_or_is_skipped() {
+        let mut t = tester();
+        t.assign(41, 2, "dot1");
+        press(&mut t, [41, 42]);
+        t.ask("dot2", 3);
+        assert_eq!((t.keys[&41].0, t.keys[&42].0), (2, 3));
+        press(&mut t, [48]);
+        t.ask("dot3", 4);
+        assert_eq!((t.skipped, t.keys.len()), (1, 2));
+    }
+
+    #[test]
     fn a_swipe_over_the_routing_keys_becomes_a_key_map() {
         let mut t = tester();
         t.assign(60, 17, "thumb previous");

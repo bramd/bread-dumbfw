@@ -69,9 +69,8 @@ everything in CI, without privileges or KVM.
   - Dots, space, command, thumb and routing keys and chords arrive as the right HumanWare key codes.
   - A power button press reaches the firmware but not BRLTTY.
   - The connect beep plays on the VM's virtio sound card.
-  - A stopped firmware trips the VM's watchdog (an i6300esb).
   - As a Mantis: every key, and those that change with Fn, arrive through Linux's own keyboard driver
-    while BRLTTY has the braille display.
+    while BRLTTY has the braille display. A stopped firmware trips the VM's watchdog (an i6300esb).
 - **`vm/run-keytest.sh`**:
   - The key tester runs as PID 1 against a virtual USB stick.
   - A simulated user reads each prompt off the fake cells and presses the key.

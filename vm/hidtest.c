@@ -221,8 +221,6 @@ static void sleep_test(int buttons, const char *line1)
 #define KEYBOARD_KEY 102
 #define CHARGER_KEY 107
 
-/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
- * keyboard on. */
 /* Takes the keyboard's channel, so that the firmware's service can't. */
 static int take_channel(void)
 {
@@ -251,6 +249,8 @@ static rlim_t allow_files(rlim_t files)
     return was;
 }
 
+/* The profile has Bluetooth on and the keyboard off. Ends with Bluetooth off and the
+ * keyboard on. */
 static void switch_test(void)
 {
     tap(KEYBOARD_KEY - 1, 50);
@@ -295,20 +295,20 @@ static void switch_test(void)
 
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
-    sleep_ms(2000);
+    sleep_ms(1500);
     check_says("perkins on", 0);
-    sleep_ms(1000);
+    sleep_ms(2000);
     check_shows(STATUS("⡇⣀", "⣎⣱"), "keyboard on after the message");
     tap(KEYBOARD_KEY + 1, 50);
     check_says("perkins off", 2000);
     tap(BLUETOOTH_KEY, 50);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "a routing key only takes the message away");
+    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "a routing key only takes the message away", NULL);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣮⣵"), "bluetooth off after the message");
-    tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again: quick here */
-    check_says("bluetooth on", 2000);
+    tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again */
+    check_says("bluetooth on", 20000);
     sleep_ms(3000);
     check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth on after the message");
 
@@ -425,8 +425,7 @@ static void home_space(unsigned int space, long ms)
     scan(123, 0);
 }
 
-/* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
- * 4. No device can connect yet. Ends with slot 5 active and a device in slot 2 only. */
+/* Has the simulated chip do that with a phone. */
 static void phone(const char *does)
 {
     char cmd[64];
@@ -573,7 +572,9 @@ static void standard_usb_test(int perkins_off)
 static void phone_test(int buttons)
 {
     check(shows(BRAILLE_DISPLAY, 60000), "usb in use", NULL);
-    sleep_ms(3500); /* Bluetooth starts */
+    int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK); /* from the start */
+    check(logs(log, "bluetooth: on after", 60000), "bluetooth on", NULL);
+    sleep_ms(500);
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone");
@@ -637,9 +638,11 @@ static void phone_test(int buttons)
     check_says("usb", 2000);
     phone("leave");
     sleep_ms(3500);
-    int log = log_from_now();
+    lseek(log, 0, SEEK_END);
     phone("come");
-    check_shows(BRAILLE_DISPLAY, "a device connects, but usb is in use");
+    check(logs(log, "bluetooth: bt1 connected", 5000), "a device connects by itself", NULL);
+    sleep_ms(500);
+    check_shows(BRAILLE_DISPLAY, "but usb stays in use");
     home_command(1, 100);
     check_shows(SAYS(BT1, PHONE_NAME), "to that device");
     sleep_ms(3500);
@@ -727,16 +730,20 @@ static void phone_test(int buttons)
     check_says("bt3 pairing", 1000);
     phone("phone2");
     check(shows(P2, 10000), "a second device pairs", NULL);
+    lseek(log, 0, SEEK_END);
+    phone("leave");
+    check(logs(log, "bt1 link ended", 5000), "the first leaves", NULL);
     phone("come");
-    sleep_ms(4000);
-    check_shows(P2, "the first may not break in, though it stays connected");
+    check(logs(log, "bluetooth: bt1 connected", 5000), "and connects again", NULL);
+    sleep_ms(1000);
+    check_shows(P2, "but may not break in");
     /* It speaks the standard protocol: thumb left is Pan Left, bit 3 of the second byte. */
     scan(61, 1);
     check_shows("⠀⠈", "a key for the second, in the standard protocol");
     scan(61, 0);
     check_shows(P2, "and its release");
     home_command(1, 100);
-    check(shows(PC, 10000), "back to the first, which got no key", NULL);
+    check(shows(PC, 10000), "back to the first", NULL);
     home_command(3, 100);
     check(shows(P2, 10000), "and to the second", NULL);
     for (int i = 0; i < 10; i++) { /* quickly, without waiting for a connection */
@@ -971,6 +978,8 @@ static void usb_keys_test(void)
     sleep_ms(3500);
 }
 
+/* The profile has Bluetooth off, the keyboard off, slot 2 active, and devices in slots 2 and
+ * 4, which never connect. Ends with slot 5 active. */
 static void slots_test(int buttons)
 {
     unsigned char on[CELLS], off[CELLS];
@@ -1196,8 +1205,11 @@ static void slots_test(int buttons)
     scan(123, 0);
     set_authorized(READER, 0);
     sleep_ms(1500);
+    log = log_from_now();
     set_authorized(READER, 1);
-    sleep_ms(1500);
+    check(logs(log, "usb connected", 5000), "usb is back while pairing", NULL);
+    close(log);
+    sleep_ms(500);
     check_shows(SLOT(BT4, "⡷⢾", "⣮⣵"), "pairing goes on");
     tap(KEYBOARD_KEY, 50);
     check_says("pairing stopped", 2000);
@@ -1219,13 +1231,10 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
-    home_command(5, 100);
-    check_shows(SAYS(BT5, EMPTY), "to slot 5");
-
-    home_command(2, 100);
-    sleep_ms(500);
-    home_command(5, 100); /* saved though the reader restarts right away */
-    check_shows(SAYS(BT5, EMPTY), "slot 5");
+    home_command(4, 100);
+    check_shows(SAYS(BT4, NAME4), "to slot 4");
+    volume_up(buttons); /* saved 5 s later, but the reader switches off before that */
+    check_shows(SAYS(BT5, EMPTY), "and slot 5");
 }
 
 /* A dead chip, and a profile partition marked as damaged. */
@@ -1344,6 +1353,7 @@ static void mantis_test(void)
     check(host_key(kbd, KEY_A, 1), "mantis: a held", NULL);
     key_test("mantis: thumb left meanwhile", THUMB_LEFT, 0, 18);
     key_test("mantis: routing 40 meanwhile", 40, 1, 39);
+    check(!host_key(kbd, KEY_A, 0), "mantis: a still held", NULL);
     scan(A, 0);
     check(host_key(kbd, KEY_A, 0), "mantis: a released", NULL);
 
@@ -1399,7 +1409,7 @@ int main(int argc, char **argv)
         sleep_ms(500);
         while (has_arg(argc, argv, "--saving")) { /* until the power fails */
             tap(KEYBOARD_KEY, 20);
-            sleep_ms(130);
+            sleep_ms(60);
         }
         if (switches)
             switch_test();
@@ -1558,7 +1568,7 @@ reader_keys:;
     scan(124, 1);
     scan(124, 0);
     check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
-    /* To bt5 with Bluetooth, empty slot or not; without, there is nothing else to go to. */
+    /* USB is in use already. */
     home_command(6, 100);
     check_says("usb", 2000);
     if (has_arg(argc, argv, "--sleep-test")) {

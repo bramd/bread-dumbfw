@@ -540,7 +540,8 @@ int main(int argc, char **argv)
         perror("fakechip: /dev/ttyS1");
         return 1;
     }
-    radio = open("/dev/radio", O_RDONLY);
+    /* A hanging chip would hang us too. */
+    radio = argc > 2 && !strcmp(argv[2], "hang") ? -1 : open("/dev/radio", O_RDONLY);
     say("ready on %s%s", slave, dead ? ", dead" : "");
     for (;;) {
         struct pollfd p = {.fd = port, .events = POLLIN};

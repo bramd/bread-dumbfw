@@ -100,7 +100,7 @@ pub(super) fn suspend(seconds: u32) -> Result<f64, String> {
 pub(super) fn enter() -> Result<f64, String> {
     let (with_sleep, without) = (now(), Instant::now());
     write_file("/sys/power/state", "mem").map_err(|e| e.to_string())?;
-    Ok(now() - with_sleep - without.elapsed().as_secs_f64())
+    Ok((now() - with_sleep - without.elapsed().as_secs_f64()).round())
 }
 
 /// Voltage and charge as the gauge has them, to measure what the sleep took.

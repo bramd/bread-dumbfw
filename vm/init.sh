@@ -31,6 +31,7 @@ echo "== dumbfw log"; cat /run/dumbfw.log
 echo "== brltty log"; cat /run/brltty.log
 [ $rc = 0 ] || { echo "== dmesg"; dmesg | tail -60; }
 sync
+grep -q mantis /proc/cmdline || poweroff -f
 # A hung firmware must trip the watchdog; -no-reboot turns the reset into QEMU exiting.
 echo "== watchdog: stopping the firmware"
 kill -STOP "$(pidof dumbfw)"

@@ -20,7 +20,7 @@ for label in fffff200.gpio fffff400.gpio fffffa00.gpio; do
 done
 echo 1 >"$sim/live"
 /usr/bin/fakechip "/sys/devices/platform/$(cat $sim/dev_name)/$(cat $sim/fffff400.gpio/chip_name)/sim_gpio16/value" \
-    $(grep -o dead /proc/cmdline) &
+    $(grep -oE 'dead|hang' /proc/cmdline) &
 while [ ! -e /dev/ttyS1 ]; do sleep 1; done
 [ ! -b /dev/vda ] || ln -s vda /dev/mmcblk0p6
 # The power hardware (fake_power.c): the USB-C controller's interrupt, and what keeps the

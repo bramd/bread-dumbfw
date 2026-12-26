@@ -185,9 +185,12 @@ static int sleep_begin(suspend_state_t state)
     return 0;
 }
 
+/* As the reader: its USB controller needs a clock to wake it, and then it can't sleep. */
+static struct device *udc;
+
 static int sleep_enter(suspend_state_t state)
 {
-    return no_sleep ? -EBUSY : 0;
+    return no_sleep || udc && device_may_wakeup(udc) ? -EBUSY : 0;
 }
 
 static void sleep_end(void)
@@ -244,7 +247,6 @@ static const struct attribute_group power_group = { .attrs = power_attrs, .bin_a
 
 static int __init fake_power_init(void)
 {
-    struct device *udc;
     int ret;
 
     if (!on)
@@ -263,8 +265,7 @@ static int __init fake_power_init(void)
     /* The firmware turns the wake-up of the reader's USB controller off. */
     udc = bus_find_device_by_name(&platform_bus_type, NULL, "dummy_udc.0");
     if (udc)
-        device_set_wakeup_capable(udc, true);
-    put_device(udc);
+        device_init_wakeup(udc, true);
     suspend_set_ops(&sleep_ops);
     return ret;
 }
