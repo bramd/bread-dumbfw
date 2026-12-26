@@ -589,7 +589,7 @@ impl Session {
         }
         let now = Instant::now();
         // Only once the chip takes calls again: it can't be visible otherwise. Switched only
-        // when both steps worked, else tried again.
+        // when all steps worked, else tried again.
         if Some(wanted.pairing) != self.pairing && !(wanted.pairing && self.unreachable) && now >= self.switch_again {
             let on = wanted.pairing as u8;
             let bondable = self.command(if on == 1 { "pairing" } else { "not pairing" }, op::SET_BONDABLE, &[on]);
@@ -597,8 +597,8 @@ impl Session {
             // While pairing, page scan every 160 ms, interlaced: an Android phone calls a new
             // device only once, for about 5 s, and failed to pair at every 2.56 s. Off again,
             // the kernel puts back our every 1.28 s.
-            self.command(if on == 1 { "fast connectable" } else { "not fast connectable" }, op::SET_FAST_CONNECTABLE, &[on]);
-            self.pairing = (bondable && visible).then_some(wanted.pairing);
+            let fast = self.command(if on == 1 { "fast connectable" } else { "not fast connectable" }, op::SET_FAST_CONNECTABLE, &[on]);
+            self.pairing = (bondable && visible && fast).then_some(wanted.pairing);
             if let Some(on) = self.pairing {
                 say!("bluetooth: {}", if on { "visible" } else { "no longer visible" });
             } else {
@@ -635,19 +635,21 @@ impl Session {
         if self.clients.iter().any(Client::opening) {
             return;
         }
-        let (clients, reader, target) = (&self.clients, &self.reader, self.target.as_deref());
-        let Some(c) = self.calls.iter_mut().find(|c| now >= c.next && !clients.iter().any(|k| k.address == c.address)) else { return };
-        c.tried(now);
-        // Another slot's device only while there is room: it may not push one in use away.
-        // Then the try counts as made.
-        if target != Some(c.address.as_str()) && !reader.welcome(&c.address) {
-            return;
-        }
-        let address = c.address.clone();
-        self.last_call = Some(now);
-        match connect(&address, PSM_CONTROL) {
-            Ok(control) => self.clients.push(Client::new(address, control, Stage::OpeningControl)),
-            Err(e) => self.not_reached(&address, &e.to_string()),
+        loop {
+            let clients = &self.clients;
+            let Some(c) = self.calls.iter_mut().find(|c| now >= c.next && !clients.iter().any(|k| k.address == c.address)) else { return };
+            c.tried(now);
+            let address = c.address.clone();
+            // Another slot's device only while there is room: it may not push one in use away.
+            // Then the try counts as made.
+            if self.target.as_ref() != Some(&address) && !self.reader.welcome(&address) {
+                continue;
+            }
+            self.last_call = Some(now);
+            match connect(&address, PSM_CONTROL) {
+                Ok(control) => return self.clients.push(Client::new(address, control, Stage::OpeningControl)),
+                Err(e) => self.not_reached(&address, &e.to_string()),
+            }
         }
     }
 
