@@ -660,6 +660,8 @@ fn main() {
     let beep = |cue| {
         if sound_on() {
             let _ = beeper.send(cue);
+            // The BI 20X's sound keeps a clock on for 5 s, and the kernel won't sleep until it is off.
+            fw().state.lock().unwrap().sleep.deep_again(10.0, now());
         }
     };
     let mut input = input::Input::open(home_known);
@@ -937,7 +939,7 @@ fn main() {
                 (st.sleep.deep_due(now()), st.bluetooth.busy.is_some())
             };
             let test = tests.deep_sleep_due(cable.attached, now());
-            if !busy && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
+            if !busy && !settling && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
                 // Closed, or the kernel keeps asking it for keys; opened again right after.
                 input.close_keypad(&mut keys, &mut Real);
                 if test {

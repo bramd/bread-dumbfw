@@ -95,7 +95,7 @@ impl Sleep {
 
     /// Waits before the next deep sleep.
     pub fn deep_again(&mut self, after: f64, now: f64) {
-        self.deep_from = now + after;
+        self.deep_from = self.deep_from.max(now + after);
     }
 
     /// Back from deep sleep: awake long enough to notice an empty battery.
@@ -212,6 +212,7 @@ mod tests {
         assert!(s.due(300.0) && !s.deep_due(479.0) && s.deep_due(480.0));
         // Woken by the clock and back to sleep: the time to switch off goes on.
         s.deep_again(15.0, 1000.0);
+        s.deep_again(10.0, 1000.0); // a sound doesn't make it shorter
         assert!(!s.deep_due(1014.0) && s.deep_due(1015.0));
         assert_eq!((s.off_in(1000.0), s.off_in(5000.0)), (Some(1100.0), Some(0.0)));
         assert!(s.activity(1020.0) && !s.deep_due(1e9));
