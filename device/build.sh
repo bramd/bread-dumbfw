@@ -33,24 +33,16 @@ echo 'obj-y += usbc.o' >"$linux/drivers/misc/dumbfw-usbc/Makefile"
 grep -q dumbfw-usbc "$linux/drivers/misc/Makefile" || echo 'obj-y += dumbfw-usbc/' >>"$linux/drivers/misc/Makefile"
 kmake="make -C $linux O=$WORK/dev-kernel ARCH=arm CROSS_COMPILE=$CROSS KCFLAGS=-mtune=cortex-a5"
 KCONFIG_ALLCONFIG=$HERE/device.config $kmake allnoconfig >/dev/null
-for option in KEYBOARD_GPIO SOFT_WATCHDOG KERNEL_LZO RD_LZO CRYPTO_MANAGER_DISABLE_TESTS USB_ATMEL_USBA USB_CONFIGFS_F_FS I2C_CHARDEV GPIO_CDEV DEVMEM DEBUG_FS CMDLINE_EXTEND USB_STORAGE VFAT_FS EXT4_FS RTC_HCTOSYS RTC_INTF_SYSFS RTC_DRV_AT91RM9200 RTC_DRV_DS1307 \
-    PM_SLEEP PM_SLEEP_DEBUG ATMEL_PM SRAM BT_BREDR BT_LE BT_HCIUART_H4 BT_HCIUART_RTL BT_RTL FW_LOADER SERIAL_ATMEL CRYPTO_AES MMC_ATMELMCI AT_HDMAC THUMB2_KERNEL AT91_ADC; do
-    grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
-done
-# Power while in use (device.config's last lines).
-for option in PM ATMEL_PM ATMEL_CLOCKSOURCE_TCB NO_HZ_IDLE HIGH_RES_TIMERS; do
-    grep -q "^CONFIG_$option=y" "$WORK/dev-kernel/.config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
+config=$WORK/dev-kernel/.config
+# Kconfig silently drops an option that misses another, and may switch one on for another.
+grep '^CONFIG_' "$HERE/device.config" | grep -vxF -f "$config" && { echo "lost from the kernel config" >&2; exit 1; }
+sed -n 's/^# \(CONFIG_[A-Z0-9_]*\) is not set$/^\1=/p' "$HERE/device.config" | grep -f - "$config" && { echo "must stay out of the kernel config" >&2; exit 1; }
+# These come along with others.
+for option in PM_SLEEP ATMEL_PM SRAM BT_RTL FW_LOADER; do
+    grep -q "^CONFIG_$option=y" "$config" || { echo "kernel config lost CONFIG_$option" >&2; exit 1; }
 done
 codecs="rl6231 rt5640"
-for codec in $codecs; do
-    grep -q "^CONFIG_SND_SOC_$(echo $codec | tr a-z A-Z)=m" "$WORK/dev-kernel/.config" || { echo "the $codec codec is not a module" >&2; exit 1; }
-done
 $kmake -j"$JOBS" zImage modules $(for d in $DTBS; do printf 'microchip/%s.dtb ' "$d"; done) >/dev/null
-grep -q sama5d3-macb "$WORK/dev-kernel/arch/arm/boot/dts/microchip/bread-sama5d3_bi40.dtb" || { echo "no Ethernet node: deep sleep would only be standby" >&2; exit 1; }
-for d in $DTBS; do
-    "$WORK/dev-kernel/scripts/dtc/dtc" -q -I dtb -O dts "$WORK/dev-kernel/arch/arm/boot/dts/microchip/$d.dtb" |
-        grep -A20 'spi@f8008000 {' | grep -q 'dma-names = "tx\\0rx"' || { echo "$d: the cells' SPI has no DMA" >&2; exit 1; }
-done
 for codec in $codecs; do
     ${CROSS}strip --strip-debug -o "$WORK/snd-soc-$codec.ko" "$WORK/dev-kernel/sound/soc/codecs/snd-soc-$codec.ko"
 done
@@ -107,6 +99,7 @@ for image in dumbfw keytest; do
         for codec in $codecs; do echo "file /lib/modules/snd-soc-$codec.ko $WORK/snd-soc-$codec.ko 0644 0 0" >>"$WORK/$image.spec"; done
         printf 'dir /lib/firmware 0755 0 0\ndir /lib/firmware/rtl_bt 0755 0 0\n' >>"$WORK/$image.spec"
         for f in fw config; do echo "file /lib/firmware/rtl_bt/rtl8723ds_$f.bin $realtek/rtl8723ds_$f.bin 0644 0 0" >>"$WORK/$image.spec"; done
+        python3 -I "$HERE/check.py" "$TOP" "$WORK/dumbfw.spec" "$WORK" "$dir"/*.dtb
         cp "$realtek/LICENCE.rtlwifi-firmware.txt" "$dir/bluetooth-license-realtek.txt"
         for l in ezurio nxp1; do cp "$WORK/laird/LICENSE.$l" "$dir/bluetooth-license-$l.txt"; done
     fi
