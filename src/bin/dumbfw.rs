@@ -691,6 +691,9 @@ fn main() {
         bluetooth::set_up(model.is_bi40x());
     }
     let usb_events = ep0.map(usb::serve); // braille goes to the slots just loaded
+    if usb_events.is_none() && have_stick {
+        log_saved = stick::mounted(|| stick::save_log("usb failed")) == Some(true); // with the reason
+    }
     if have_stick {
         notice(stick::log_message(log_saved));
     }
