@@ -13,7 +13,7 @@ use dumbfw::charging::{self, Charge, ChargerChip};
 use dumbfw::rt9428::Rt9428;
 use dumbfw::tusb320::Tusb320;
 use dumbfw::hosts::{self, Hosts, Target};
-use dumbfw::keys::{thumb_forward, types, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
+use dumbfw::keys::{thumb_forward, types, Firmware, Held, Keys, Press, DOTS, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::messages::{self, Message, Text};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -648,12 +648,13 @@ fn main() {
     let (keyboard, keyboard_reports) = mpsc::channel();
     let (media, media_reports) = mpsc::channel();
     let keyboard = keys.map.iter().any(|&c| (KEYBOARD..=*MODIFIERS.end()).contains(&c)).then_some(keyboard);
+    let perkins = keys.map.iter().any(|c| DOTS.contains(c));
     let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, media, product: model.product });
     // "NLS eReader Humanware" is one cell too long for its 20.
     let name = model.product.trim_end_matches(" Humanware");
     {
         let mut st = fw().state.lock().unwrap();
-        (st.info.model, st.info.short) = (name, model.short);
+        (st.info.model, st.info.short, st.info.perkins) = (name, model.short, perkins);
     }
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = sound::start(model.sound);

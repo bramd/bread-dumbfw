@@ -185,7 +185,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    forward, left and previous back.
    - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
      Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
-     On 20 cells there is no model, and the gaps are one cell.
+     On 20 cells there is no model, and the gaps are one cell. The Mantis has no braille
+     keyboard, so no symbol or switch for it.
      - The connection: `usb` with a PC, ⣀⣀⣀ without, or `bt1` to `bt5` for a Bluetooth slot.
        ⣿⣿⣿ means that the BI 40X's USB-C port took the wrong role, which shouldn't happen, as
        dumbfw makes it device only.
@@ -674,7 +675,7 @@ under **Home, volume and power** above.
 | Keys | Released | Held |
 |---|---|---|
 | Home | status line or braille | 3 s: back to stock |
-| Home + one space bar | Perkins keyboard on or off | |
+| Home + one space bar (not on the Mantis) | Perkins keyboard on or off | |
 | Home + command or dot 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |

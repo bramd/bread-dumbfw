@@ -54,6 +54,8 @@ pub struct Info {
     pub battery: Option<u8>,
     pub power: Power,
     pub sound: bool,
+    /// Whether this model has dots and space bars.
+    pub perkins: bool,
     pub perkins_off: bool,
     /// Seconds since 1970, local time.
     pub clock: Option<i64>,
@@ -102,9 +104,11 @@ impl Info {
             (Switch::Connection, link.into()),
             (Switch::Bluetooth, bluetooth.into()),
             (Switch::Sound, sound.into()),
-            (Switch::Keyboard, keyboard.into()),
             (Switch::Charger, charger.into()),
         ];
+        if self.perkins {
+            blocks.insert(4, (Switch::Keyboard, keyboard.into()));
+        }
         if !self.short.is_empty() {
             blocks.insert(0, (Switch::Model, self.short.into()));
         }
@@ -180,9 +184,9 @@ mod tests {
 
     #[test]
     fn first_line() {
-        let mut i = Info { short: "BI 40X", link: Link::Usb, battery: Some(86), power: Power::Charging, sound: true, ..Info::default() };
+        let mut i = Info { short: "BI 40X", link: Link::Usb, battery: Some(86), power: Power::Charging, sound: true, perkins: true, ..Info::default() };
         assert_eq!(i.line(0, 40), "BI 40X    86%   usb   ⣀⣀   ⢾⡱   ⣎⣱   ⢎⡱");
-        i = Info { perkins_off: true, bluetooth: Bluetooth::On, battery: Some(100), power: Power::Idle, ..Info::default() };
+        i = Info { perkins: true, perkins_off: true, bluetooth: Bluetooth::On, battery: Some(100), power: Power::Idle, ..Info::default() };
         assert_eq!(i.line(0, 20), "100% ⣀⣀⣀ ⡇⣀ ⢾⣀ ⣮⣵ ⣿⣿");
         i = Info { link: Link::WrongRole, battery: None, power: Power::None, ..i };
         assert_eq!(i.line(0, 20), "---% ⣿⣿⣿ ⡇⣀ ⢾⣀ ⣮⣵ ⣀⣀");
@@ -199,7 +203,7 @@ mod tests {
 
     #[test]
     fn switches_are_under_their_symbols() {
-        let i = Info { model: "Brailliant BI 40X", link: Link::Slot("bt3"), battery: Some(7), power: Power::Idle, ..Info::default() };
+        let i = Info { model: "Brailliant BI 40X", link: Link::Slot("bt3"), battery: Some(7), power: Power::Idle, perkins: true, ..Info::default() };
         for (cells, short) in [(20, ""), (40, "BI 40X"), (40, "Mantis")] {
             let i = Info { short, ..i };
             assert!(i.line(0, cells).chars().count() <= cells);
@@ -219,6 +223,13 @@ mod tests {
             assert_eq!((0..cells).filter(|&c| i.switch_at(0, c, cells).is_some()).count(), 15 + short.len());
             assert!((0..cells).all(|c| i.switch_at(CLOCK_LINE, c, cells).is_none()));
         }
+    }
+
+    #[test]
+    fn no_keyboard_symbol_or_switch_without_perkins_keys() {
+        let i = Info { short: "Mantis", link: Link::Usb, battery: Some(86), power: Power::Charging, perkins_off: true, ..Info::default() };
+        assert_eq!(i.line(0, 40), "Mantis    86%   usb   ⣀⣀   ⢾⣀   ⢎⡱");
+        assert!((0..40).all(|c| i.switch_at(0, c, 40) != Some(Switch::Keyboard)));
     }
 
     #[test]

@@ -72,7 +72,7 @@ static inline int make_device(const char *name, const int *keys)
 /* The reader's gpio-keys node (device/dts/), found by its label. */
 static inline int make_buttons(void)
 {
-    return make_device("dumbfw-buttons", (const int[]){KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN, 0});
+    return make_device("dumbfw-buttons", (const int[]){KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN, KEY_OK, 0});
 }
 
 static inline void emit(int type, int code, int value)

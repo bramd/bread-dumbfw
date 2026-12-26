@@ -1315,7 +1315,7 @@ static int host_key(int kbd, int key, int down)
 }
 
 /* The whole keyboard through the host's driver, with BRLTTY on the braille display. */
-static void mantis_test(void)
+static void mantis_test(int buttons)
 {
     static const int keys[] = { /* from scan 41, as device/keymap-qt40.txt */
         KEY_ESC, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_DELETE,
@@ -1381,6 +1381,13 @@ static void mantis_test(void)
     for (int i = 0; i < 9; i++)
         ok = host_key(kbd, keys[A + i - 41], 1) && host_key(kbd, keys[A + i - 41], 0) && ok;
     check(ok, "mantis: fast typing arrives in order", NULL);
+
+    struct input_event home[] = {
+        {.type = EV_KEY, .code = KEY_OK, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_OK, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, home, sizeof home) != sizeof home)
+        perror("buttons write");
+    check_shows("⡍⠁⠝⠞⠊⠎   ⠤⠤⠤⠩   ⠥⠎⠃   ⣀⣀   ⢾⡱   ⣀⣀", "mantis: no braille keyboard on the status line");
     close(kbd);
 }
 
@@ -1474,7 +1481,7 @@ int main(int argc, char **argv)
     brlapi_writeDots(dots);
     check(display_matches(dots, 5000), "cells: full and edge cells", NULL);
     if (has_arg(argc, argv, "--mantis")) {
-        mantis_test();
+        mantis_test(buttons);
         goto done;
     }
 
