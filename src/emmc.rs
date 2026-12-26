@@ -385,6 +385,7 @@ pub fn boot_succeeded(cmdline: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::collections::HashMap;
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -497,7 +498,9 @@ mod tests {
         }
         fs::write(dir.join("SHA256SUMS"), &text).unwrap();
         let d = dir.to_str().unwrap();
-        assert_eq!(check_image(d, &|| {}).unwrap().1.len(), 3);
+        let fed = Cell::new(0);
+        assert_eq!(check_image(d, &|| fed.set(fed.get() + 1)).unwrap().1.len(), 3);
+        assert_eq!(fed.get(), 3, "the watchdog, for every file");
         fs::write(dir.join("zImage"), b"damaged").unwrap();
         assert_eq!(check_image(d, &|| {}).unwrap_err(), "zImage doesn't match SHA256SUMS");
         fs::remove_file(dir.join("zImage")).unwrap();
@@ -535,6 +538,23 @@ mod tests {
         assert_eq!(stale(names.into_iter(), Some("dumbfw-22222222")), ["dumbfw", "dumbfw-11111111"]);
         assert_eq!(stale(names.into_iter(), Some("dumbfw")), ["dumbfw-11111111", "dumbfw-22222222"]);
         assert_eq!(stale(names.into_iter(), None), ["dumbfw", "dumbfw-11111111", "dumbfw-22222222"]);
+    }
+
+    #[test]
+    fn the_one_folder_an_install_keeps_is_the_fallback() {
+        const NAMES: [&str; 5] = ["zImage", "dumbfw", "dumbfw-11111111", "dumbfw-22222222", "System Volume Information"];
+        for (env, removed) in [
+            (ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-11111111")]), &["dumbfw", "dumbfw-11111111"]),
+            (ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwold", "dumbfw-33333333")]), &["dumbfw", "dumbfw-11111111"]),
+            (ours(&[]), &["dumbfw-11111111", "dumbfw-22222222"]), // from before folders per image
+        ] {
+            let mut now: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let active = active_dir(&env_of(&env)).unwrap();
+            now.extend(own_fallback_lines(&env_of(&env), Some(&active)));
+            let stale = stale(NAMES.into_iter(), Some(&active));
+            assert_eq!(stale, *removed);
+            assert_eq!(now["dumbfwold"], active);
+        }
     }
 
     #[test]
@@ -620,6 +640,113 @@ mod tests {
         let (lines, news) = boot_lines(&env, "dumbfw-11111111");
         assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
         assert_eq!(news.as_deref(), Some("emmc: failed tries before this one: 2; now on dumbfw-11111111"));
+    }
+
+    /// As much of U-Boot as our script uses. A `run` gives the folder it started, if any.
+    struct UBoot {
+        saved: HashMap<String, String>,
+        ram: HashMap<String, String>,
+        /// The folders that load.
+        loads: Vec<&'static str>,
+    }
+
+    impl UBoot {
+        /// After an install of `new` with `active` in use.
+        fn installed(new: &str, active: &'static str, loads: &[&'static str]) -> UBoot {
+            let env = ours(&[("dumbfwdir", active), ("dumbfwold", active), ("dumbfwtries", "0")]);
+            let mut saved: HashMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            saved.extend(switch_lines(&env_of(&env), new, Some(active)));
+            UBoot { saved, ram: HashMap::new(), loads: loads.to_vec() }
+        }
+
+        /// The folder a power-on starts, or "stock".
+        fn power_on(&mut self) -> String {
+            self.ram = self.saved.clone();
+            self.run("testDumbfw").expect("a script that ends must start stock")
+        }
+
+        /// What our firmware does once it runs: the line it logs.
+        fn good_boot(&mut self, folder: &str) -> Option<String> {
+            let saved = self.saved.clone();
+            let (lines, news) = boot_lines(&|k| saved.get(k).cloned(), folder);
+            self.saved.extend(lines);
+            news
+        }
+
+        fn run(&mut self, name: &str) -> Option<String> {
+            if name == "bootToOSNormal" {
+                return Some("stock".into());
+            }
+            let script = self.ram[name].clone();
+            let mut skip = false;
+            for step in script.split(';').map(str::trim) {
+                let step = step.strip_prefix("then ").unwrap_or(step);
+                if step == "fi" {
+                    skip = false;
+                    continue;
+                }
+                if skip {
+                    continue;
+                }
+                let step = self.ram.iter().fold(step.to_string(), |s, (k, v)| s.replace(&format!("${{{k}}}"), v));
+                match step.split(' ').collect::<Vec<_>>()[..] {
+                    ["if", "test", a, "-lt", b] => skip = a.parse::<u32>().unwrap() >= b.parse().unwrap(),
+                    ["setexpr", name, a, "+", b] => {
+                        let sum = a.parse::<u32>().unwrap() + b.parse::<u32>().unwrap();
+                        self.ram.insert(name.into(), sum.to_string());
+                    }
+                    ["setenv", name, ref value @ ..] => {
+                        self.ram.insert(name.into(), value.join(" "));
+                    }
+                    ["saveenv"] => self.saved = self.ram.clone(),
+                    ["run", name] => {
+                        if let Some(folder) = self.run(name) {
+                            return Some(folder);
+                        }
+                    }
+                    ["fatload", ..] => return self.loads.iter().find(|f| step.matches(&format!(" {f}/")).count() == 3).map(|f| f.to_string()),
+                    ["brdisp" | "gpio" | "sleep", ..] => {}
+                    _ => panic!("U-Boot step not known here: {step}"),
+                }
+            }
+            None
+        }
+    }
+
+    #[test]
+    fn power_ons_go_from_the_new_image_to_the_old_one_to_stock() {
+        const NEW: &str = "dumbfw-22222222";
+        const OLD: &str = "dumbfw-11111111";
+        // Which load, which of those run well, what each power-on starts, and what the good
+        // one logs.
+        let both = &[NEW, OLD][..];
+        for (loads, good, starts, failed) in [
+            (both, both, &[NEW, NEW][..], None),
+            (both, &[OLD], &[NEW, NEW, OLD, OLD], Some(2)),
+            (&[OLD], &[OLD], &[OLD, OLD], Some(1)),
+            (both, &[], &[NEW, NEW, OLD, OLD, "stock", "stock"], None),
+            (&[OLD], &[], &[OLD, OLD, OLD, "stock"], None),
+            (&[NEW], &[], &[NEW, NEW, "stock", "stock"], None),
+            (&[], &[], &["stock", "stock"], None),
+        ] {
+            let mut uboot = UBoot::installed(NEW, OLD, loads);
+            let mut news = Vec::new();
+            for start in starts {
+                let started = uboot.power_on();
+                assert_eq!(started, *start, "loads {loads:?}, good {good:?}");
+                if good.contains(&started.as_str()) {
+                    news.extend(uboot.good_boot(&started));
+                    assert_eq!((&uboot.saved["dumbfwdir"], uboot.saved["dumbfwtries"].as_str()), (&started, "0"));
+                }
+            }
+            let line = failed.map(|n| format!("emmc: failed tries before this one: {n}; now on {OLD}"));
+            assert_eq!(news, Vec::from_iter(line));
+        }
+        // It hangs only once.
+        let mut uboot = UBoot::installed(NEW, OLD, both);
+        assert_eq!((uboot.power_on(), uboot.power_on()), (NEW.into(), NEW.into()));
+        uboot.good_boot(NEW);
+        assert_eq!((uboot.power_on(), uboot.power_on(), uboot.power_on()), (NEW.into(), NEW.into(), OLD.into()), "a fresh count");
     }
 
     #[test]

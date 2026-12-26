@@ -182,6 +182,19 @@ mod tests {
     }
 
     #[test]
+    fn saves_without_news_keep_the_place() {
+        let mut saved = Saved::default();
+        let mut size = saved.next(0, "test", "a\n", "k1\nk2\nk3\nk4\n").len() as u64;
+        for _ in 0..2 {
+            let text = saved.next(size, "test", "a\n", "k1\nk2\nk3\nk4\n");
+            assert_eq!(text, "\n==== dumbfw test (continued) ====\n--- dmesg\n");
+            size += text.len() as u64;
+        }
+        let text = saved.next(size, "test", "a\nb\n", "k1\nk2\nk3\nk4\nk5\n");
+        assert_eq!(text, "\n==== dumbfw test (continued) ====\nb\n--- dmesg\nk5\n");
+    }
+
+    #[test]
     fn a_log_that_cannot_be_saved_is_told() {
         assert!(!save_log("/nowhere/dumbfw-log.txt", "test"));
     }
