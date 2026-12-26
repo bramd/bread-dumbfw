@@ -13,7 +13,7 @@ use dumbfw::charging::{self, Charge, ChargerChip};
 use dumbfw::rt9428::Rt9428;
 use dumbfw::tusb320::Tusb320;
 use dumbfw::hosts::{self, Hosts, Target};
-use dumbfw::keys::{thumb_forward, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
+use dumbfw::keys::{thumb_forward, types, Firmware, Held, Keys, Press, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::messages::{self, Message, Text};
 use dumbfw::settings::{self, Settings};
 use dumbfw::sleep::Sleep;
@@ -521,9 +521,9 @@ impl Firmware for Real {
 
     fn press(&mut self, code: u8) -> Press {
         let mut st = fw().state.lock().unwrap();
-        // What is under a message can't be seen: a routing key only takes it away, the thumb
-        // keys turn its pages, and other keys go nowhere while it is there.
-        if let Some(message) = st.message.as_mut().filter(|m| !m.over(now())) {
+        // Typing goes on under a message. But what is there can't be seen: a routing key only
+        // takes it away, the thumb keys turn its pages, and other keys go nowhere.
+        if let Some(message) = st.message.as_mut().filter(|m| !types(code) && !m.over(now())) {
             if ROUTING_KEYS.contains(&code) {
                 st.message = None;
                 return Press::Taken(true);
@@ -1116,10 +1116,10 @@ mod tests {
         assert_eq!(after(false, &[REP_STANDARD; 60]), want);
     }
 
-    /// A key goes to what the cells show: a message, the host or the status.
+    /// A key that doesn't type goes to what the cells show: a message, the host or the status.
     #[test]
     fn keys_act_on_what_is_shown() {
-        const DOT1: u8 = 2;
+        const COMMAND1: u8 = 11;
         const NEXT: u8 = 20;
         let first = *ROUTING_KEYS.start();
         let _firmware = testing::firmware();
@@ -1134,8 +1134,8 @@ mod tests {
         notice(messages::STAY_NO_KEYS);
         handle_output(Target::Usb, false, &[REP_CELLS, 0, 0, 1, 9]);
         assert_eq!(testing::state().shown, Some(dumbfw::text_cells("no keys")));
-        assert_eq!([press(DOT1), press(first), press(DOT1)], ["taken", "changed", "host"]);
-        Real.release(DOT1);
+        assert_eq!([press(COMMAND1), press(first), press(COMMAND1)], ["taken", "changed", "host"]);
+        Real.release(COMMAND1);
         Real.home();
         assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
         assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
@@ -1143,8 +1143,26 @@ mod tests {
     }
 
     #[test]
+    fn typing_goes_on_under_a_message() {
+        const COMMAND1: u8 = 11;
+        const NEXT: u8 = 20;
+        let _firmware = testing::firmware();
+        testing::state().hosts.set_connected(Target::Usb, true);
+        // Dot 1 and 8, space, a letter, a modifier and a media key.
+        let typing = [2, 9, 10, KEYBOARD + 4, *MODIFIERS.start(), 248];
+        for on_status in [false, true] {
+            testing::state().on_status = on_status;
+            notice(messages::SET_SOUND_ON);
+            for code in typing.into_iter().chain([1, COMMAND1, NEXT]) {
+                let to_host = matches!(Real.press(code), Press::ToHost);
+                assert_eq!(to_host, typing.contains(&code) && !on_status, "{code}");
+            }
+            assert_eq!(testing::now_shown(), "sound on");
+        }
+    }
+
+    #[test]
     fn thumb_keys_go_round_the_status_and_through_pages() {
-        const DOT1: u8 = 2;
         const COMMAND1: u8 = 11;
         const BACK: u8 = 18;
         const FORWARD: u8 = 20;
@@ -1161,7 +1179,7 @@ mod tests {
         // A message whose time is over takes no key, though it is still there.
         testing::state().hosts.set_connected(Target::Usb, true);
         testing::state().message = Message::notice(None, Group::Set, "over".into(), 0.0);
-        assert!(matches!(Real.press(DOT1), Press::ToHost));
+        assert!(matches!(Real.press(COMMAND1), Press::ToHost));
     }
 
     #[test]

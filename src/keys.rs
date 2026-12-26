@@ -33,6 +33,10 @@ const SCANS: usize = KEYPAD_SCANS + 4;
 pub const SPACE_CODE: u8 = 10;
 /// HumanWare codes of dots 1 to 8.
 pub const DOTS: std::ops::RangeInclusive<u8> = 2..=9;
+/// Whether a key for the host types: a dot, Space, or one of the keyboard.
+pub fn types(code: u8) -> bool {
+    DOTS.contains(&code) || code == SPACE_CODE || code >= KEYBOARD
+}
 /// HumanWare codes of the thumb keys: previous, left, right, next.
 pub const THUMB_KEYS: std::ops::RangeInclusive<u8> = 17..=20;
 /// Where a thumb key goes on the status line: right and next forward, left and previous back.

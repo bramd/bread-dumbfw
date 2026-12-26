@@ -212,7 +212,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      done.
    - A routing key takes them all away and does nothing else. Home does too, and changes the view.
    - The thumb keys pan what is longer than the cells, and stop at both ends; each press shows
-     it for 3 s more. No other key reaches the host meanwhile, nor until all keys are up again.
+     it for 3 s more.
+   - Typing goes on when the braille is under it: dots, space bars and the Mantis's keyboard
+     reach the host. Any other key releases them there, and none reaches it until all are up.
 
    **See details** with a routing key above one of these. They show for
    10 s. A comma at the end means there is another page: the thumb keys go through them as

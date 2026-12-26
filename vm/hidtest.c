@@ -542,7 +542,7 @@ static void standard_usb_test(int perkins_off)
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
 
-    /* A message covers the braille: keys go nowhere, a routing key only takes it away. */
+    /* A message covers the braille: keys that don't type go nowhere, a routing key only takes it away. */
     home_command(6, 100); /* USB again, which it is: only a message, for 3 s */
     sleep_ms(300);
     scan(63, 1);
@@ -1330,7 +1330,7 @@ static void mantis_test(void)
     static const int with_fn[][2] = {{115, KEY_HOME}, {116, KEY_PAGEUP}, {117, KEY_PAGEDOWN}, {118, KEY_END},
         {50, KEY_INSERT}, {51, KEY_SYSRQ}, {52, KEY_SCROLLLOCK}, {53, KEY_PAUSE}, {114, KEY_COMPOSE},
         {42, KEY_MUTE}, {43, KEY_VOLUMEDOWN}, {44, KEY_VOLUMEUP}};
-    enum { A = 84, FN = 109, THUMB_LEFT = 121 };
+    enum { DIGIT6 = 61, A = 84, FN = 109, THUMB_LEFT = 121 };
     char detail[32];
     int kbd = host_keyboard(), g, n, p;
     check(kbd >= 0, "mantis: a keyboard on the host", NULL);
@@ -1365,7 +1365,15 @@ static void mantis_test(void)
         snprintf(detail, sizeof detail, "(scan %d)", with_fn[i][0]);
         check(host_key(kbd, with_fn[i][1], 0) && ok, "mantis: a key with fn", detail);
     }
+    scan(DIGIT6, 1);
+    scan(DIGIT6, 0);
     scan(FN, 0);
+    check_says("usb", 2000);
+    scan(A, 1);
+    check(host_key(kbd, KEY_A, 1), "mantis: typing under a message", NULL);
+    scan(A, 0);
+    check(host_key(kbd, KEY_A, 0), "mantis: and its release", NULL);
+    check_says("usb", 0);
 
     int ok = 1;
     for (int i = 0; i < 9; i++) { /* a to l, faster than anyone types */
