@@ -3,6 +3,7 @@
 //! events, the devices that connect or are called, and the firmware.
 
 use super::*;
+use crate::hosts::{Hosts, Target::Slot};
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -11,6 +12,8 @@ use std::sync::Mutex;
 
 const A: &str = "00:00:5E:00:53:01";
 const B: &str = "00:00:5E:00:53:02";
+const C: &str = "00:00:5E:00:53:03";
+const D: &str = "00:00:5E:00:53:04";
 const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
 
 /// What a device does when we call it.
@@ -62,6 +65,13 @@ pub fn link(_: u16, _: &str) -> io::Result<bluez::Link> {
 struct Fake {
     wanted: Mutex<Wanted>,
     told: Mutex<Vec<String>>,
+    /// Whether a device that pairs is still wanted.
+    pairs: Mutex<bool>,
+    /// With real slots, these say what is wanted.
+    slots: Mutex<Option<Hosts>>,
+    reports: Mutex<Vec<(String, Vec<u8>)>>,
+    unwelcome: Mutex<Option<String>>,
+    keep: Mutex<Vec<(String, u8)>>,
 }
 
 impl Fake {
@@ -76,6 +86,14 @@ impl Fake {
     fn want(&self, change: impl FnOnce(&mut Wanted)) {
         change(&mut self.wanted.lock().unwrap());
     }
+
+    fn slots<T>(&self, change: impl FnOnce(&mut Hosts) -> T) -> T {
+        let mut slots = self.slots.lock().unwrap();
+        let slots = slots.get_or_insert_default();
+        let result = change(slots);
+        self.want(|w| (w.pairing, w.keys, w.connect) = (slots.pairing(), slots.keys().to_vec(), slots.wanted_address(0.0).map(String::from)));
+        result
+    }
 }
 
 impl Reader for Fake {
@@ -84,30 +102,41 @@ impl Reader for Fake {
         Wanted { pairing: w.pairing, keys: w.keys.clone(), connect: w.connect.clone(), presses: w.presses }
     }
     fn reports(&self) -> Vec<(String, Vec<u8>)> {
-        Vec::new()
+        std::mem::take(&mut self.reports.lock().unwrap())
     }
     fn report(&self, _: &str, _: u8, _: u8) -> Option<Vec<u8>> {
         None
     }
     fn output(&self, _: &str, _: bool, _: &[u8]) {}
-    fn welcome(&self, _: &str) -> bool {
-        true
+    fn welcome(&self, address: &str) -> bool {
+        self.unwelcome.lock().unwrap().as_deref() != Some(address)
     }
-    fn keep(&self, _: &str) -> u8 {
-        0
+    fn keep(&self, address: &str) -> u8 {
+        self.keep.lock().unwrap().iter().find(|k| k.0 == address).map_or(0, |k| k.1)
     }
     fn connected(&self, address: &str, connected: bool) {
         self.tell(format!("{address} connected {connected}"));
     }
-    fn paired(&self, address: &str, _: &str, key: LinkKey) -> bool {
-        self.want(|w| {
-            w.keys.retain(|k| k.0 != address);
-            w.keys.push((address.into(), key));
-        });
-        self.tell(format!("{address} paired"));
+    fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool {
+        if !*self.pairs.lock().unwrap() {
+            return false;
+        }
+        if self.slots.lock().unwrap().is_some() {
+            if !self.slots(|s| s.paired(address, name, key)) {
+                return false;
+            }
+        } else {
+            self.want(|w| {
+                w.keys.retain(|k| k.0 != address);
+                w.keys.push((address.into(), key));
+            });
+        }
+        self.tell(format!("{address} paired {name}").trim_end().into());
         true
     }
-    fn named(&self, _: &str, _: &str) {}
+    fn named(&self, address: &str, name: &str) {
+        self.tell(format!("{address} named {name}"));
+    }
     fn unplugged(&self, address: &str) {
         self.tell(format!("{address} unplugged"));
     }
@@ -126,6 +155,7 @@ struct World {
     firmware: &'static Fake,
     kernel: UnixDatagram,
     chip: UnixDatagram,
+    search: Door,
     control: Door,
     interrupt: Door,
 }
@@ -182,9 +212,17 @@ impl World {
         PHONE.take();
         let keys: Vec<_> = devices.iter().map(|a| (a.to_string(), KEY)).collect();
         let wanted = Wanted { pairing: false, keys: keys.clone(), connect: None, presses: 0 };
-        let firmware: &Fake = Box::leak(Box::new(Fake { wanted: Mutex::new(wanted), told: Mutex::default() }));
+        let firmware: &Fake = Box::leak(Box::new(Fake {
+            wanted: Mutex::new(wanted),
+            told: Mutex::default(),
+            pairs: Mutex::new(true),
+            slots: Mutex::default(),
+            reports: Mutex::default(),
+            unwelcome: Mutex::default(),
+            keep: Mutex::default(),
+        }));
         let ((mgmt, kernel), (links, chip)) = (pair(), pair());
-        let ((sdp, _), (control, control_door), (interrupt, interrupt_door)) = (Door::open(), Door::open(), Door::open());
+        let ((sdp, search), (control, control_door), (interrupt, interrupt_door)) = (Door::open(), Door::open(), Door::open());
         let now = Instant::now();
         let session = Session {
             reader: firmware,
@@ -217,7 +255,7 @@ impl World {
             unreachable: false,
             switch_again: now,
         };
-        World { session, firmware, kernel, chip, control: control_door, interrupt: interrupt_door }
+        World { session, firmware, kernel, chip, search, control: control_door, interrupt: interrupt_door }
     }
 
     /// The kernel's answers to the next commands: which command, and its status.
@@ -246,7 +284,29 @@ impl World {
 
     /// The device pairs: the kernel made a key that lasts.
     fn new_key(&mut self, address: &str, key: LinkKey) {
-        self.session.event(ev::NEW_LINK_KEY, &[&[1], &peer(address)[..], &[key.kind], &key.value, &[key.pin_len]].concat());
+        self.made_key(address, key, 1);
+    }
+
+    fn made_key(&mut self, address: &str, key: LinkKey, lasts: u8) {
+        self.session.event(ev::NEW_LINK_KEY, &[&[lasts], &peer(address)[..], &[key.kind], &key.value, &[key.pin_len]].concat());
+    }
+
+    /// A link is made, and the device has told its name.
+    fn has_name(&mut self, address: &str, name: &str) {
+        let name = [&[name.len() as u8 + 1, 9], name.as_bytes()].concat();
+        self.session.event(ev::CONNECTED, &[&peer(address)[..], &[0; 6], &name].concat());
+    }
+
+    /// The device connects by itself: its two channels.
+    fn connects(&mut self, address: &str) -> (File, File) {
+        let channels = (self.control.connect(address), self.interrupt.connect(address));
+        self.session.accept();
+        channels
+    }
+
+    /// The same without what came with them.
+    fn opcodes(&self) -> Vec<u16> {
+        self.commands().iter().map(|c| c.0).collect()
     }
 
     /// Serves each channel once, as the thread's loop does.
@@ -386,6 +446,14 @@ fn a_call_ends_when_its_slot_is_left_or_it_takes_too_long() {
     w.session.clients[0].since = Instant::now().checked_sub(SLOW * 2).unwrap();
     w.serve();
     assert!(w.session.clients.is_empty());
+    // Left just as the second channel opened.
+    w.call_now();
+    w.pick_up();
+    w.serve();
+    w.session.calls.clear();
+    w.pick_up();
+    w.serve();
+    assert!(w.session.clients.is_empty() && w.firmware.told().is_empty());
 }
 
 #[test]
@@ -406,4 +474,334 @@ fn only_a_link_that_timed_out_is_called_back() {
             assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
         }
     }
+}
+
+/// A moment this long ago.
+fn ago(seconds: u64) -> Instant {
+    Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap()
+}
+
+#[test]
+fn a_key_nobody_asked_for_is_refused_and_ours_go_back() {
+    let debug = LinkKey { kind: DEBUG_KEY, ..KEY };
+    let other = LinkKey { value: [0xcd; 16], ..KEY };
+    for (pairing, key, lasts, wanted) in [(false, other, 1, true), (true, debug, 1, true), (true, other, 0, true), (true, other, 1, false)] {
+        let mut w = World::new(&[A]);
+        let _channels = w.connects(A);
+        w.session.pairing = Some(pairing);
+        *w.firmware.pairs.lock().unwrap() = wanted;
+        w.answers(&[(op::LOAD_LINK_KEYS, 0)]);
+        w.made_key(A, key, lasts);
+        assert_eq!(w.commands(), [(op::DISCONNECT, peer(A)), (op::LOAD_LINK_KEYS, key_params(&[(A.into(), KEY)]))]);
+        assert_eq!(w.firmware.told(), [format!("{A} connected true"), format!("{A} connected false")]);
+        assert!(!w.session.admits(A));
+    }
+}
+
+#[test]
+fn a_device_that_pairs_is_called_a_little_later() {
+    let mut w = World::new(&[]);
+    w.session.pairing = Some(true);
+    w.session.shun(B, SENT_AWAY);
+    w.has_name(B, "Phone");
+    w.new_key(B, KEY);
+    assert_eq!(w.firmware.told(), [format!("{B} paired Phone")]);
+    assert!(w.commands().is_empty() && w.session.admits(B));
+    assert_eq!(w.session.target.as_deref(), Some(B));
+    // Not while it may still be looking at our services.
+    assert!(w.session.calls[0].next > Instant::now() + AFTER_PAIRING / 2);
+}
+
+#[test]
+fn only_while_pairing_a_device_is_confirmed_and_never_a_pin() {
+    for (pairing, answer) in [(Some(true), op::CONFIRM), (Some(false), op::CONFIRM_REFUSE), (None, op::CONFIRM_REFUSE)] {
+        let mut w = World::new(&[]);
+        w.session.pairing = pairing;
+        w.answers(&[(answer, 0), (op::PIN_REFUSE, 0)]);
+        w.session.event(ev::CONFIRM_REQUEST, &peer(B));
+        w.session.event(ev::PIN_REQUEST, &peer(B));
+        assert_eq!(w.commands(), [(answer, peer(B)), (op::PIN_REFUSE, peer(B))]);
+    }
+}
+
+/// With real slots.
+#[test]
+fn a_pairing_changes_only_its_own_slot() {
+    let switched_off = [(op::SET_BONDABLE, 0), (op::SET_DISCOVERABLE, 0), (op::SET_FAST_CONNECTABLE, 0)];
+    let paired_in_bt1 = |address| {
+        let mut w = World::new(&[address]);
+        w.firmware.slots(|s| {
+            s.start_pairing(0, 0.0);
+            s.paired(address, "", KEY)
+        });
+        w.session.follow();
+        w.called();
+        w.session.clients.clear(); // our call: it calls us instead
+        let channels = w.connects(address);
+        w.firmware.told();
+        w.session.pairing = Some(true);
+        (w, channels)
+    };
+    // Two devices pair before the slots are looked at again: the first one has it.
+    let (mut w, _channels) = paired_in_bt1(A);
+    w.firmware.slots(|s| s.start_pairing(0, 0.0));
+    w.answers(&[(op::LOAD_LINK_KEYS, 0)]);
+    w.new_key(B, KEY);
+    w.new_key(C, KEY);
+    assert_eq!(w.commands(), [(op::DISCONNECT, peer(C)), (op::LOAD_LINK_KEYS, key_params(&[(B.into(), KEY)]))]);
+    assert!(w.session.admits(B));
+    w.answers(&switched_off);
+    w.session.follow();
+    assert_eq!(w.opcodes(), [op::UNPAIR, op::SET_BONDABLE, op::SET_DISCOVERABLE, op::SET_FAST_CONNECTABLE]);
+    assert_eq!(w.firmware.told(), [format!("{B} paired"), format!("{A} connected false")]);
+    assert!(w.called().is_empty(), "not yet");
+    // To another slot, over the connection it has.
+    let (mut w, _channels) = paired_in_bt1(A);
+    w.firmware.slots(|s| s.start_pairing(2, 0.0));
+    w.new_key(A, KEY);
+    w.answers(&switched_off);
+    w.session.follow();
+    assert_eq!(w.opcodes(), [op::SET_BONDABLE, op::SET_DISCOVERABLE, op::SET_FAST_CONNECTABLE]);
+    assert_eq!((w.firmware.told(), w.firmware.slots(|s| s.slot_of(A))), (vec![format!("{A} paired")], Some(Slot(2))));
+}
+
+#[test]
+fn pairing_waits_for_the_chip_and_is_tried_again() {
+    const FAILED: u8 = 3;
+    let mut w = World::new(&[]);
+    w.session.nobody_since = Some(ago(3));
+    // Perhaps it did work, so it is switched on again later.
+    w.answers(&[(op::SET_CONNECTABLE, FAILED)]);
+    w.session.follow();
+    assert_eq!(w.commands(), [(op::SET_CONNECTABLE, vec![0])]);
+    w.firmware.want(|f| f.pairing = true);
+    w.later();
+    w.answers(&[(op::SET_CONNECTABLE, FAILED)]);
+    w.session.follow();
+    assert_eq!(w.commands(), [(op::SET_CONNECTABLE, vec![1])]);
+    w.session.follow();
+    assert!(w.commands().is_empty(), "not at once");
+    let switches = [op::SET_CONNECTABLE, op::SET_BONDABLE, op::SET_DISCOVERABLE, op::SET_FAST_CONNECTABLE];
+    w.later();
+    w.answers(&switches.map(|opcode| (opcode, if opcode == op::SET_DISCOVERABLE { FAILED } else { 0 })));
+    w.session.follow();
+    assert_eq!((w.opcodes(), w.session.pairing), (switches.to_vec(), None));
+    w.later();
+    w.answers(&switches.map(|opcode| (opcode, 0))[1..]);
+    w.session.follow();
+    assert_eq!((w.opcodes(), w.session.pairing), (switches[1..].to_vec(), Some(true)));
+}
+
+#[test]
+fn a_device_sent_away_comes_back_only_when_wanted() {
+    let mut w = World::new(&[A]);
+    assert!(w.session.admits(A) && !w.session.admits(B));
+    *w.firmware.unwelcome.lock().unwrap() = Some(A.into());
+    assert!(!w.session.admits(A));
+    *w.firmware.unwelcome.lock().unwrap() = None;
+    w.session.shun(A, SENT_AWAY);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    assert!(!w.session.admits(A), "it would come at once");
+    w.session.shunned[0].1 = ago(2);
+    assert!(w.session.admits(A));
+    w.firmware.want(|f| f.connect = None);
+    assert!(!w.session.admits(A));
+    w.session.shunned[0].2 = ago(0);
+    assert!(w.session.admits(A));
+    // Each once, and the newest of them.
+    for i in (0..=SHUNNED).chain([SHUNNED]) {
+        w.session.shun(&i.to_string(), SENT_AWAY);
+    }
+    assert!(w.session.shunned.iter().map(|s| s.0.clone()).eq((1..=SHUNNED).map(|i| i.to_string())));
+}
+
+#[test]
+fn one_too_many_sends_the_idle_one_away() {
+    for (keep, goes) in [([2, 0, 1], Some(B)), ([2, 1, 1], Some(B)), ([0, 0, 2], Some(A)), ([2, 2, 2], None)] {
+        let mut w = World::new(&[A, B, C, D]);
+        *w.firmware.keep.lock().unwrap() = [A, B, C].map(String::from).into_iter().zip(keep).collect();
+        let _channels = [A, B, C].map(|a| w.connects(a));
+        w.firmware.told();
+        let _newcomer = w.connects(D);
+        let left = goes.map(|a| format!("{a} connected false"));
+        assert_eq!(w.firmware.told(), Vec::from_iter([format!("{D} connected true")].into_iter().chain(left)), "{keep:?}");
+        assert_eq!(w.commands(), Vec::from_iter(goes.map(|a| (op::DISCONNECT, peer(a)))));
+        assert!(goes.is_none_or(|a| !w.session.admits(a)), "it would push the next one away");
+    }
+}
+
+/// What a device gets on a channel: None when nothing is there, empty when it was closed.
+fn got(mut channel: &File) -> Option<Vec<u8>> {
+    let mut p = [0; 64];
+    channel.read(&mut p).ok().map(|n| p[..n].to_vec())
+}
+
+#[test]
+fn a_device_that_connects_again_is_not_told_and_gets_the_keys_of_meanwhile() {
+    let mut w = World::new(&[A, B]);
+    let (old_control, old_interrupt) = w.connects(A);
+    assert_eq!(w.firmware.told(), [format!("{A} connected true")]);
+    let _controls = (w.control.connect(A), w.control.connect(B));
+    w.session.accept();
+    assert_eq!((got(&old_control), got(&old_interrupt)), (Some(vec![]), Some(vec![])));
+    // For B, never connected yet, the firmware starts afresh.
+    *w.firmware.reports.lock().unwrap() = [(A, 1), (A, 2), (B, 3)].map(|(a, n)| (a.into(), vec![n])).into();
+    w.session.send();
+    w.session.flush();
+    let channels = [A, B].map(|a| w.interrupt.connect(a));
+    w.session.accept();
+    w.session.accept();
+    w.session.flush();
+    assert_eq!([got(&channels[0]), got(&channels[0]), got(&channels[0])], [Some(vec![0xa1, 1]), Some(vec![0xa1, 2]), None]);
+    assert_eq!(got(&channels[1]), None);
+    assert_eq!(w.firmware.told(), [format!("{B} connected true")]);
+    // A second channel by itself changes nothing.
+    let stray = w.interrupt.connect(A);
+    w.session.accept();
+    assert_eq!((got(&stray), got(&channels[0])), (Some(vec![]), None));
+    // It does go when the second channel doesn't come, or isn't welcome any more.
+    for address in [A, B] {
+        let _control = w.control.connect(address);
+        w.session.accept();
+        if address == A {
+            let i = w.session.client(A).unwrap();
+            w.session.clients[i].since = Instant::now().checked_sub(SLOW * 2).unwrap();
+            w.serve();
+        } else {
+            *w.firmware.unwelcome.lock().unwrap() = Some(B.into());
+            let _interrupt = w.interrupt.connect(B);
+            w.session.accept();
+        }
+        assert_eq!(w.firmware.told(), [format!("{address} connected false")]);
+    }
+}
+
+#[test]
+fn keys_and_slots_decide_whom_we_call() {
+    let mut w = World::new(&[A, B]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Never);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    w.session.follow();
+    assert_eq!(w.called(), [on(A, PSM_CONTROL)]);
+    // More keys don't put it off.
+    let next = [(); 2].map(|_| {
+        w.firmware.want(|f| f.presses += 1);
+        w.session.follow();
+        w.session.calls[0].next
+    });
+    assert!(next[0] == next[1] && next[0] > Instant::now() + CALL_AFTER[0] / 2);
+    // Another slot: at once, and the first device no more.
+    w.firmware.want(|f| f.connect = Some(B.into()));
+    w.session.follow();
+    assert!(w.called() == [on(B, PSM_CONTROL)] && w.session.calls.iter().all(|c| c.address == B));
+    // Keys of before it left don't call it back; the next one does, at once.
+    let _channels = w.connects(B);
+    w.firmware.want(|f| f.presses += 1);
+    w.session.remove(0);
+    w.session.follow();
+    assert!(w.called().is_empty());
+    w.firmware.want(|f| f.presses += 1);
+    w.session.follow();
+    assert_eq!(w.called(), [on(B, PSM_CONTROL)]);
+}
+
+#[test]
+fn no_call_for_a_device_that_is_not_welcome_or_not_ours_any_more() {
+    // Its link timed out, but by now all places are taken.
+    let mut w = World::new(&[A]);
+    w.link_made(1, A);
+    w.chip_says(0x05, &[0, 1, 0, 0x08]);
+    *w.firmware.unwelcome.lock().unwrap() = Some(A.into());
+    let made = w.session.calls[0].made;
+    w.call_now();
+    assert!(w.called().is_empty() && w.session.calls[0].made == made + 1 && w.session.last_call.is_none());
+    // Its slot is emptied while we call.
+    let mut w = World::new(&[A]);
+    PHONE.with_borrow_mut(|phone| phone.answers = Answers::Later);
+    w.firmware.want(|f| f.connect = Some(A.into()));
+    w.session.follow();
+    w.firmware.want(|f| (f.connect, f.keys) = (None, vec![]));
+    w.session.follow();
+    assert_eq!(w.opcodes(), [op::UNPAIR]);
+    assert!(w.session.clients.is_empty() && w.session.calls.is_empty());
+    assert!(w.firmware.told().is_empty());
+}
+
+#[test]
+fn one_search_per_device_and_only_a_quiet_one_makes_room() {
+    let mut w = World::new(&[]);
+    let mut asks = |address: &str, quiet: Option<usize>| {
+        if let Some(i) = quiet {
+            w.session.askers[i].last = ago(2);
+        }
+        let _channel = w.search.connect(address);
+        w.session.accept();
+        w.session.askers.iter().map(|a| a.address.clone()).collect::<Vec<_>>()
+    };
+    const E: &str = "00:00:5E:00:53:05";
+    for address in [A, B, C, D] {
+        asks(address, None);
+    }
+    assert_eq!(asks(E, None), [A, B, C, D]);
+    assert_eq!(asks(A, None), [B, C, D, A]);
+    assert_eq!(asks(E, Some(1)), [B, D, A, E]);
+}
+
+#[test]
+fn a_search_is_answered_and_goes_when_idle_or_wrong() {
+    const REQUEST: [u8; 13] = [0x02, 0, 1, 0, 8, 0x35, 3, 0x19, 1, 0, 0, 0x30, 0];
+    let services = Services::new("test", 40, false);
+    let asker = || {
+        let (channel, device) = pair();
+        (Asker { channel, address: A.into(), last: Instant::now(), out: Outbox::default() }, device)
+    };
+    let (mut a, device) = asker();
+    a.last = ago(6);
+    device.send(&REQUEST).unwrap();
+    assert!(a.serve(&services) && a.serve(&services), "it asked just now");
+    let mut answer = [0; 64];
+    assert_eq!((device.recv(&mut answer).unwrap(), answer[0]), (14, 0x03));
+    // An answer that has to wait keeps it.
+    while bluez::try_send(&a.channel, &[0]).unwrap() {}
+    device.send(&REQUEST).unwrap();
+    assert!(a.serve(&services));
+    a.last = ago(6);
+    assert!(a.serve(&services));
+    while device.recv(&mut answer).is_ok() {}
+    assert!(!a.serve(&services));
+    assert_eq!((device.recv(&mut answer).unwrap(), answer[0]), (14, 0x03));
+    for wrong in [&[][..], &REQUEST[..4]] {
+        let (mut a, device) = asker();
+        device.send(wrong).unwrap();
+        assert!(!a.serve(&services));
+    }
+}
+
+#[test]
+fn the_log_names_no_device() {
+    const KNOWN: &str = "00:00:5E:00:53:E1";
+    const STRANGER: &str = "00:00:5E:00:53:E2";
+    let mut w = World::new(&[KNOWN]);
+    for (handle, address) in [(1, KNOWN), (2, STRANGER)] {
+        w.has_name(address, "Zebedee");
+        w.link_made(handle, address);
+        w.answers(&[(op::LOAD_LINK_KEYS, 0)]);
+        w.new_key(address, KEY);
+        w.session.event(ev::PAIRING_FAILED, &[&peer(address)[..], &[5]].concat());
+        w.chip_says(0x06, &[KEY_MISSING, handle, 0]);
+        w.chip_says(0x05, &[0, handle, 0, 0x08]);
+        w.chip_says(0x03, &[&[4, 0, 0][..], &bluez::address_bytes(address), &[1, 0]].concat());
+    }
+    w.session.shunned.clear();
+    for address in [KNOWN, STRANGER] {
+        w.connects(address);
+    }
+    w.serve();
+    w.has_name(KNOWN, "Zebedee");
+    w.session.pairing = Some(true);
+    w.new_key(KNOWN, KEY);
+    assert!(w.firmware.told().contains(&format!("{KNOWN} paired Zebedee")));
+    let log = crate::log_text();
+    assert!(log.contains("a device paired"));
+    assert!(!log.contains("00:53:E") && !log.contains("Zebedee"));
 }

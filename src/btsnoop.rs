@@ -273,6 +273,17 @@ mod tests {
     }
 
     #[test]
+    fn commands_with_keys_or_addresses_keep_only_their_header() {
+        // A stored key, an event filter, and one of the chip's maker.
+        for command in [[0x11, 0x0c], [0x05, 0x0c], [0x22, 0xfc]] {
+            let mut t = Trace::new();
+            t.add(2, 0, &[&command[..], &[22], &ADDRESS, &KEY].concat(), 0);
+            assert_eq!((&t.data[..8], &t.data[24..]), (&[0, 0, 0, 25, 0, 0, 0, 3][..], &[command[0], command[1], 22][..]));
+            assert!(t.addresses.is_empty());
+        }
+    }
+
+    #[test]
     fn the_trace_is_btsnoop() {
         // Version 1, type 2001.
         assert_eq!(HEADER, [&b"btsnoop\0"[..], &1u32.to_be_bytes(), &2001u32.to_be_bytes()].concat());

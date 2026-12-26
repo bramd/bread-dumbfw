@@ -358,6 +358,37 @@ mod tests {
         assert_eq!(services().answer(&past_the_end, 672).unwrap()[..7], [0x01, 0, 2, 0, 2, 0, 5]);
     }
 
+    /// Anyone in range can send these, and a panic restarts the reader.
+    #[test]
+    fn cut_or_changed_requests_get_an_answer_that_fits() {
+        let s = services();
+        let requests = [
+            vec![0x02, 0, 1, 0, 8, 0x35, 3, 0x19, 1, 0, 0, 0x30, 0],
+            vec![0x02, 0, 1, 0, 23, 0x36, 0, 17, 0x1c, 0, 0, 1, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5f, 0x9b, 0x34, 0xfb, 0, 9, 0],
+            vec![0x04, 0, 2, 0, 14, 0, 1, 0, 1, 0, 100, 0x35, 3, 0x09, 2, 5, 2, 0, 2],
+            vec![0x06, 0, 7, 0, 17, 0x35, 3, 0x19, 0x11, 0x24, 0xff, 0xff, 0x35, 5, 0x0a, 0, 0, 0xff, 0xff, 2, 0, 41],
+        ];
+        for request in requests {
+            assert_ne!(s.answer(&request, 672).unwrap()[0], 1, "good as it is");
+            let cut = (0..=request.len()).map(|n| request[..n].to_vec());
+            let changed = (0..request.len()).flat_map(|i| {
+                [0, 1, 0x7f, 0xff].map(|b| {
+                    let mut r = request.clone();
+                    r[i] = b;
+                    r
+                })
+            });
+            for r in cut.chain(changed) {
+                for mtu in [48, 672] {
+                    match s.answer(&r, mtu) {
+                        None => assert!(r.len() < 5),
+                        Some(a) => assert!(a.len() <= mtu && u16::from_be_bytes([a[3], a[4]]) as usize == a.len() - 5, "{r:x?}"),
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn several_uuids_and_records() {
         // A record must have all of them: HID with L2CAP is one, HID with device ID none.
