@@ -1231,6 +1231,7 @@ static void slots_test(int buttons)
     check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
     home_command(4, 100);
     check_shows(SAYS(BT4, NAME4), "to slot 4");
+    sleep_ms(100); /* home is another device: its release must be read first */
     volume_up(buttons); /* saved 5 s later, but the reader switches off before that */
     check_shows(SAYS(BT5, EMPTY), "and slot 5");
 }
