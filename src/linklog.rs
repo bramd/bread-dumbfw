@@ -439,7 +439,7 @@ impl Monitor {
                     let (psm, cid) = (h16(c, 0), h16(c, 2));
                     // The asker's own channel.
                     self.add_channel(handle, cid, !received, psm);
-                    Some(format!("{from} asks for {} (channel {cid})", service(psm)))
+                    Some(format!("{from} asked for {} (channel {cid})", service(psm)))
                 }
                 0x03 if c.len() >= 8 => {
                     let (dcid, scid, result) = (h16(c, 0), h16(c, 2), h16(c, 4));
@@ -450,13 +450,13 @@ impl Monitor {
                     }
                     let what = psm.map_or(format!("channel {scid}"), service);
                     let result = match result { 0 => "yes".into(), 1 => "pending".into(), 2 => "no: unknown service".into(), 3 => "no: security".into(), 4 => "no: resources".into(), r => format!("no ({r})") };
-                    Some(format!("{from} answer {to} on {what}: {result}"))
+                    Some(format!("{from} answered {to} on {what}: {result}"))
                 }
                 0x05 if c.len() >= 6 && h16(c, 4) != 0 => Some(format!("{from} refused a configuration: {}", h16(c, 4))),
                 0x06 if c.len() >= 4 => {
                     // dcid is the receiver's channel, scid the sender's.
                     let (ours, theirs) = if received { (h16(c, 0), h16(c, 2)) } else { (h16(c, 2), h16(c, 0)) };
-                    let text = format!("{from} close {}", service(self.service_of(handle, ours, true)));
+                    let text = format!("{from} closed {}", service(self.service_of(handle, ours, true)));
                     self.channels.retain(|x| !(x.handle == handle && x.cid == if x.ours { ours } else { theirs }));
                     Some(text)
                 }
@@ -674,7 +674,7 @@ pub(crate) mod tests {
         m.acl(false, &acl(1, &[0x02, 2, 4, 0, 0x11, 0, 0x50, 0]), &mut notes);
         m.acl(true, &acl(1, &[0x03, 2, 8, 0, 0x60, 0, 0x50, 0, 0, 0, 0, 0]), &mut notes);
         let said: Vec<&str> = notes.iter().map(|n| n.1.as_str()).collect();
-        assert_eq!(said, ["it asks for hid interrupt (channel 65)", "we answer it on hid interrupt: yes", "we asks for hid control (channel 80)", "it answer us on hid control: yes"]);
+        assert_eq!(said, ["it asked for hid interrupt (channel 65)", "we answered it on hid interrupt: yes", "we asked for hid control (channel 80)", "it answered us on hid control: yes"]);
         // Data in on our channels and out to theirs.
         m.acl(true, &acl(0x40, &[0xa2, 1]), &mut Vec::new());
         m.acl(false, &acl(0x41, &[0xa1, 1, 2]), &mut Vec::new());
@@ -709,13 +709,13 @@ pub(crate) mod tests {
         assert_eq!(m.channels.len(), 2);
         // It closes: dcid is ours (0x40), scid its own (0x41).
         m.acl(true, &acl(1, &[0x06, 3, 4, 0, 0x40, 0, 0x41, 0]), &mut notes);
-        assert_eq!(notes.last().unwrap().1, "it close hid interrupt");
+        assert_eq!(notes.last().unwrap().1, "it closed hid interrupt");
         assert!(m.channels.is_empty());
         // The same from our side.
         m.acl(true, &acl(1, &[0x02, 1, 4, 0, 0x13, 0, 0x41, 0]), &mut notes);
         m.acl(false, &acl(1, &[0x03, 1, 8, 0, 0x40, 0, 0x41, 0, 0, 0, 0, 0]), &mut notes);
         m.acl(false, &acl(1, &[0x06, 4, 4, 0, 0x41, 0, 0x40, 0]), &mut notes);
-        assert_eq!(notes.last().unwrap().1, "we close hid interrupt");
+        assert_eq!(notes.last().unwrap().1, "we closed hid interrupt");
         assert!(m.channels.is_empty());
     }
 

@@ -193,7 +193,7 @@ pub fn key_name(code: u16) -> String {
         KEY_POWER => "power".into(),
         KEY_VOLUMEUP => "volume up".into(),
         KEY_VOLUMEDOWN => "volume down".into(),
-        KEY_OK => "ok".into(),
+        KEY_OK => "home".into(), // the Mantis's
         c => format!("key {c}"),
     }
 }

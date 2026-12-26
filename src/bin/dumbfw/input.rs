@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn home_and_ok_of_each_model() {
+    fn home_of_each_model() {
         for model in MODELS {
             let (path, own) = match model.eeprom {
                 "_HWBI20" => ("/etc/dumbfw/keymap-bi20.txt", BI20),

@@ -32,7 +32,7 @@ fn clear_bootinprod(run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
 }
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
-/// power-on boots stock. The caller carries on after a failure.
+/// power-on doesn't boot the stick again. The caller carries on after a failure.
 pub fn reader_init() {
     let nosuid_nodev = libc::MS_NOSUID | libc::MS_NODEV;
     let _ = sys::mount("devtmpfs", "/dev", "devtmpfs", 0, "");

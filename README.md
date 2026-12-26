@@ -138,7 +138,7 @@ one at or below the address. Use the file built with that image; it is never ins
    thumb keys, Home and volume down (not where it is a button instead of a keypad key).
    **Dot 8 skips a key your model doesn't have.** No key for 20 s also skips.
    On a Mantis, Enter takes the place of dot 8, and only some of its keyboard's keys are asked for.
-3. `routing left to right dot8 skips`: press every routing key once, from left to right.
+3. `routing dot8 skips`: press every routing key once, from left to right.
    Dot 8, or no key for 20 s, ends the run; the key map is then `dumbfw-keymap-partial.txt`,
    which the firmware doesn't read, so its built-in map stays in use. A Mantis always gets that name.
 4. `other keys then wait`: press any key not asked for yet, including power and
@@ -167,9 +167,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 | File | Read | Does | Afterwards |
 |---|---|---|---|
 | `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
-| `dumbfw-emmc-install` | at boot | installs the eMMC boot (below) | deleted |
-| `dumbfw-emmc-uninstall` | at boot | removes it | deleted |
-| `dumbfw-sleep-test` | at boot | tests deep sleep (Design decisions) | deleted |
+| `dumbfw-emmc-install` | at boot from the stick | installs the eMMC boot (below) | deleted once done |
+| `dumbfw-emmc-uninstall` | at boot from the stick | removes it | deleted once done |
+| `dumbfw-sleep-test` | at boot from the stick | tests deep sleep (Design decisions) | deleted |
 | `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
 | `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
@@ -237,7 +237,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
    - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all. Volume up held for
-     2 s switches it on, volume down off, in both views.
+     2 s switches it on, volume down off, in both views. The Mantis has no volume buttons.
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
    - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
@@ -264,7 +264,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      no code to compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
      device, if any, go. Any key or button, or 3 minutes without a device, stops it:
      `pairing stopped`, and the connection from before is back. A long low note says pairing
-     has started, and comes back softly every 10 s while it lasts; three notes in minor say
+     has started, and comes back softly every 10 s while it lasts; three falling notes say
      it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
      says `bluetooth off`.
    - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
@@ -326,7 +326,8 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    Home for this model, hold dot 8 for 5 s instead: the keypad driver
    knows that key by itself.
 8. **Hold power for 2 s** to switch the reader off: two quick low notes say it can be let
-   go. Pressing power again starts stock.
+   go. Pressing power again starts stock, or dumbfw
+   if it is on the eMMC.
 
 The reader also stops by itself:
 - If the firmware hangs, the kernel's softdog resets the reader to stock 30 s later. It
@@ -348,7 +349,8 @@ step), then the state. The gauge has no current reading (0x16, a MAX17048's CRAT
     uv run scripts/drain.py D:/dumbfw-log.txt
 
 This fits a line to each run of samples in one state, and prints %/h, mV/h and hours from
-100% to empty per state. Runs under 10 minutes are listed but not counted.
+100% to empty per state. Runs under 10 minutes don't count; a state with
+only those is listed apart.
 
 **Don't compare states within one session.** The gauge works out the charge from the voltage,
 so the rates change with the battery level by more than most loads do: a test that began and
@@ -522,7 +524,7 @@ the same stick.
 - **Bluetooth on the BI 20X and the Mantis:** `src/rtl8723ds.rs`.
   - The kernel's driver (`hci_h5`) loads the Realtek RTL8723DS's firmware from linux-firmware
     over the serial port, at 1.5 Mbaud; stock uses 4. The driver itself waits
-    0.25 s first: `fix_hci_h5` in `scripts/fetch.sh` makes that shorter, as the chip answers
+    0.6 s first: `fix_hci_h5` in `scripts/fetch.sh` makes that 0.25 s, as the chip answers
     132 ms after it goes on (100 starts on a Mantis).
   - It gets the port only when Bluetooth goes on, so it doesn't hold up the start.
   - PE25, the datasheet's BT_DIS#, switches it. PB16, stock's `wifibt_en`, stays low:
@@ -542,7 +544,7 @@ the same stick.
   - `Opcode 0x0c03 failed` in the log when Bluetooth goes off is harmless: the kernel still
     resets the chip after it says that Bluetooth is off, and we cut that short. The obvious fix,
     a reset at the start (`HCI_UART_RESET_ON_INIT`), makes each start 0.7 s slower.
-  - A setting is saved only after the radio has really gone on or off.
+  - On is saved only once the radio is on; off also if switching it off failed.
   - The chip is powered off before every restart, so stock finds it as after a cold start: by
     the firmware, and by `device/radio/radio.c` also after a kernel panic or the watchdog.
 - **HID over Bluetooth:** classic Bluetooth only, as stock.
@@ -857,13 +859,13 @@ Installing and upgrading go the same way:
 
 What it writes: the image folders, and the U-Boot variables in `src/emmc.rs`: new ones,
 and the else branch of `testRecoveryButton` changed from `run bootToOSNormal` to
-`run testDumbfw`. It refuses if `testRecoveryButton` isn't the known stock value, and
-logs the whole environment before writing. Each good boot from the eMMC writes the
+`run testDumbfw`. It refuses if `testRecoveryButton` is neither stock's value nor ours, and
+logs the whole environment before a first install. Each good boot from the eMMC writes the
 variables of the image that booted, if they differ, so an upgrade brings its own. If the
 environment is ever corrupt, U-Boot's built-in default boots stock.
 
-Older installs have one folder, `dumbfw/`. It is used as is until the next upgrade
-removes it.
+Older installs have one folder, `dumbfw/`. The next upgrade keeps it as the
+fallback, and the one after removes it.
 
 ## Decisions and open items
 
@@ -903,7 +905,7 @@ Still needed from a real reader:
 
 MIT (see `LICENSE`), except kernel code, its config and device trees (`device/drivers/`,
 `device/radio/`, `device/usbc/`, `device/dts/`, `device/device.config`, `vm/fake_display.c`,
-`vm/fake_power.c`): GPL, as in each file's SPDX header, but `device/drivers/hardware.md` is MIT. `device/drivers/`, `device/device.config` and the device
+`device/protocol_test.c`, `vm/fake_power.c`, `vm/fake_sdio.h`): GPL, as in each file's SPDX header, but `device/drivers/hardware.md` is MIT. `device/drivers/`, `device/device.config` and the device
 trees started as leaven's; see `device/drivers/README.md`. The built dumbfw image also has
 Laird's and Realtek's Bluetooth firmware, with their licences next to it. NXP's may not allow
 distributing it.
