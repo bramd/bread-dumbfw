@@ -3,7 +3,7 @@
 //! Everything comes as text for the log; devices are known by their link's handle.
 
 use crate::btsnoop;
-use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, LINK_QUALITY, PACKET_TYPE, QOS_SETUP, READ_ADDRESS, RSSI};
+use crate::bluez::{address_text, channels, half as h16, hci_command, hci_socket, hear_events, AFH_MAP, LINK_QUALITY, READ_ADDRESS, RSSI};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
@@ -232,10 +232,7 @@ fn yes(on: bool) -> &'static str {
 /// An answer to one of our questions.
 fn complete(op: u16, status: u8, r: &[u8]) -> Option<Note> {
     if status != 0 {
-        let ours = LINK_QUESTIONS.contains(&op)
-            || CHIP_QUESTIONS.contains(&op)
-            || matches!(op, TX_POWER | QOS_SETUP | PACKET_TYPE | WRITE_PAGE_SCAN_ACTIVITY);
-        return ours.then(|| Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
+        return Some(Note::Chip { text: format!("{op:04x} failed {status:02x}"), now: false });
     }
     let len = r.len();
     let of_link = |text: String| Some(Note::Link { handle: h16(r, 0) & 0x0fff, text, now: false });
@@ -628,7 +625,7 @@ pub(crate) mod tests {
         assert_eq!(text(event(0x0e, &[1, 0x1c, 0x0c, 0])), "page scan set");
         assert_eq!(text(event(0x0e, &[1, 0x6c, 0x0c, 0, 0, 0])), "ble host off");
         assert_eq!(text(event(0x0e, &[1, 0x07, 0x08, 0x2d])), "0807 failed 2d");
-        assert_eq!(text(event(0x0e, &[1, 0x13, 0x0c, 0x01])), "none", "not our command");
+        assert_eq!(text(event(0x0e, &[1, 0x37, 0x0c, 0x0c, 1, 0])), "0c37 failed 0c");
         assert_eq!(text(event(0x0e, &[1, 0x0c, 0x08, 0, 1, 0, 0x05, 0])), "allows role switch+sniff");
     }
 

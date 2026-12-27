@@ -115,9 +115,9 @@ impl Chip {
             Ok(_) => say!("bluetooth: ble off"),
             Err(e) => say!("bluetooth: ble off: {e}"),
         }
-        match bluez::lead(number) {
-            Ok(()) => say!("bluetooth: we lead every link"),
-            Err(e) => say!("bluetooth: leading: {e}"),
+        match bluez::set_link_defaults(number) {
+            Ok(()) => say!("bluetooth: links: role switch and sniff allowed, lead not asked for, calls for {} ms", u32::from(bluez::PAGE_TIMEOUT) * 5 / 8),
+            Err(e) => say!("bluetooth: link defaults: {e}"),
         }
         mgmt.command(op::SET_POWERED, &[1]).map_err(|e| format!("power on: {e}"))?;
         Ok(())
