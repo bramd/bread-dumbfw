@@ -118,10 +118,8 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
     let (released, held) = match *codes {
         [HOME_CODE] => (Some(Status), Some((Ask(Held::Exit), EXIT_HOLD))),
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
-        [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), Some((Ask(Held::Stick), HOLD))),
-        [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
-        [FN_CODE, ENTER_CODE] => (None, Some((Ask(Held::Stick), HOLD))),
-        [FN_CODE, BACKSPACE_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
+        [HOME_CODE, VOLUME_DOWN_CODE] | [FN_CODE, ENTER_CODE] => (Some(Bluetooth(false)), Some((Ask(Held::Stick), HOLD))),
+        [HOME_CODE, VOLUME_UP_CODE] | [FN_CODE, BACKSPACE_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
         [with @ (HOME_CODE | FN_CODE), key] => match target(with, key)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
             Target::Usb => (Some(Select(Target::Usb)), Some((Empty, HOLD))),
@@ -629,7 +627,7 @@ mod tests {
                 assert_eq!(chord(&more), expected, "{more:?}");
             }
         }
-        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[FN, BACKSPACE], &[FN, ENTER], &[HOME, DIGIT1], &[HOME, FN]] {
+        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[HOME, DIGIT1], &[HOME, FN]] {
             assert_eq!(chord(scans), (vec![], vec![]), "{scans:?}");
         }
         assert_eq!(chord(&[COMMAND1, HOME]), (vec!["release all".into()], vec![*COMMAND_KEYS.start()]));
@@ -652,6 +650,8 @@ mod tests {
     fn fn_with_a_key_pressed_or_held() {
         assert_eq!(chord(&[FN, DIGIT1]), (vec!["select bt1 false".into()], vec![]));
         assert_eq!(chord(&[FN, DIGIT6]), (vec!["select usb false".into()], vec![]));
+        assert_eq!(chord(&[FN, BACKSPACE]), (vec!["bluetooth true".into()], vec![]));
+        assert_eq!(chord(&[FN, ENTER]), (vec!["bluetooth false".into()], vec![]));
         for (scan, asked, does) in [(BACKSPACE, Some(Held::Upgrade), ""), (ENTER, Some(Held::Stick), ""), (DIGIT1, None, "pair 0"), (DIGIT6, None, "empty")] {
             let (mut k, mut fw) = (keys(), Fake::default());
             key(&mut k, &mut fw, FN, true, 0.0);

@@ -242,7 +242,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
    - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
-     switches it on, Home with volume down off, in both views.
+     switches it on, Home with volume down off, in both views; on the Mantis Fn + Backspace and Fn + Enter.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
@@ -681,8 +681,8 @@ under **Home, volume and power** above.
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
 | Home + volume down | Bluetooth off | 2 s: restart from the stick |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
-| Fn + Enter (Mantis) | | 2 s: restart from the stick |
+| Fn + Backspace (Mantis) | Bluetooth on | 2 s: upgrade from the stick |
+| Fn + Enter (Mantis) | Bluetooth off | 2 s: restart from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |
