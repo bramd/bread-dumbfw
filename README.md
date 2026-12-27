@@ -585,7 +585,7 @@ the same stick.
     show the chip polls every 10 ms whatever is asked.
   - **The host may lead:** when the reader calls, it allows a role switch; when a host calls,
     it doesn't ask to lead. Links allow role switch and sniff, not hold or park. If the reader
-    does lead, a link ends after 5 s of silence; otherwise the host decides.
+    leads when they connect, 5 s of silence ends the link; otherwise the host decides.
     Stock always asks to lead. That can disturb the host's other Bluetooth connections, as
     confirmed on Windows. The exact cause is unknown, but it doesn't happen when the host
     leads. Battery use and how fast the display responds seem the same in daily use.

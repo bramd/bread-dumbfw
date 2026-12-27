@@ -336,8 +336,8 @@ const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
 pub const LATENCY_US: u32 = 10_000;
 const TOKEN_RATE: u32 = 2400;
 const WRITE_SUPERVISION_TIMEOUT: u16 = 0x0c37;
-/// In slots of 0.625 ms: 5000 ms. Only the leader sets it: the chip refuses otherwise.
-pub const SUPERVISION_TIMEOUT: u16 = 0x1f40;
+/// In slots of 0.625 ms: 5000 ms. Only for the leader to set.
+const SUPERVISION_TIMEOUT: u16 = 0x1f40;
 
 /// Keeps a second device from slowing the first. Not part of the link log: it must stay when
 /// that goes.
@@ -360,6 +360,11 @@ impl LinkTuning {
         qos.extend(LATENCY_US.to_le_bytes());
         qos.extend(u32::MAX.to_le_bytes()); // delay variation: don't care
         let _ = hci_command(&self.0, QOS_SETUP, &qos);
+    }
+
+    /// For a link we lead: when silence ends it.
+    pub fn supervise(&self, handle: u16) {
+        let h = handle.to_le_bytes();
         let s = SUPERVISION_TIMEOUT.to_le_bytes();
         let _ = hci_command(&self.0, WRITE_SUPERVISION_TIMEOUT, &[h[0], h[1], s[0], s[1]]);
     }
@@ -620,9 +625,11 @@ pub(crate) mod tests {
     #[test]
     fn link_tuning_packets() {
         let (socket, theirs) = pair();
-        LinkTuning(socket).link(11);
+        let tuning = LinkTuning(socket);
+        tuning.link(11);
         assert_eq!(sent(&theirs), [1, 0x0f, 0x04, 4, 11, 0, 0x18, 0x33]);
         assert_eq!(sent(&theirs), [1, 0x07, 0x08, 20, 11, 0, 0, 1, 0x60, 0x09, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        tuning.supervise(11);
         assert_eq!(sent(&theirs), [1, 0x37, 0x0c, 4, 11, 0, 0x40, 0x1f]);
         assert!(theirs.recv(&mut [0; 64]).is_err(), "nothing more");
     }

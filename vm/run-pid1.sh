@@ -255,6 +255,8 @@ sort -u "$WORK/pid1-settings.txt" | diff - /dev/fd/3 3<<END || bad "the chip got
 END
 # The kernel's own link policy comes first, ours stays.
 [ "$(grep '^080f' "$WORK/pid1-settings.txt" | tail -1)" = '080f: 05 00' ] || bad "not our link policy"
+[ "$(grep -c '^0c37' "$WORK/pid1-settings.txt")" = "$(grep -cE 'connected( again)? \(we lead' "$log")" ] ||
+    bad "silence set on other links than those we lead"
 # Bluetooth off: the chip can't tell the links ended.
 want 'dumbfw: bluetooth: bt1 disconnected' "$log"
 want 'dumbfw: bluetooth: bt3 key check failed, status 06 \(key missing\)' "$log"

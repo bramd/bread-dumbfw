@@ -964,11 +964,7 @@ impl Session {
         for h in &handles {
             if !self.tuned.contains(h) {
                 tuning.link(*h);
-                say!(
-                    "bluetooth: link {h} tuned: single slots, asked for a turn every {} ms, ends after {} ms of silence if we lead",
-                    bluez::LATENCY_US / 1000,
-                    u32::from(bluez::SUPERVISION_TIMEOUT) * 5 / 8
-                );
+                say!("bluetooth: link {h} tuned: single slots, asked for a turn every {} ms", bluez::LATENCY_US / 1000);
             }
         }
         self.tuned = handles;
@@ -1145,6 +1141,11 @@ impl Session {
                 self.clients[i].handle = Some(l.handle);
                 // A link made while pairing is ours too: its end is logged.
                 self.know_link(l.handle, &address);
+                if l.lead {
+                    if let Some(tuning) = &self.tuning {
+                        tuning.supervise(l.handle);
+                    }
+                }
                 format!("{}, {}", if l.lead { "we lead" } else { "it leads" }, if l.ours { "we called" } else { "it called" })
             }
             Err(e) => format!("role unknown: {e}"),
