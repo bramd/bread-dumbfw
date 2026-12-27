@@ -16,6 +16,7 @@ mod hci;
 pub mod hid;
 pub mod hosts;
 pub mod idle;
+pub mod image;
 pub mod keys;
 mod linklog;
 mod log;

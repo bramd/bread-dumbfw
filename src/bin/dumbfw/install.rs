@@ -2,6 +2,7 @@
 //! Putting dumbfw on the reader's own storage, and taking it off.
 
 use super::*;
+use dumbfw::image;
 
 const INSTALL: &str = "dumbfw-emmc-install";
 const UNINSTALL: &str = "dumbfw-emmc-uninstall";
@@ -53,7 +54,7 @@ pub(super) fn upgrade(model: &Model) {
     }
     let work = || {
         notice(messages::STAY_CHECKING);
-        let result = emmc::check_image(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_NO_FIRMWARE)).and_then(|_| {
+        let result = image::check(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_NO_FIRMWARE)).and_then(|_| {
             notice(messages::STAY_UPGRADING);
             emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_UPGRADE_FAILED))
         });
