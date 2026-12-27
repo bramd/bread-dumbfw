@@ -32,8 +32,8 @@ fn key_call_at(last_call: Option<Instant>, now: Instant) -> Instant {
     last_call.map_or(now, |l| now.max(l + TRY))
 }
 
-/// How long the chip looks for a device in one try: once over all frequencies. The kernel's default.
-const TRY: Duration = Duration::from_millis(5120);
+/// How long the chip looks for a device in one try: once over all frequencies.
+const TRY: Duration = Duration::from_micros(bluez::PAGE_TIMEOUT as u64 * 625);
 /// Tries in a series: two in a row, then with a pause of 1, 2, 3 and 4 times `TRY` before each.
 const TRIES: u32 = 6;
 /// We call a device this long after it paired, once it has looked at our services.
@@ -964,7 +964,7 @@ impl Session {
         for h in &handles {
             if !self.tuned.contains(h) {
                 tuning.link(*h);
-                say!("bluetooth: link {h} tuned: single slots, a turn every {} ms", bluez::LATENCY_US / 1000);
+                say!("bluetooth: link {h} tuned: single slots, asked for a turn every {} ms", bluez::LATENCY_US / 1000);
             }
         }
         self.tuned = handles;
@@ -1141,6 +1141,11 @@ impl Session {
                 self.clients[i].handle = Some(l.handle);
                 // A link made while pairing is ours too: its end is logged.
                 self.know_link(l.handle, &address);
+                if l.lead {
+                    if let Some(tuning) = &self.tuning {
+                        tuning.supervise(l.handle);
+                    }
+                }
                 format!("{}, {}", if l.lead { "we lead" } else { "it leads" }, if l.ours { "we called" } else { "it called" })
             }
             Err(e) => format!("role unknown: {e}"),

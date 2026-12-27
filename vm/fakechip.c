@@ -277,11 +277,25 @@ static void acl_data(const unsigned char *p, unsigned len)
         phone_gets(p + 5, len - 5);
 }
 
+/* What sets how links are made and kept: calls, answers, packet types, and the link policy and
+ * baseband groups, whole up to the longest of them (QoS). */
+static void show_setting(unsigned opcode, const unsigned char *p, unsigned len)
+{
+    unsigned group = opcode >> 10;
+    char bytes[3 * 20 + 1] = "";
+    if (group != 2 && group != 3 && opcode != 0x0405 && opcode != 0x0409 && opcode != 0x040f)
+        return;
+    for (unsigned i = 0; i < len && i < 20; i++)
+        sprintf(bytes + 3 * i, " %02x", p[i]);
+    say("command %04x:%s", opcode, bytes);
+}
+
 static void hci_command(unsigned opcode, const unsigned char *p, unsigned len)
 {
     static const unsigned char zeros[64];
     static const unsigned char features[8] = {0xff, 0xfe, 0x8f, 0xfe, 0xdb, 0xff, 0x7b, 0x87};
     unsigned char e[256] = {0};
+    show_setting(opcode, p, len);
     switch (opcode) {
     case 0x0405: case 0x0406: case 0x0409: case 0x040b: case 0x040c: case 0x0411: case 0x0413: case 0x0419:
     case 0x041b: case 0x041c: case 0x042b: case 0x042c: case 0x0c2d: case 0x1403: case 0x1405: case 0x1406: case 0x1408:

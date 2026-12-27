@@ -580,13 +580,15 @@ the same stick.
     the service stops and says so.
   - **Two devices at full speed.** A second link made braille on the first half as fast (a
     write every 68 ms instead of 30). So every link asks the chip for a turn every 10 ms (QoS,
-    best effort) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
+    best effort, 2400 bytes/s) and uses single-slot packets only (DM1, DH1, 2-DH1, 3-DH1; a
     report is under 54 bytes). Asking for 20, 25 or 40 ms changes nothing: L2CAP echo times
-    show the chip polls every 10 ms whatever is asked. Leading every link (below) doesn't change
-    the speed.
-  - **The reader leads every link:** when it calls, it allows no role switch; when a device
-    calls, it asks to lead (kernel link mode and default link policy, set at each start).
-    Stock asks to lead too, but allows a role switch.
+    show the chip polls every 10 ms whatever is asked.
+  - **The host may lead:** when the reader calls, it allows a role switch; when a host calls,
+    it doesn't ask to lead. Links allow role switch and sniff, not hold or park. If the reader
+    leads when they connect, 5 s of silence ends the link; otherwise the host decides.
+    Stock always asks to lead. That can disturb the host's other Bluetooth connections, as
+    confirmed on Windows. The exact cause is unknown, but it doesn't happen when the host
+    leads. Battery use and how fast the display responds seem the same in daily use.
   - **Page scan every 1.28 s** for 11.25 ms, as the kernel's defaults, but set by us
     (management command Set Default System Configuration), so the kernel uses them whenever
     it sets page scan. At every 2.56 s an Android phone often reached the reader only after
@@ -617,7 +619,7 @@ the same stick.
     packet for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
     read is in it.
-  - Link keys are not shared with stock, which keeps its own in BlueZ's files.
+  - Link keys are not shared with stock, which keeps its own.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound/` drives the speaker through
@@ -632,7 +634,7 @@ the same stick.
   dumbfw stops at 100% once the charger is done too, and charges again below 95%. Stock
   stops at 100% on the BI 40X (where it starts again is unknown), but the gauge is ahead
   then: stopped with 550 mA still going in, it fell to 94% in 17 minutes.
-- **Charger of the BI 40X:** the BQ25895 is kept as stock's kernel driver keeps it: its
+- **Charger of the BI 40X:** the BQ25895 is kept as stock keeps it: its
   I2C watchdog off, 1984 mA to 4.096 V, set again if the chip lost them.
   - The input limit is what the USB-C source offers (1.5 or 3 A) as the TUSB320 reads it.
     Once the source is good, the chip's Input Current Optimizer finds the most it gives
@@ -654,9 +656,8 @@ the same stick.
     are lines of the wake-up device, so dumbfw reads all this when they change, and each
     minute.
 - **Fuel gauge:** the RT9428 is read over `/dev/i2c-0` like a MAX17048 (charge in register
-  0x04, in 1/256 %), read only, and scaled by 1.17 like stock's `CapacityScaling`: stock shows
-  100% at a raw 86%. Stock's driver has no other calibration. The whole register is used, so
-  no percent is skipped.
+  0x04, in 1/256 %), read only, and scaled by 1.17, as stock shows 100% at a raw
+  86%. The whole register is used, so no percent is skipped.
 - **Stick first, then USB.** All stick I/O (key map, log) is finished and the
   stick is unmounted before the gadget is bound. The firmware waits up to 15 s for the
   stick; the boot-time tests mounted it 1.9–4.3 s after init.
@@ -892,9 +893,8 @@ Still needed from a real reader:
    in the boot-time logs) and the device controller uses port A, so an external switch must
    route the connector's data lines.
 
-   Stock 2.6's own kernel driver (`type-c-tusb320`) refuses the host role once with a soft
-   reset of the TUSB320 (register 0x0A bit 3, twice), which makes it choose again; it
-   takes host the second time. dumbfw makes the port device only instead. The other models
+   Stock 2.6 refuses the host role once with a soft reset of the TUSB320 (register 0x0A bit
+   3, twice), which makes it choose again; it takes host the second time. dumbfw makes the port device only instead. The other models
    have no TUSB320.
 
    Still unexplained: the TUSB320 reported "sink" with a stick in.

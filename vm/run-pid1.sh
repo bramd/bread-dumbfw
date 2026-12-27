@@ -153,7 +153,7 @@ want 'dumbfw: bluetooth: on after' "$log"
 want 'dumbfw: bluetooth: wifi asleep after' "$log"
 want 'dumbfw: bluetooth: page scan standard, every 1280 ms' "$log"
 want 'dumbfw: bluetooth: ble off' "$log"
-want 'dumbfw: bluetooth: we lead every link' "$log"
+want 'dumbfw: bluetooth: links: role switch and sniff allowed, lead not asked for, calls for 5120 ms' "$log"
 if grep -q 'bluetooth: trace on' "$log"; then bad "a trace without the marker"; fi
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;
@@ -229,6 +229,34 @@ want 'dumbfw: sound: PairingEnded' "$log"
 # Fast while pairing, and slow again after.
 grep -a 'fakechip: page scan every' "$log" | grep -A1 -m1 'every 160 ms' | tail -1 | grep -q 'every 1280 ms' ||
     bad "page scan not fast while pairing, then slow again"
+# All that sets how links behave, ours and the kernel's, for each phone (01, 02). Left out:
+# names, questions, and what doesn't concern links.
+grep -aoE 'fakechip: command [0-9a-f]{4}: [0-9a-f ]+' "$log" | cut -d ' ' -f 3- |
+    grep -vE '^(0809|080c|0c(01|0d|12|13|1a|24|27|2d|36|3a|45|52|56|63|7a)):' >"$WORK/pid1-settings.txt"
+sort -u "$WORK/pid1-settings.txt" | diff - /dev/fd/3 3<<END || bad "the chip got other link settings"
+0405: 01 02 03 04 05 06 18 cc 02 00 00 00 01
+0405: 02 02 03 04 05 06 18 cc 02 00 00 00 01
+0409: 01 02 03 04 05 06 01
+0409: 02 02 03 04 05 06 01
+040f: 01 00 18 33
+040f: 02 00 18 33
+0807: 01 00 00 01 60 09 00 00 00 00 00 00 10 27 00 00 ff ff ff ff
+0807: 02 00 00 01 60 09 00 00 00 00 00 00 10 27 00 00 ff ff ff ff
+080f: 05 00
+080f: 07 00
+0c16: 00 7d
+0c18: 00 20
+0c1c: 00 01 12 00
+0c1c: 00 08 12 00
+0c37: 01 00 40 1f
+0c37: 02 00 40 1f
+0c47: 00
+0c47: 01
+END
+# The kernel's own link policy comes first, ours stays.
+[ "$(grep '^080f' "$WORK/pid1-settings.txt" | tail -1)" = '080f: 05 00' ] || bad "not our link policy"
+[ "$(grep -c '^0c37' "$WORK/pid1-settings.txt")" = "$(grep -cE 'connected( again)? \(we lead' "$log")" ] ||
+    bad "silence set on other links than those we lead"
 # Bluetooth off: the chip can't tell the links ended.
 want 'dumbfw: bluetooth: bt1 disconnected' "$log"
 want 'dumbfw: bluetooth: bt3 key check failed, status 06 \(key missing\)' "$log"

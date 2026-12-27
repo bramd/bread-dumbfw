@@ -325,8 +325,8 @@ const COMMAND_COMPLETE: u8 = 0x0e;
 pub const LINK_QUALITY: u16 = 0x1403;
 pub const RSSI: u16 = 0x1405;
 pub const AFH_MAP: u16 = 0x1406;
-pub const QOS_SETUP: u16 = 0x0807;
-pub const PACKET_TYPE: u16 = 0x040f;
+const QOS_SETUP: u16 = 0x0807;
+const PACKET_TYPE: u16 = 0x040f;
 pub const READ_ADDRESS: u16 = 0x1009;
 /// Single-slot packets only, basic and EDR: DM1, DH1, 2-DH1, 3-DH1. (The EDR bits say
 /// which may NOT be used.)
@@ -334,7 +334,10 @@ const ONE_SLOT: u16 = 0x0008 | 0x0010 | 0x0100 | 0x0200 | 0x1000 | 0x2000;
 /// What every link asks: best effort, 10 ms at most between turns. (The chip polls every
 /// 10 ms whatever is asked: 20, 25 and 40 ms measured the same.)
 pub const LATENCY_US: u32 = 10_000;
-const TOKEN_RATE: u32 = 8000;
+const TOKEN_RATE: u32 = 2400;
+const WRITE_SUPERVISION_TIMEOUT: u16 = 0x0c37;
+/// In slots of 0.625 ms: 5000 ms. Only for the leader to set.
+const SUPERVISION_TIMEOUT: u16 = 0x1f40;
 
 /// Keeps a second device from slowing the first. Not part of the link log: it must stay when
 /// that goes.
@@ -358,29 +361,34 @@ impl LinkTuning {
         qos.extend(u32::MAX.to_le_bytes()); // delay variation: don't care
         let _ = hci_command(&self.0, QOS_SETUP, &qos);
     }
+
+    /// For a link we lead: when silence ends it.
+    pub fn supervise(&self, handle: u16) {
+        let h = handle.to_le_bytes();
+        let s = SUPERVISION_TIMEOUT.to_le_bytes();
+        let _ = hci_command(&self.0, WRITE_SUPERVISION_TIMEOUT, &[h[0], h[1], s[0], s[1]]);
+    }
 }
 
-/// We lead every link. The kernel's link mode, HCI_LM_ACCEPT | HCI_LM_MASTER: no role
-/// switch when we call, the lead asked for when a device calls.
-const LINK_MODE_LEAD: u32 = 0x8001;
-/// The chip's default link policy: hold and sniff, no role switch. Each power-on, the kernel
-/// writes its own, with role switch. Ours stays because `lead` runs after the firmware load,
-/// while the chip is still up from the kernel's setup, so `SET_POWERED` doesn't run that again.
-/// A power-on without `lead` before it would bring role switch back.
-const LINK_POLICY_LEAD: u32 = 0x0006;
+const HCI_LM_ACCEPT: u32 = 0x8000;
+const HCI_LP_RSWITCH: u32 = 0x0001;
+const HCI_LP_SNIFF: u32 = 0x0004;
+const WRITE_PAGE_TIMEOUT: u16 = 0x0c18;
+/// In slots of 0.625 ms: 5120 ms.
+pub const PAGE_TIMEOUT: u16 = 0x2000;
 
-pub fn lead(device: u16) -> io::Result<()> {
+pub fn set_link_defaults(device: u16) -> io::Result<()> {
     let s = hci_raw(device)?;
     // hci_dev_req: the device, then at 4 the option.
     const HCISETLINKPOL: u32 = 0x4004_48e1;
     const HCISETLINKMODE: u32 = 0x4004_48e2;
-    for (request, option) in [(HCISETLINKMODE, LINK_MODE_LEAD), (HCISETLINKPOL, LINK_POLICY_LEAD)] {
+    for (request, option) in [(HCISETLINKMODE, HCI_LM_ACCEPT), (HCISETLINKPOL, HCI_LP_RSWITCH | HCI_LP_SNIFF)] {
         let mut req = [0u8; 8];
         req[..2].copy_from_slice(&device.to_le_bytes());
         req[4..].copy_from_slice(&option.to_le_bytes());
         ioctl(&s, request, req.as_mut_ptr())?;
     }
-    Ok(())
+    hci_command(&s, WRITE_PAGE_TIMEOUT, &PAGE_TIMEOUT.to_le_bytes())
 }
 
 /// Page scan as the kernel's defaults (mgmt_config.c), set by us so a kernel change doesn't
@@ -617,9 +625,12 @@ pub(crate) mod tests {
     #[test]
     fn link_tuning_packets() {
         let (socket, theirs) = pair();
-        LinkTuning(socket).link(11);
+        let tuning = LinkTuning(socket);
+        tuning.link(11);
         assert_eq!(sent(&theirs), [1, 0x0f, 0x04, 4, 11, 0, 0x18, 0x33]);
-        assert_eq!(sent(&theirs), [1, 0x07, 0x08, 20, 11, 0, 0, 1, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(sent(&theirs), [1, 0x07, 0x08, 20, 11, 0, 0, 1, 0x60, 0x09, 0, 0, 0, 0, 0, 0, 0x10, 0x27, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        tuning.supervise(11);
+        assert_eq!(sent(&theirs), [1, 0x37, 0x0c, 4, 11, 0, 0x40, 0x1f]);
         assert!(theirs.recv(&mut [0; 64]).is_err(), "nothing more");
     }
 
