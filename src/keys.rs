@@ -24,6 +24,7 @@ pub const MODIFIERS: std::ops::RangeInclusive<u8> = 0xe0..=0xe7;
 /// F1 to F3 with Fn: the host's mute, volume down and volume up.
 pub const MEDIA: std::ops::RangeInclusive<u8> = 248..=250;
 const DIGIT1_CODE: u8 = KEYBOARD + 0x1e;
+const ENTER_CODE: u8 = KEYBOARD + 0x28;
 const BACKSPACE_CODE: u8 = KEYBOARD + 0x2a;
 const RIGHT_CTRL_CODE: u8 = 0xe4;
 /// The keypad's scan codes are below this; the GPIO buttons get the ones above.
@@ -117,9 +118,8 @@ fn combination(codes: &[u8], since: f64) -> Option<Chord> {
     let (released, held) = match *codes {
         [HOME_CODE] => (Some(Status), Some((Ask(Held::Exit), EXIT_HOLD))),
         [HOME_CODE, SPACE_CODE] => (Some(Perkins), None),
-        [HOME_CODE, VOLUME_DOWN_CODE] => (Some(Bluetooth(false)), None),
-        [HOME_CODE, VOLUME_UP_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
-        [FN_CODE, BACKSPACE_CODE] => (None, Some((Ask(Held::Upgrade), HOLD))),
+        [HOME_CODE, VOLUME_DOWN_CODE] | [FN_CODE, ENTER_CODE] => (Some(Bluetooth(false)), Some((Ask(Held::Stick), HOLD))),
+        [HOME_CODE, VOLUME_UP_CODE] | [FN_CODE, BACKSPACE_CODE] => (Some(Bluetooth(true)), Some((Ask(Held::Upgrade), HOLD))),
         [with @ (HOME_CODE | FN_CODE), key] => match target(with, key)? {
             Target::Slot(slot) => (Some(Select(Target::Slot(slot))), Some((Pair(slot), HOLD))),
             Target::Usb => (Some(Select(Target::Usb)), Some((Empty, HOLD))),
@@ -137,6 +137,8 @@ pub enum Held {
     Exit,
     PowerOff,
     Upgrade,
+    /// A start from the stick.
+    Stick,
 }
 
 /// What a pressed key did, once it got past the chords.
@@ -451,6 +453,7 @@ mod tests {
     const DIGIT1: usize = 11;
     const DIGIT6: usize = 12;
     const BACKSPACE: usize = 13;
+    const ENTER: usize = 18;
     const CTRL: usize = 14;
     const LEFT: usize = 15;
     const UP: usize = 16;
@@ -555,7 +558,7 @@ mod tests {
         (k.map[COMMAND1], k.map[HOME], k.map[VOLUME_UP]) = (*COMMAND_KEYS.start(), HOME_CODE, VOLUME_UP_CODE);
         (k.map[VOLUME_DOWN], k.map[SPACE2], k.map[POWER]) = (VOLUME_DOWN_CODE, SPACE_CODE, POWER_CODE);
         (k.map[COMMAND2], k.map[COMMAND6]) = (COMMAND_KEYS.start() + 1, *COMMAND_KEYS.end());
-        (k.map[FN], k.map[DIGIT1], k.map[DIGIT6], k.map[BACKSPACE]) = (FN_CODE, DIGIT1_CODE, DIGIT1_CODE + 5, BACKSPACE_CODE);
+        (k.map[FN], k.map[DIGIT1], k.map[DIGIT6], k.map[BACKSPACE], k.map[ENTER]) = (FN_CODE, DIGIT1_CODE, DIGIT1_CODE + 5, BACKSPACE_CODE, ENTER_CODE);
         (k.map[CTRL], k.map[LEFT], k.map[UP], k.map[RIGHT_CTRL]) = (CTRL_CODE, LEFT_CODE, UP_CODE, RIGHT_CTRL_CODE);
         k
     }
@@ -624,7 +627,7 @@ mod tests {
                 assert_eq!(chord(&more), expected, "{more:?}");
             }
         }
-        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[FN, BACKSPACE], &[HOME, DIGIT1], &[HOME, FN]] {
+        for scans in [&[HOME, COMMAND1, COMMAND2][..], &[HOME, VOLUME_UP, VOLUME_DOWN], &[HOME, COMMAND1, SPACE], &[HOME, SPACE, SPACE2], &[VOLUME_UP, VOLUME_DOWN], &[FN], &[HOME, DIGIT1], &[HOME, FN]] {
             assert_eq!(chord(scans), (vec![], vec![]), "{scans:?}");
         }
         assert_eq!(chord(&[COMMAND1, HOME]), (vec!["release all".into()], vec![*COMMAND_KEYS.start()]));
@@ -647,7 +650,9 @@ mod tests {
     fn fn_with_a_key_pressed_or_held() {
         assert_eq!(chord(&[FN, DIGIT1]), (vec!["select bt1 false".into()], vec![]));
         assert_eq!(chord(&[FN, DIGIT6]), (vec!["select usb false".into()], vec![]));
-        for (scan, asked, does) in [(BACKSPACE, Some(Held::Upgrade), ""), (DIGIT1, None, "pair 0"), (DIGIT6, None, "empty")] {
+        assert_eq!(chord(&[FN, BACKSPACE]), (vec!["bluetooth true".into()], vec![]));
+        assert_eq!(chord(&[FN, ENTER]), (vec!["bluetooth false".into()], vec![]));
+        for (scan, asked, does) in [(BACKSPACE, Some(Held::Upgrade), ""), (ENTER, Some(Held::Stick), ""), (DIGIT1, None, "pair 0"), (DIGIT6, None, "empty")] {
             let (mut k, mut fw) = (keys(), Fake::default());
             key(&mut k, &mut fw, FN, true, 0.0);
             key(&mut k, &mut fw, scan, true, 1.0);
@@ -703,7 +708,7 @@ mod tests {
         // Q, A, Z, Enter, Space, left and right Shift, left Ctrl.
         assert_eq!([70, 84, 97, 95, 112].map(|s| map[s] - KEYBOARD), [0x14, 0x04, 0x1d, 0x28, 0x2c]);
         assert_eq!([96, 107, 108].map(|s| map[s]), [0xe1, 0xe5, 0xe0]);
-        assert_eq!((map[109], map[68]), (FN_CODE, BACKSPACE_CODE));
+        assert_eq!((map[109], map[68], map[95]), (FN_CODE, BACKSPACE_CODE, ENTER_CODE));
         assert_eq!([56, 57, 58, 59, 60, 61].map(|s| target(FN_CODE, map[s])), [0, 1, 2, 3, 4, 5].map(Target::nth));
         // Left, up, down, right.
         assert_eq!([115, 116, 117, 118].map(|s| with_fn(map[s])), [0x4a, 0x4b, 0x4e, 0x4d].map(|usage| Some(KEYBOARD + usage)));
@@ -1028,7 +1033,7 @@ mod tests {
         for (scans, time, does) in [
             (&[HOME][..], EXIT_HOLD - 0.1, "home"),
             (&[HOME, COMMAND1], HOLD - 0.1, "select bt1 false"),
-            (&[HOME, VOLUME_DOWN], 9.0, "bluetooth false"),
+            (&[HOME, VOLUME_DOWN], HOLD - 0.1, "bluetooth false"),
             (&[HOME, VOLUME_UP], HOLD - 0.1, "bluetooth true"),
             (&[HOME, COMMAND6], HOLD - 0.1, "select usb false"),
             (&[HOME, SPACE], 9.0, "perkins"),
@@ -1050,6 +1055,7 @@ mod tests {
             (&[HOME, COMMAND6], HOLD, "empty", None),
             (&[VOLUME_UP], HOLD, "sound true", None),
             (&[HOME, VOLUME_UP], HOLD, "", Some(Held::Upgrade)),
+            (&[HOME, VOLUME_DOWN], HOLD, "", Some(Held::Stick)),
             (&[HOME], EXIT_HOLD, "", Some(Held::Exit)),
         ] {
             let (mut k, mut fw) = (keys(), Fake::default());
@@ -1062,7 +1068,7 @@ mod tests {
     #[test]
     fn keys_that_wake_or_stop_pairing_start_no_hold_but_the_exit() {
         for (asleep, pairing) in [(true, false), (false, true)] {
-            for scans in [&[VOLUME_UP][..], &[VOLUME_DOWN], &[HOME, COMMAND1], &[HOME, COMMAND6], &[HOME, VOLUME_UP], &[FN, DIGIT1], &[FN, BACKSPACE]] {
+            for scans in [&[VOLUME_UP][..], &[VOLUME_DOWN], &[HOME, COMMAND1], &[HOME, COMMAND6], &[HOME, VOLUME_UP], &[HOME, VOLUME_DOWN], &[FN, DIGIT1], &[FN, BACKSPACE], &[FN, ENTER]] {
                 let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
                 scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
                 assert_eq!(k.held(&mut fw, 60.0), None, "{scans:?}");
@@ -1125,7 +1131,7 @@ mod tests {
             assert_eq!(k.due(), f64::INFINITY, "{scans:?}: once");
         }
         // Nothing to wait for, so a stuck key keeps nothing awake.
-        for scans in [&[ROUTING][..], &[HOME, VOLUME_DOWN], &[HOME, SPACE], &[HOME, COMMAND1, ROUTING]] {
+        for scans in [&[ROUTING][..], &[HOME, SPACE], &[HOME, COMMAND1, ROUTING]] {
             let (mut k, mut fw) = (keys(), Fake::default());
             scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
             assert_eq!(k.due(), f64::INFINITY, "{scans:?}");
@@ -1154,6 +1160,7 @@ mod tests {
             (&[HOME, COMMAND6], &["empty"], None),
             (&[HOME, VOLUME_UP], &[], Some(Held::Upgrade)),
             (&[VOLUME_UP, HOME], &[], Some(Held::Upgrade)),
+            (&[HOME, VOLUME_DOWN], &[], Some(Held::Stick)),
             (&[VOLUME_DOWN], &["sound false"], None),
             (&[VOLUME_UP], &["sound true"], None),
         ] {

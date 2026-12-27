@@ -61,7 +61,7 @@ run() {
     mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
     want 'DUMBFW-TEST RESULT: PASS' "$log"
     want 'keymap /mnt/dumbfw-keymap.txt: 62 keys' "$saved"
-    case $1 in slots) want 'dumbfw: shown: power off' "$log" ;; *) want 'dumbfw: shown: rebooting' "$log" ;; esac
+    case $1 in slots) want 'dumbfw: shown: power off' "$log" ;; *) want 'dumbfw: shown: starting stock' "$log" ;; esac
     if grep -E 'fakechip: BAD|EXIT-HOLD|POWER-HOLD|still in use|panicked|Oops|BUG:' "$log"; then bad "see above"; fi
 }
 # ext3 like stock's mke2fs -j.

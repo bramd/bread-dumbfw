@@ -8,7 +8,7 @@ HID braille display, and a Bluetooth one too. It speaks two protocols:
 - The standard HID braille display protocol (usage page 0x41), which VoiceOver and NVDA's
   "Standard HID Braille Display" driver use.
 
-On the reader it only changes `bootinprod` (cleared, so the stick is started once), the settings you
+On the reader it only changes `bootinprod` (whether the next start is from the stick), the settings you
 switch on the status line, and the devices you pair. Installing it on the reader's own
 storage is optional.
 
@@ -242,7 +242,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - The keyboard: `perkins on` or `perkins off`. Home with one
      space bar does the same in both views.
    - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
-     switches it on, Home with volume down off, in both views.
+     switches it on, Home with volume down off, in both views; on the Mantis Fn + Backspace and Fn + Enter.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
        only gives a message such as `bluetooth starting` or `bluetooth stopping`.
@@ -278,7 +278,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      chip's own address.
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
      on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
-     Home, Fn's slot keys), while it isn't connected.
+     Home, Fn's slot keys, Backspace and Enter), while it isn't connected.
      It tries twice in a row, 5.12 s each (the time to search all frequencies once), then four
      more times with a pause of 5, 10, 15 and 20 s before each, and stops after 82 s. Devices in
      a slot can also call the reader.
@@ -679,9 +679,10 @@ under **Home, volume and power** above.
 | Home + command or dot 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
-| Home + volume down | Bluetooth off | |
+| Home + volume down | Bluetooth off | 2 s: restart from the stick |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
-| Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
+| Fn + Backspace (Mantis) | Bluetooth on | 2 s: upgrade from the stick |
+| Fn + Enter (Mantis) | Bluetooth off | 2 s: restart from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |

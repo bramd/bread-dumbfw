@@ -130,7 +130,8 @@ messages! { Group::Job;
 messages! { Group::Stay;
     // Before there is anything else to show.
     STAY_STARTING = "starting";
-    STAY_REBOOTING = "rebooting";
+    STAY_STARTING_STOCK = "starting stock";
+    STAY_STARTING_STICK = "starting stick";
     STAY_POWER_OFF = "power off";
     STAY_BATTERY_EMPTY = "battery empty";
     STAY_NO_KEYS = "no keys";
