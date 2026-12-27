@@ -41,7 +41,7 @@ pub mod wakeups;
 
 pub use braille::{cells, read_cells, show, text_cells, DISPLAY_DEV};
 pub use log::{log_text, log_to, save_log, say, say_seldom};
-pub use startup::{boot_stats, install_panic_hook, reader_init, stop_here};
+pub use startup::{boot_stats, install_panic_hook, reader_init, start_stick_next, stop_here};
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};

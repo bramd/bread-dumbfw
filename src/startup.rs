@@ -6,29 +6,34 @@ use crate::{cells, messages, model, msleep, now, read_cells, read_file, run, say
 use std::path::Path;
 
 /// Only 0 or 1 is expected, as in leaven's clear-bootinprod.
-fn clear_bootinprod(run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
+fn set_bootinprod(value: &str, run: &mut dyn FnMut(&[&str]) -> Option<String>) -> bool {
     let get = ["/usr/sbin/fw_printenv", "-n", "bootinprod"];
     let Some(current) = run(&get) else {
         say("fw_printenv bootinprod failed");
         return false;
     };
-    if current == "0" {
+    if current == value {
         return true;
     }
-    if current != "1" {
+    if !["0", "1"].contains(&current.as_str()) {
         say!("unexpected bootinprod={current}; left unchanged");
         return false;
     }
-    if run(&["/usr/sbin/fw_setenv", "bootinprod", "0"]).is_none() {
-        say("fw_setenv bootinprod 0 failed");
+    if run(&["/usr/sbin/fw_setenv", "bootinprod", value]).is_none() {
+        say!("fw_setenv bootinprod {value} failed");
         return false;
     }
     sys::sync();
-    if run(&get).as_deref() != Some("0") {
-        say("bootinprod did not change to 0");
+    if run(&get).as_deref() != Some(value) {
+        say!("bootinprod did not change to {value}");
         return false;
     }
     true
+}
+
+/// The next start is from the stick; that start clears it.
+pub fn start_stick_next() -> bool {
+    set_bootinprod("1", &mut run)
 }
 
 /// PID 1 duties on the reader: mounts, cells on, and bootinprod cleared so the next
@@ -70,7 +75,7 @@ pub fn reader_init() -> bool {
         }
         msleep(10);
     }
-    if !clear_bootinprod(&mut run) {
+    if !set_bootinprod("0", &mut run) {
         show("err env");
         say("bootinprod NOT cleared: the next power-on may boot the stick again");
         msleep(3000);
@@ -135,9 +140,9 @@ mod tests {
     use super::*;
 
     /// The bootloader's variable: whether it was as wanted in the end, its value, and how often it was written.
-    fn after_setting(value: Option<&str>, takes: bool) -> (bool, Option<String>, usize) {
+    fn after_setting(to: &str, value: Option<&str>, takes: bool) -> (bool, Option<String>, usize) {
         let (mut value, mut writes) = (value.map(String::from), 0);
-        let ok = clear_bootinprod(&mut |argv| match argv {
+        let ok = set_bootinprod(to, &mut |argv| match argv {
             ["/usr/sbin/fw_printenv", "-n", "bootinprod"] => value.clone(),
             ["/usr/sbin/fw_setenv", "bootinprod", new] => {
                 writes += 1;
@@ -153,12 +158,15 @@ mod tests {
 
     #[test]
     fn bootinprod_is_only_written_when_needed_and_known() {
-        assert_eq!(after_setting(Some("1"), true), (true, Some("0".into()), 1));
-        assert_eq!(after_setting(Some("0"), true), (true, Some("0".into()), 0));
-        assert_eq!(after_setting(Some("7"), true), (false, Some("7".into()), 0));
-        assert_eq!(after_setting(None, true), (false, None, 0));
+        assert_eq!(after_setting("0", Some("1"), true), (true, Some("0".into()), 1));
+        assert_eq!(after_setting("0", Some("0"), true), (true, Some("0".into()), 0));
+        assert_eq!(after_setting("0", Some("7"), true), (false, Some("7".into()), 0));
+        assert_eq!(after_setting("0", None, true), (false, None, 0));
         // Written, but still the old value.
-        assert_eq!(after_setting(Some("1"), false), (false, Some("1".into()), 1));
+        assert_eq!(after_setting("0", Some("1"), false), (false, Some("1".into()), 1));
+        // To start the stick.
+        assert_eq!(after_setting("1", Some("0"), true), (true, Some("1".into()), 1));
+        assert_eq!(after_setting("1", Some("1"), true), (true, Some("1".into()), 0));
     }
 
     #[test]

@@ -8,7 +8,7 @@ HID braille display, and a Bluetooth one too. It speaks two protocols:
 - The standard HID braille display protocol (usage page 0x41), which VoiceOver and NVDA's
   "Standard HID Braille Display" driver use.
 
-On the reader it only changes `bootinprod` (cleared, so the stick is started once), the settings you
+On the reader it only changes `bootinprod` (whether the next start is from the stick), the settings you
 switch on the status line, and the devices you pair. Installing it on the reader's own
 storage is optional.
 
@@ -679,9 +679,10 @@ under **Home, volume and power** above.
 | Home + command or dot 1 to 5 | slot 1 to 5 | 2 s: pair that slot |
 | Home + command or dot 6 | USB | 2 s: empty the active slot |
 | Home + volume up | Bluetooth on | 2 s: upgrade from the stick |
-| Home + volume down | Bluetooth off | |
+| Home + volume down | Bluetooth off | 2 s: restart from the stick |
 | Fn + 1 to 6 (Mantis) | as Home + command 1 to 6 | the same |
 | Fn + Backspace (Mantis) | | 2 s: upgrade from the stick |
+| Fn + Enter (Mantis) | | 2 s: restart from the stick |
 | Volume up | next connection | 2 s: sound on |
 | Volume down | previous connection | 2 s: sound off |
 | Power | cells off | 2 s: reader off, whatever else is down |

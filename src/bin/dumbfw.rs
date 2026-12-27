@@ -795,6 +795,7 @@ fn main() {
         let held = keys.held(&mut Real, now());
         match held {
             Some(Held::Upgrade) => install::upgrade(model),
+            Some(Held::Stick) if is_reader => install::start_stick(),
             Some(Held::PowerOff) if is_reader => shutdown::power_off(messages::STAY_POWER_OFF, model.sound),
             _ => {}
         }
@@ -860,10 +861,7 @@ fn main() {
             msleep(3000);
         }
         if is_reader && (exit || no_input) {
-            notice(messages::STAY_REBOOTING);
-            shutdown::finish_up();
-            sys::sync();
-            sys::reboot();
+            shutdown::restart(messages::STAY_STARTING_STOCK);
         }
         let house = now() >= next_house;
         // On an interrupt or when a step is due, and each minute to be safe.

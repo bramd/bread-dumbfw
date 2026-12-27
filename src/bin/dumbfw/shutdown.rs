@@ -39,6 +39,13 @@ pub(super) fn finish_up() {
     msleep(100); // for the chip to lose its power
 }
 
+pub(super) fn restart(why: Text) {
+    notice(why);
+    finish_up();
+    sys::sync();
+    sys::reboot();
+}
+
 pub(super) fn power_off(why: Text, route: Route) {
     notice(why);
     // Heard as soon as the hold counts, so the button can be let go. A playback may never end.

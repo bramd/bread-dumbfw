@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Putting dumbfw on the reader's own storage, and taking it off.
+//! Putting dumbfw on the reader's own storage, taking it off, and starting the stick's.
 
 use super::*;
 use dumbfw::image;
@@ -46,35 +46,49 @@ pub(super) fn emmc_job(model: &Model) -> Option<Text> {
     })
 }
 
+/// Checks the stick's firmware, does `work` and saves the log on the stick. What to show if it fails.
+fn with_firmware(what: &str, work: impl FnOnce() -> Result<(), (String, Text)>) -> Result<(), Text> {
+    say!("{what} asked");
+    stick::mounted(|| {
+        notice(messages::STAY_CHECKING);
+        let result = image::check(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_NO_FIRMWARE)).and_then(|_| work());
+        match &result {
+            Ok(()) => say!("{what} done"),
+            Err((e, _)) => say!("{what}: {e}"),
+        }
+        feed_watchdog(); // saving takes a while too
+        stick::save_log(what);
+        result.map_err(|(_, shown)| shown)
+    })
+    .unwrap_or(Err(messages::JOB_NO_STICK))
+}
+
 /// Installs the stick's image on the eMMC and turns the reader off: the next power-on starts it.
 pub(super) fn upgrade(model: &Model) {
-    say("emmc: upgrade asked");
     if let Some(text) = refused(model) {
         return notice(text);
     }
-    let work = || {
-        notice(messages::STAY_CHECKING);
-        let result = image::check(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_NO_FIRMWARE)).and_then(|_| {
-            notice(messages::STAY_UPGRADING);
-            emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_UPGRADE_FAILED))
-        });
-        match &result {
-            Ok(()) => say("emmc: upgraded"),
-            Err((e, _)) => say!("emmc: upgrade: {e}"),
-        }
-        feed_watchdog(); // saving takes a while too
-        stick::save_log("upgrade");
-        result.map_err(|(_, shown)| shown)
-    };
-    match stick::mounted(work) {
-        None => notice(messages::JOB_NO_STICK),
-        Some(Err(shown)) => notice(shown),
-        Some(Ok(())) => {
-            notice(messages::STAY_UPGRADED);
-            feed_watchdog();
-            msleep(3000);
-            shutdown::power_off(messages::STAY_UPGRADED, model.sound);
-        }
+    let done = with_firmware("upgrade", || {
+        notice(messages::STAY_UPGRADING);
+        emmc::install(STICK, &feed_watchdog).map_err(|e| (e, messages::JOB_UPGRADE_FAILED))
+    });
+    if let Err(shown) = done {
+        return notice(shown);
+    }
+    notice(messages::STAY_UPGRADED);
+    feed_watchdog();
+    msleep(3000);
+    shutdown::power_off(messages::STAY_UPGRADED, model.sound);
+}
+
+/// Restarts from the stick.
+pub(super) fn start_stick() {
+    let done = with_firmware("start from the stick", || {
+        if dumbfw::start_stick_next() { Ok(()) } else { Err(("bootinprod not set".into(), messages::JOB_BOOT_SETUP_FAILED)) }
+    });
+    match done {
+        Ok(()) => shutdown::restart(messages::STAY_STARTING_STICK),
+        Err(shown) => notice(shown),
     }
 }
 
