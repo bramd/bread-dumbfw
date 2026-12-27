@@ -1186,6 +1186,14 @@ static void slots_test(int buttons)
     volume_up_is(buttons, 0);
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
+    /* Home with volume down held: a start from the stick, which needs firmware on it too. */
+    scan(123, 1);
+    scan(124, 1);
+    check_says("no firmware", 5000);
+    scan(124, 0);
+    scan(123, 0);
+    sleep_ms(3500);
+    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home and volume down held: no restart, bluetooth stays on");
 
     set_authorized(READER, 0);
     sleep_ms(1500);

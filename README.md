@@ -278,7 +278,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      chip's own address.
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
      on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
-     Home, Fn's slot keys), while it isn't connected.
+     Home, Fn's slot keys, Backspace and Enter), while it isn't connected.
      It tries twice in a row, 5.12 s each (the time to search all frequencies once), then four
      more times with a pause of 5, 10, 15 and 20 s before each, and stops after 82 s. Devices in
      a slot can also call the reader.
