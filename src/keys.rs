@@ -182,6 +182,7 @@ pub trait Firmware {
     fn set_bluetooth(&mut self, on: bool);
     fn set_sound(&mut self, on: bool);
     fn toggle_perkins(&mut self);
+    fn toggle_dst(&mut self);
     fn switch(&mut self, switch: Switch);
     /// A key that isn't part of a chord went down.
     fn press(&mut self, code: u8) -> Press;
@@ -534,6 +535,7 @@ mod tests {
         fn toggle_perkins(&mut self) {
             self.did.push("perkins".into());
         }
+        fn toggle_dst(&mut self) {}
         fn switch(&mut self, _: Switch) {}
         fn keyboard_off(&mut self, code: u8) -> bool {
             self.keyboard_off && (DOTS.contains(&code) || code == SPACE_CODE)

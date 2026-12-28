@@ -88,6 +88,8 @@ messages! { Group::Set;
     SET_SOUND_OFF = "sound off";
     SET_PERKINS_ON = "perkins on";
     SET_PERKINS_OFF = "perkins off";
+    SET_DST_ON = "daylight saving on";
+    SET_DST_OFF = "daylight saving off";
     SET_BLUETOOTH_ON = "bluetooth on";
     SET_BLUETOOTH_OFF = "bluetooth off";
     SET_BLUETOOTH_STARTING = "bluetooth starting";

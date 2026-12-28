@@ -92,7 +92,7 @@ pub const BLUETOOTH: Item = Item { name: "BluetoothEnabled", field: Bool(|s| &mu
 const SLEEP: Item = Item { name: "SleepTimeout", field: Minutes(|s| &mut s.sleep_minutes), access: ReadOnly };
 const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|s| &mut s.off_minutes), access: ReadOnly };
 const CLOCK_OFFSET: Item = Item { name: "Offset", field: Seconds(|s| &mut s.clock_offset), access: ReadOnly };
-const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst), access: ReadOnly };
+pub const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst), access: ReadWrite };
 
 const ITEMS: [Item; 7] = [SOUND, DISABLE_PERKINS, BLUETOOTH, SLEEP, POWER_OFF, CLOCK_OFFSET, DST];
 
@@ -105,12 +105,12 @@ pub struct Settings {
     pub bluetooth: bool,
     /// Off, the reader makes no sound at all.
     pub sound: bool,
-    /// Seconds from the hardware clock to local time without summer time. Stock takes the
+    /// Seconds from the hardware clock to local time without daylight saving. Stock takes the
     /// seconds of the time the user chose as 00, so it is usually up to a minute below the
     /// time zone's: 3574 for UTC+1, say.
     clock_offset: i64,
-    /// Summer time: an hour more.
-    dst: bool,
+    /// Daylight saving: an hour more.
+    pub dst: bool,
     /// Minutes without activity until the cells go off; 0 is never.
     pub sleep_minutes: u32,
     /// Minutes asleep until the reader switches off; 0 is never.
@@ -152,6 +152,10 @@ impl Settings {
 
     pub fn sound_text(&self) -> Text {
         if self.sound { messages::SET_SOUND_ON } else { messages::SET_SOUND_OFF }
+    }
+
+    pub fn dst_text(&self) -> Text {
+        if self.dst { messages::SET_DST_ON } else { messages::SET_DST_OFF }
     }
 }
 
@@ -249,7 +253,7 @@ mod tests {
     #[test]
     fn saves_only_what_is_read_write() {
         for item in ITEMS {
-            let writable = ["Beep", "DisablePerkinsInTerminal", "BluetoothEnabled"].contains(&item.name);
+            let writable = ["Beep", "DisablePerkinsInTerminal", "BluetoothEnabled", "DST"].contains(&item.name);
             let expected = if writable { "not on a reader" } else { "only read" };
             assert_eq!(save(item, || unreachable!()).unwrap_err(), expected);
         }

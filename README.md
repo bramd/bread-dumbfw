@@ -499,7 +499,7 @@ the same stick.
   time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock
   is never set and keeps UTC.
   - Local time comes from stock's `userTime.xml`: an offset, plus an hour if the user switched
-    summer time on. The offset is the time the user once chose, with the seconds as 00, minus
+    daylight saving on. The offset is the time the user once chose, with the seconds as 00, minus
     the clock's, so it differs per reader (3574 s instead of an hour, say).
   - Without usable values there, as before the user first sets the time, the clock's own time is
     shown.

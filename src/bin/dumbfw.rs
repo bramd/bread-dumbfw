@@ -219,6 +219,13 @@ impl Shared {
         say!("shown: {logged}");
     }
 
+    /// Changes a setting, says so and saves it.
+    fn change(&mut self, item: settings::Item, set: impl FnOnce(&mut Settings), text: fn(&Settings) -> Text) {
+        set(&mut self.settings);
+        self.notice(text(&self.settings));
+        std::thread::spawn(move || save(item));
+    }
+
     fn put_message(&mut self, message: Message) {
         self.activity();
         self.message = Some(message);
@@ -485,19 +492,16 @@ impl Firmware for Real {
 
     fn set_sound(&mut self, on: bool) {
         let mut st = fw().state.lock().unwrap();
-        st.settings.sound = on;
+        st.change(settings::SOUND, |s| s.sound = on, Settings::sound_text);
         st.cues.push(sound::Cue::SoundOn); // silent when it is off now
-        let text = st.settings.sound_text();
-        st.notice(text);
-        std::thread::spawn(|| save(settings::SOUND));
     }
 
     fn toggle_perkins(&mut self) {
-        let mut st = fw().state.lock().unwrap();
-        st.settings.disable_perkins ^= true;
-        let text = st.settings.perkins_text();
-        st.notice(text);
-        std::thread::spawn(|| save(settings::DISABLE_PERKINS));
+        fw().state.lock().unwrap().change(settings::DISABLE_PERKINS, |s| s.disable_perkins ^= true, Settings::perkins_text);
+    }
+
+    fn toggle_dst(&mut self) {
+        fw().state.lock().unwrap().change(settings::DST, |s| s.dst ^= true, Settings::dst_text);
     }
 
     fn switch(&mut self, switch: Switch) {
@@ -1142,6 +1146,33 @@ mod tests {
         assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
         assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
         assert_eq!(testing::state().pressed, [0; 256]);
+    }
+
+    #[test]
+    fn changing_a_setting_shows_it_and_starts_saving() {
+        let _firmware = testing::firmware();
+        // Sound, perkins off, daylight saving.
+        let changes: [(fn(), _, _); 6] = [
+            (|| Real.set_sound(false), "sound off", [false, false, false]),
+            (|| Real.set_sound(true), "sound on", [true, false, false]),
+            (|| Real.toggle_perkins(), "perkins off", [true, true, false]),
+            (|| Real.toggle_perkins(), "perkins on", [true, false, false]),
+            (|| Real.toggle_dst(), "daylight saving on", [true, false, true]),
+            (|| Real.toggle_dst(), "daylight saving off", [true, false, false]),
+        ];
+        for (change, text, expected) in changes {
+            testing::state().message = None;
+            change();
+            // Saving can't work here, and says so before the change itself.
+            let end = now() + 5.0;
+            while testing::now_shown() != "setting not saved," && now() < end {
+                msleep(1);
+            }
+            assert!(testing::state().message.as_mut().unwrap().turn_page(true, now()));
+            assert_eq!(testing::now_shown(), text);
+            let settings = testing::state().settings;
+            assert_eq!([settings.sound, settings.disable_perkins, settings.dst], expected);
+        }
     }
 
     #[test]
