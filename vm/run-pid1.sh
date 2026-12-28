@@ -14,7 +14,7 @@
 # 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
 # 10. Deep sleep, and what wakes it or holds it off.
 # 11. The charger, the USB-C port and an empty battery.
-# 12. No USB controller: the rest works.
+# 12. No USB controller, and no settings files of stock's: the rest works, and saving makes one.
 # 13. A model we do not know: back to stock at once.
 # Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, phones,
 # failures, powercuts, autooff, power, hang, no-usb, unknown, deep-sleep or charging; without one, all in turn.
@@ -296,14 +296,21 @@ chip_is_off
 ;;
 
 no-usb)
-echo "== no USB controller"
+echo "== no USB controller, no settings files"
 make_tree
+rm "$tree"/userprofile/*.xml
 make_profile
 make_stick
 run 'no-usb dummy_hcd.num=0' $with_profile
 want 'no USB device controller' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
-want 'dumbfw: settings: saved' "$log"
+printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<BrailleReaderProfile version="0.4">' \
+    '	<Setting name="DisablePerkinsInTerminal">true</Setting>' '	<Setting name="BluetoothEnabled">true</Setting>' '</BrailleReaderProfile>' >"$config"
+compare '' "$profile" || bad "not the right settings file made"
+debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null >"$WORK/pid1-stat.txt"
+want 'Mode: *0600' "$WORK/pid1-stat.txt"
+want 'User: *0 +Group: *0 ' "$WORK/pid1-stat.txt"
+if debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep userTime; then bad "a time file nobody asked for"; fi
 ;;
 
 powercuts)

@@ -33,6 +33,7 @@ pub mod sleep;
 pub mod sound;
 mod startup;
 pub mod status;
+mod stock_xml;
 pub mod sys;
 pub mod tusb320;
 mod uart;

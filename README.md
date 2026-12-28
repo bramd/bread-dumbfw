@@ -24,7 +24,7 @@ What is here:
 | `src/bthid.rs`, `src/sdp.rs` | The display over Bluetooth: pairing, the service record, the HID channels | `cargo test`; in QEMU with a simulated phone; BI 40X with a PC and an iPhone |
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | Charging, whichever chips the model has: the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; the BI 40X's in QEMU; BI 40X; BI 20X |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
-| `src/settings.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
+| `src/settings.rs`, `src/stock_xml.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
 | `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
 | `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters, by kind | Checked while building |
 | `src/hid.rs` | The HID protocol bytes | `cargo test`: they equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
@@ -101,6 +101,7 @@ everything in CI, without privileges or KVM.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - With an unknown model, it goes back to stock before USB and Bluetooth start.
   - Without a USB controller, the cells show `usb failed` and the rest works.
+  - Without stock's settings files, saving a setting makes one.
   - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
     setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
@@ -500,8 +501,8 @@ the same stick.
   - Local time comes from stock's `userTime.xml`: an offset, plus an hour if the user switched
     summer time on. The offset is the time the user once chose, with the seconds as 00, minus
     the clock's, so it differs per reader (3574 s instead of an hour, say).
-  - Without that file, as before the user first sets the time, the clock's own time is shown.
-    A file that can't be used gives dashes.
+  - Without usable values there, as before the user first sets the time, the clock's own time is
+    shown.
 - **Stock's settings:** `src/settings.rs` reads `globalConfig.xml` and `userTime.xml` from
   `userprofile` on stock's profile partition (`mmcblk0p6`) at boot. If anything can't be
   read, stock's default applies.
@@ -514,10 +515,10 @@ the same stick.
   `src/partition.rs` is careful with it.
   - The kernel refuses writes to it, except while a setting is saved. A read-only ext4
     mount alone can still write.
-  - To save, the partition is mounted for a moment, as stock does, which replays the
-    journal if needed. Only the one value changes. The new file is synced next to the old one
-    and then takes its place, so a power cut leaves one or the other (stock empties the file
-    and writes it again). After unmounting it is read back.
+  - To save, the partition is mounted for a moment, as stock does, which replays the journal if
+    needed. Only the one value changes; a missing value, or a missing or empty file, is made. The
+    new file is synced next to the old one and then takes its place, so a power cut leaves one or
+    the other (stock empties the file and writes it again). After unmounting it is read back.
   - A file that is cut off or looks different, or a partition ext4 marked as damaged, is
     left alone. Nothing is ever repaired or formatted.
   - It happens in a thread, so keys and braille never wait. A reboot or power-off waits

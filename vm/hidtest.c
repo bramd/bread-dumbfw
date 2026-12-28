@@ -39,8 +39,8 @@ static void check_shows(const char *text, const char *what)
     check(shows(text, 3000), what, NULL);
 }
 
-/* The clock line for the VM's hardware clock, give or take a second. */
-static int shows_clock(void)
+/* The clock line for the VM's hardware clock and this offset, give or take a second. */
+static int shows_clock(int offset)
 {
     static const char *digit[] = {"⠴", "⠂", "⠆", "⠒", "⠲", "⠢", "⠖", "⠶", "⠦", "⠔"};
     for (int try = 0; try < 30; try++) {
@@ -52,7 +52,7 @@ static int shows_clock(void)
         if (!ok)
             return 0;
         for (int off = -1; off <= 1; off++) {
-            time_t t = (time_t)(utc + 7174 + off);
+            time_t t = (time_t)(utc + offset + off);
             char ascii[32], text[128] = "";
             strftime(ascii, sizeof ascii, "%Y-%m-%d   %H:%M:%S", gmtime(&t));
             for (char *c = ascii; *c; c++)
@@ -1272,13 +1272,15 @@ static void hang_test(void)
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "hanging chip: back to the braille display");
 }
 
-/* No USB controller: the start goes on, and keys and messages work. */
-static void no_usb_test(void)
+/* No USB controller, and no settings files: the start goes on, and keys and messages work. */
+static void no_usb_test(int buttons)
 {
     check_says("usb failed, log saved", 60000);
-    sleep_ms(6000); /* Bluetooth starts */
+    sleep_ms(6000); /* the chip is looked for */
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins on", 5000);
+    check_says("perkins off", 5000);
+    bluetooth_chord(buttons, 1);
+    check_says("bluetooth on", 20000);
 }
 
 static int has_arg(int argc, char **argv, const char *name)
@@ -1420,7 +1422,7 @@ int main(int argc, char **argv)
         goto done;
     }
     if (has_arg(argc, argv, "--no-usb")) {
-        no_usb_test();
+        no_usb_test(buttons);
         goto done;
     }
     int switches = has_arg(argc, argv, "--switches");
@@ -1561,13 +1563,10 @@ reader_keys:;
     tap(CONNECTION_KEY, 50);
     check_shows(line1, "status: the protocol taken away");
     tap(63, 50);
-    if (perkins_off) {
-        check(shows_clock(), "thumb key: date and time", NULL);
-        sleep_ms(3000);
-        check(shows_clock(), "the clock runs", NULL);
-    } else {
-        check_shows("⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤   ⠤⠤⠱⠤⠤⠱⠤⠤", "thumb key: unknown date and time");
-    }
+    int offset = perkins_off ? 7174 : 0; /* with settings files or without */
+    check(shows_clock(offset), "thumb key: date and time", NULL);
+    sleep_ms(3000);
+    check(shows_clock(offset), "the clock runs", NULL);
     tap(62, 50);
     check_shows(MODEL, "another thumb key: the model");
     tap(63, 50);

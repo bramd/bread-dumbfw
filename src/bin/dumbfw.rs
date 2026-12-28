@@ -312,9 +312,9 @@ fn notice(text: Text) {
 
 /// Saves a setting as it is by then, and says so when that fails: it still holds then. Takes a
 /// while, so not in the main loop.
-fn save(name: &str, get: fn(&Settings) -> bool) {
-    if let Err(e) = settings::save(name, || get(&fw().state.lock().unwrap().settings)) {
-        say!("settings: {name} not saved: {e}");
+fn save(item: settings::Item) {
+    if let Err(e) = settings::save(item, || fw().state.lock().unwrap().settings) {
+        say!("settings: {} not saved: {e}", item.name);
         notice(messages::SAVE_SETTING_FAILED);
     }
 }
@@ -489,7 +489,7 @@ impl Firmware for Real {
         st.cues.push(sound::Cue::SoundOn); // silent when it is off now
         let text = st.settings.sound_text();
         st.notice(text);
-        std::thread::spawn(|| save(settings::SOUND, |s| s.sound));
+        std::thread::spawn(|| save(settings::SOUND));
     }
 
     fn toggle_perkins(&mut self) {
@@ -497,7 +497,7 @@ impl Firmware for Real {
         st.settings.disable_perkins ^= true;
         let text = st.settings.perkins_text();
         st.notice(text);
-        std::thread::spawn(|| save(settings::DISABLE_PERKINS, |s| s.disable_perkins));
+        std::thread::spawn(|| save(settings::DISABLE_PERKINS));
     }
 
     fn switch(&mut self, switch: Switch) {
@@ -955,7 +955,7 @@ fn main() {
             st.info.joined ^= now() >= next_tick;
             next_tick = now() + clock::until_next_second();
             st.wrong_role = cable.attached == 1 && !dumbfw::any_usb_disk(); // right for a stick
-            st.info.clock = st.settings.utc_offset.and_then(clock::local);
+            st.info.clock = clock::local(st.settings.utc_offset());
             st.refresh();
         }
     }

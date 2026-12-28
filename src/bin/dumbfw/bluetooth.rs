@@ -161,7 +161,7 @@ pub(super) fn set(on: bool) {
                 st.cues.push(cue); // not at the start or around deep sleep
             }
         }
-        save(settings::BLUETOOTH, |s| s.bluetooth);
+        save(settings::BLUETOOTH);
     });
 }
 
