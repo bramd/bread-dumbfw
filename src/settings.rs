@@ -89,10 +89,14 @@ pub const DISABLE_PERKINS: Item = Item { name: "DisablePerkinsInTerminal", field
 /// Only on with `AIRPLANE` off, so switching it on ends that too.
 pub const BLUETOOTH: Item = Item { name: "BluetoothEnabled", field: Bool(|s| &mut s.bluetooth), access: ReadWrite };
 
-const SLEEP: Item = Item { name: "SleepTimeout", field: Minutes(|s| &mut s.sleep_minutes), access: ReadOnly };
-const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|s| &mut s.off_minutes), access: ReadOnly };
+pub const SLEEP: Item = Item { name: "SleepTimeout", field: Minutes(|s| &mut s.sleep_minutes), access: ReadWrite };
+pub const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|s| &mut s.off_minutes), access: ReadWrite };
 const CLOCK_OFFSET: Item = Item { name: "Offset", field: Seconds(|s| &mut s.clock_offset), access: ReadOnly };
 pub const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst), access: ReadWrite };
+
+/// What stock takes: 0 to 60 minutes, and 0 to 4 whole hours.
+pub const MAX_SLEEP_MINUTES: u32 = 60;
+pub const MAX_OFF_HOURS: u32 = 4;
 
 const ITEMS: [Item; 7] = [SOUND, DISABLE_PERKINS, BLUETOOTH, SLEEP, POWER_OFF, CLOCK_OFFSET, DST];
 
@@ -156,6 +160,14 @@ impl Settings {
 
     pub fn dst_text(&self) -> Text {
         if self.dst { messages::SET_DST_ON } else { messages::SET_DST_OFF }
+    }
+
+    pub fn sleep_text(&self) -> Text {
+        if self.sleep_minutes == 0 { messages::SET_SLEEP_NEVER } else { messages::SET_SLEEP.with(self.sleep_minutes) }
+    }
+
+    pub fn off_text(&self) -> Text {
+        if self.off_minutes == 0 { messages::SET_POWER_OFF_NEVER } else { messages::SET_POWER_OFF.with(self.off_minutes / 60) }
     }
 }
 
@@ -253,8 +265,7 @@ mod tests {
     #[test]
     fn saves_only_what_is_read_write() {
         for item in ITEMS {
-            let writable = ["Beep", "DisablePerkinsInTerminal", "BluetoothEnabled", "DST"].contains(&item.name);
-            let expected = if writable { "not on a reader" } else { "only read" };
+            let expected = if item.name == "Offset" { "only read" } else { "not on a reader" };
             assert_eq!(save(item, || unreachable!()).unwrap_err(), expected);
         }
     }

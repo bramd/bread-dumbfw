@@ -28,23 +28,32 @@ pub enum Group {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Text {
     pub group: Group,
-    /// With `{slot}` and `{device}` still to fill in.
+    /// With `{slot}`, `{device}` and `{number}` still to fill in.
     pub text: &'static str,
+    number: u32,
 }
 
 impl Text {
+    pub fn with(self, number: u32) -> Text {
+        Text { number, ..self }
+    }
+
     pub fn fill(&self, slot: &str, device: &str) -> String {
-        self.text.replace("{slot}", slot).replace("{device}", device)
+        self.text.replace("{number}", &self.number.to_string()).replace("{slot}", slot).replace("{device}", device)
     }
 }
 
-/// The cells a text takes with a slot's name in it. That of a device may be longer than the
-/// cells: then it pans.
+/// The cells a text takes with a slot's name or a number up to 99 in it. A device's name may be
+/// longer than the cells: then it pans.
 const fn length(text: &str) -> usize {
     let (text, mut i, mut n) = (text.as_bytes(), 0, 0);
     while i < text.len() {
         if text[i] == b'{' {
-            n += if text[i + 1] == b's' { "bt1".len() } else { 0 };
+            n += match text[i + 1] {
+                b's' => "bt1".len(),
+                b'n' => "99".len(),
+                _ => 0,
+            };
             while text[i] != b'}' {
                 i += 1;
             }
@@ -60,7 +69,7 @@ macro_rules! messages {
     ($group:expr; $($name:ident = $text:literal;)*) => {
         $(pub const $name: Text = {
             assert!(length($text) <= CELLS, "this message doesn't fit on 20 cells");
-            Text { group: $group, text: $text }
+            Text { group: $group, text: $text, number: 0 }
         };)*
     };
 }
@@ -90,6 +99,10 @@ messages! { Group::Set;
     SET_PERKINS_OFF = "perkins off";
     SET_DST_ON = "daylight saving on";
     SET_DST_OFF = "daylight saving off";
+    SET_SLEEP = "sleep: {number} min";
+    SET_SLEEP_NEVER = "sleep: never";
+    SET_POWER_OFF = "power off: {number} h";
+    SET_POWER_OFF_NEVER = "power off: never";
     SET_BLUETOOTH_ON = "bluetooth on";
     SET_BLUETOOTH_OFF = "bluetooth off";
     SET_BLUETOOTH_STARTING = "bluetooth starting";
@@ -239,7 +252,7 @@ mod tests {
         let all = |m: Message| m.texts.into_iter().map(|t| t.1).collect::<Vec<_>>();
         assert_eq!(all(shown(&ONE_OF_EACH)), ["installed", "log saved", "charger connected", "sound on", "bt1: phone"]);
         for text in ONE_OF_EACH {
-            let other = Text { group: text.group, text: "new" };
+            let other = Text { text: "new", ..text };
             let mut want = all(shown(&ONE_OF_EACH));
             want.retain(|t| *t != text.fill("bt1", "phone"));
             want.insert(0, "new".into());
@@ -287,7 +300,7 @@ mod tests {
     #[test]
     fn a_device_cannot_have_a_slot_filled_in() {
         assert_eq!(CONN_DEVICE.fill("bt1", "{slot}"), "bt1: {slot}");
-        assert_eq!([CONN_DEVICE, CONN_PAIRED, CONN_USB].map(|t| length(t.text)), [5, 8, 3]);
+        assert_eq!([CONN_DEVICE, CONN_PAIRED, CONN_USB, SET_SLEEP].map(|t| length(t.text)), [5, 8, 3, 13]);
     }
 
     #[test]

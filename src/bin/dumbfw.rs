@@ -16,7 +16,7 @@ use dumbfw::hosts::{self, Hosts, Target};
 use dumbfw::keys::{thumb_forward, types, Firmware, Held, Keys, Press, DOTS, HOME_CODE, KEYBOARD, KEYPAD_SCANS, MODIFIERS, POWER_CODE, ROUTING_KEYS, VOLUME_DOWN_CODE, VOLUME_UP_CODE};
 use dumbfw::messages::{self, Message, Text};
 use dumbfw::settings::{self, Settings};
-use dumbfw::sleep::Sleep;
+use dumbfw::sleep::{self, Sleep};
 use dumbfw::sound::Route;
 use dumbfw::status::{self, Info, Link, Power, Switch};
 use dumbfw::wakeups::Wakeups;
@@ -224,6 +224,21 @@ impl Shared {
         set(&mut self.settings);
         self.notice(text(&self.settings));
         std::thread::spawn(move || save(item));
+    }
+
+    /// 0 is never, here and below.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the menu to come"))]
+    fn set_sleep_minutes(&mut self, minutes: u32) {
+        let minutes = minutes.min(settings::MAX_SLEEP_MINUTES);
+        self.sleep.timeout = sleep::after(minutes);
+        self.change(settings::SLEEP, |s| s.sleep_minutes = minutes, Settings::sleep_text);
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "for the menu to come"))]
+    fn set_off_hours(&mut self, hours: u32) {
+        let minutes = 60 * hours.min(settings::MAX_OFF_HOURS);
+        self.sleep.off_after = sleep::after(minutes);
+        self.change(settings::POWER_OFF, |s| s.off_minutes = minutes, Settings::off_text);
     }
 
     fn put_message(&mut self, message: Message) {
@@ -641,10 +656,7 @@ fn main() {
     let (mut keys, home_known) = input::load_keys(model, keymap);
     let settings = if is_reader { settings::load() } else { Settings::default() };
     // --sleep SECONDS and --off SECONDS are for the VM tests, which can't wait for minutes.
-    let after = |name, minutes: u32| {
-        let seconds = arg(name).and_then(|s| s.parse().ok()).unwrap_or(f64::from(minutes) * 60.0);
-        (seconds > 0.0).then_some(seconds)
-    };
+    let after = |name, minutes| arg(name).and_then(|s| s.parse().ok()).or(sleep::after(minutes));
     let sleep = Sleep::new(after("--sleep", settings.sleep_minutes), after("--off", settings.off_minutes), now());
     let shared = Shared::new(settings, sleep);
     let (braille, braille_reports) = mpsc::channel();
@@ -1148,6 +1160,19 @@ mod tests {
         assert_eq!(testing::state().pressed, [0; 256]);
     }
 
+    /// What a change says. Saving can't work here: that message comes first.
+    fn tries_to_save(change: impl Fn()) -> String {
+        testing::state().message = None;
+        change();
+        let end = now() + 5.0;
+        while testing::now_shown() != "setting not saved," {
+            assert!(now() < end, "not saved");
+            msleep(1);
+        }
+        testing::state().message.as_mut().unwrap().turn_page(true, now());
+        testing::now_shown()
+    }
+
     #[test]
     fn changing_a_setting_shows_it_and_starts_saving() {
         let _firmware = testing::firmware();
@@ -1161,17 +1186,30 @@ mod tests {
             (|| Real.toggle_dst(), "daylight saving off", [true, false, false]),
         ];
         for (change, text, expected) in changes {
-            testing::state().message = None;
-            change();
-            // Saving can't work here, and says so before the change itself.
-            let end = now() + 5.0;
-            while testing::now_shown() != "setting not saved," && now() < end {
-                msleep(1);
-            }
-            assert!(testing::state().message.as_mut().unwrap().turn_page(true, now()));
-            assert_eq!(testing::now_shown(), text);
+            assert_eq!(tries_to_save(change), text);
             let settings = testing::state().settings;
             assert_eq!([settings.sound, settings.disable_perkins, settings.dst], expected);
+        }
+    }
+
+    #[test]
+    fn changed_times_hold_at_once_and_0_is_never() {
+        let _firmware = testing::firmware();
+        // Minutes and hours, and what they become in minutes: no more than stock takes.
+        let changes = [
+            ((5, 1), [5, 60], ["sleep: 5 min", "power off: 1 h"]),
+            ((0, 0), [0, 0], ["sleep: never", "power off: never"]),
+            ((60, 4), [60, 240], ["sleep: 60 min", "power off: 4 h"]),
+            ((61, 5), [60, 240], ["sleep: 60 min", "power off: 4 h"]),
+        ];
+        for ((minutes, hours), expected, texts) in changes {
+            let said = [tries_to_save(|| testing::state().set_sleep_minutes(minutes)), tries_to_save(|| testing::state().set_off_hours(hours))];
+            assert_eq!(said, texts);
+            let mut st = testing::state();
+            assert_eq!([st.settings.sleep_minutes, st.settings.off_minutes], expected);
+            st.sleep.wake(0.0);
+            let seconds = expected.map(|m| if m == 0 { f64::INFINITY } else { f64::from(m) * 60.0 });
+            assert_eq!([st.sleep.due_at(0.0), st.sleep.off_in(0.0).unwrap_or(f64::INFINITY)], seconds);
         }
     }
 

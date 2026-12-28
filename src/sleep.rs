@@ -6,9 +6,14 @@
 /// Seconds from cells off to deep sleep: stock's.
 const DEEP_AFTER: f64 = 180.0;
 
+/// In seconds; 0 minutes is never.
+pub fn after(minutes: u32) -> Option<f64> {
+    (minutes > 0).then_some(f64::from(minutes) * 60.0)
+}
+
 pub struct Sleep {
     /// Seconds; `None` is never.
-    timeout: Option<f64>,
+    pub timeout: Option<f64>,
     active: f64,
     asleep: bool,
     /// When the cells went off.
@@ -20,7 +25,7 @@ pub struct Sleep {
     /// By the user, with power: only power wakes the cells again.
     by_user: bool,
     /// Seconds asleep without activity before the reader switches off; `None` is never.
-    off_after: Option<f64>,
+    pub off_after: Option<f64>,
     /// The last activity, falling asleep or charging.
     off_from: f64,
 }
