@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, the settings, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
@@ -183,7 +183,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    A charger gives a chord and `charger connected` 3 s after it is plugged in, and a lower
    chord and `charger disconnected` when it is unplugged; a computer only has its USB notes.
 3. **Press Home** to switch between the PC and the status line. On the status
-   line no key reaches the PC, and the thumb keys go through its three lines: right and next
+   line no key reaches the PC, and the thumb keys go through its four lines: right and next
    forward, left and previous back.
    - `BI 40X    86%   usb   ⡇⣀   ⢾⡱   ⣎⣱   ⢎⡱`: the model; the battery; the connection in use;
      Bluetooth; sound on ⢾⡱ or off ⢾⣀; the braille keyboard on ⣎⣱ or off ⣮⣵; external power.
@@ -198,6 +198,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
        full, ⣀⣀ not plugged in.
    - `2026-09-29   14:51:43`: local date and time, dashes when unknown. You can set it, see below.
    - `Brailliant BI 40X`: the model's full name.
+   - `open settings`: a routing key above it opens the settings, see below.
 
    **Home, volume and power** never reach the PC.
    - Only exact combinations work. With any other key down, the PC is told that all keys are
@@ -261,6 +262,19 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      goes on with that one.
    - A routing key anywhere else, or Home, cancels: `canceled`. When a host connects or leaves,
      you choose another connection or the cells go off, nothing is saved either.
+
+   **Change the settings** with any routing key once they are open: the cells show the new value
+   at once, and it is saved. The thumb keys go through the settings as through the lines, and
+   Home goes back to the first line.
+   - `perkins on` or `perkins off`: the braille keyboard. Not on the Mantis.
+   - `sound on` or `sound off`.
+   - `bluetooth on` or `bluetooth off`, with `bluetooth starting` or `bluetooth stopping`
+     meanwhile. Off, a slot in use goes to `usb`, and the settings stay open.
+   - `daylight saving on` or `daylight saving off`: on, the clock is an hour later.
+   - `sleep: 5 min`: when the cells go off. Each press takes the next of 1, 2, 3, 5, 10, 15, 30,
+     45 and 60 minutes and `sleep: never`.
+   - `power off: 3 h`: how long after that the reader switches off, 1 to 4 hours or
+     `power off: never`.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
@@ -318,18 +332,18 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 5. **Press power** to turn the cells off, and again to turn them on. In
    between nothing else wakes them and no key reaches the PC. Holding Home or power still
    works.
-   - **The cells also sleep after the time set in stock** ("sleep timeout", 5 minutes by
-     default): on the status line without a key press, with a PC without a key press or new
-     braille. A blinking cursor doesn't count. Any key then wakes them and does nothing
-     else. New braille, a charger plugged in or out, and the slot in use connecting or
-     disconnecting (also a device that takes over) wake them too.
+   - **The cells also sleep after the time in the settings** (stock's "sleep timeout", rounded
+     to the nearest choice; 5 minutes by default): on the status line without a key press, with
+     a PC without a key press or new braille. A blinking cursor doesn't count. Any key then
+     wakes them and does nothing else. New braille, a charger plugged in or out, and the slot
+     in use connecting or disconnecting (also a device that takes over) wake them too.
    - Either way only the cells and their voltage are off; USB stays connected. A stick
      plugged in meanwhile is only noticed once they are on again.
    - **Three minutes after the cells, the reader goes into deep sleep**, as stock does, if
      nothing is plugged in. Bluetooth goes off too, so then only power or a cable wakes it.
    - **After a longer sleep the reader switches off**, also with a PC or phone connected, as
-     the battery would drain almost as fast as in use. The time is stock's "auto power off"
-     (180 minutes by default, or never), counted from when the cells went off. Keys and new
+     the battery would drain almost as fast as in use. The time is in the settings (stock's
+     "auto power off", 3 hours by default), counted from when the cells went off. Keys and new
      braille start it again, also while power keeps the cells off. It doesn't run while the
      battery charges. With the sleep timeout set to never, only cells turned off with power
      count as asleep. Switching off loses the session's log, unless the stick went in first.

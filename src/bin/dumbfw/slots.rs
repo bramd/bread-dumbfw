@@ -17,6 +17,38 @@ impl Shared {
         }
     }
 
+    /// Goes to a slot or USB: its braille if it is connected, otherwise the status line. Only the
+    /// user switches Bluetooth on. `look_after`: seconds before looking for the slot's device.
+    pub(super) fn select(&mut self, target: Target, look_after: f64) {
+        if target != Target::Usb && self.bluetooth.on.is_none() {
+            return self.notice(messages::SET_NO_BLUETOOTH_YET);
+        }
+        if self.hosts.active() != target {
+            // Once settled: going past slots and back writes nothing.
+            self.save_hosts_after(look_after + 2.0);
+        } else {
+            // Chosen again: its device is called again, as after a key.
+            self.call_host();
+        }
+        self.hosts.select_from(target, now() + look_after);
+        self.show(false);
+        self.connection_notice();
+    }
+
+    /// With Bluetooth gone, a slot can't be in use: USB is. The caller's message goes before its
+    /// name. In the settings nothing is told, and they stay open.
+    pub(super) fn leave_slot(&mut self, in_menu: bool) {
+        if self.hosts.active() == Target::Usb {
+            return;
+        }
+        if in_menu {
+            self.hosts.select(Target::Usb);
+            self.save_hosts();
+        } else {
+            self.select(Target::Usb, 0.0);
+        }
+    }
+
     pub(super) fn connection_notice(&mut self) {
         let target = self.hosts.active().name();
         match self.hosts.device_name().map(String::from) {
@@ -142,33 +174,6 @@ pub(super) fn save() {
     }
 }
 
-/// Goes to a slot or USB: its braille if it is connected, otherwise the status line. Only the
-/// user switches Bluetooth on. `look_after`: seconds before looking for the slot's device.
-pub(super) fn select(target: Target, look_after: f64) {
-    let mut st = fw().state.lock().unwrap();
-    let slot = target != Target::Usb;
-    if slot && st.bluetooth.on.is_none() {
-        return st.notice(messages::SET_NO_BLUETOOTH_YET);
-    }
-    if st.hosts.active() != target {
-        // Once settled: going past slots and back writes nothing.
-        st.save_hosts_after(look_after + 2.0);
-    } else {
-        // Chosen again: its device is called again, as after a key.
-        st.call_host();
-    }
-    st.hosts.select_from(target, now() + look_after);
-    st.show(false);
-    st.connection_notice();
-}
-
-/// With Bluetooth gone, a slot can't be in use: USB is. The caller's message goes before its name.
-pub(super) fn to_usb() {
-    if fw().state.lock().unwrap().hosts.active() != Target::Usb {
-        select(Target::Usb, 0.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,11 +225,11 @@ mod tests {
         let _firmware = testing::firmware();
         load();
         state().bluetooth.on = Some(true);
-        select(Target::Slot(1), 0.0);
+        state().select(Target::Slot(1), 0.0);
         assert!(!state().saving.unsaved() && state().saving.due_at() == f64::INFINITY);
         // Read well, but then writing fails.
         state().saving = Saving::default();
-        select(Target::Slot(2), 0.0);
+        state().select(Target::Slot(2), 0.0);
         for shown in ["slots not saved", ""] {
             state().message = None;
             state().saving.take_due(f64::INFINITY);
@@ -244,7 +249,7 @@ mod tests {
         let _firmware = testing::firmware();
         let active = || state().hosts.active();
         // Without a chip only USB is there, and nothing to save.
-        select(Target::Slot(0), 0.0);
+        state().select(Target::Slot(0), 0.0);
         assert_eq!((active(), now_shown()), (Target::Usb, "no bluetooth yet".into()));
         state().save_hosts();
         assert!(!state().saving.unsaved());
@@ -252,7 +257,7 @@ mod tests {
         state().message = None;
         state().on_status = true;
         let began = now();
-        select(Target::Slot(1), 3.0);
+        state().select(Target::Slot(1), 3.0);
         let due = state().saving.due_at();
         assert!((began + 5.0..began + 60.0).contains(&due), "not while going past slots");
         assert!((began + 3.0..began + 60.0).contains(&state().hosts.look_at(began)));
@@ -261,10 +266,10 @@ mod tests {
         // Again: its device is called again, and there is nothing new to save.
         state().saving = Saving::default();
         let presses = state().bluetooth.presses;
-        select(Target::Slot(1), 0.0);
+        state().select(Target::Slot(1), 0.0);
         assert_eq!(state().bluetooth.presses, presses + 1);
         assert!(!state().saving.unsaved());
-        to_usb();
+        state().leave_slot(false);
         assert_eq!(active(), Target::Usb);
     }
 }

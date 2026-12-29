@@ -36,6 +36,11 @@ impl Text {
         Text { number, ..self }
     }
 
+    /// Without a slot or device in it.
+    pub fn plain(&self) -> String {
+        self.fill("", "")
+    }
+
     pub fn fill(&self, slot: &str, device: &str) -> String {
         self.text.replace("{number}", &self.number.to_string()).replace("{slot}", slot).replace("{device}", device)
     }

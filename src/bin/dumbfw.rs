@@ -41,6 +41,8 @@ mod input;
 mod install;
 #[path = "dumbfw/measure.rs"]
 mod measure;
+#[path = "dumbfw/menu.rs"]
+mod menu;
 #[path = "dumbfw/shutdown.rs"]
 mod shutdown;
 #[path = "dumbfw/slots.rs"]
@@ -84,6 +86,7 @@ struct Shared {
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
     clock_edit: Option<clock_edit::ClockEdit>, // only on the clock line
+    menu: Option<usize>, // the setting shown on the settings line
     message: Option<Message>,
     asked: Option<Switch>,          // the main loop has the chips that know the details
     shown: Option<[u8; 40]>,
@@ -108,6 +111,7 @@ impl Shared {
             on_status: false,
             line: 0,
             clock_edit: None,
+            menu: None,
             message: None,
             asked: None,
             shown: None,
@@ -182,7 +186,7 @@ impl Shared {
     /// Every host sees all keys released: what is pressed on the status stays here.
     fn show(&mut self, on_status: bool) {
         self.activity();
-        (self.on_status, self.line, self.clock_edit) = (on_status, 0, None);
+        (self.on_status, self.line, self.clock_edit, self.menu) = (on_status, 0, None, None);
         self.pressed = [0; 256];
         self.send_usb_keys();
         self.send_bluetooth_keys();
@@ -221,25 +225,42 @@ impl Shared {
         say!("shown: {logged}");
     }
 
-    fn change(&mut self, item: settings::Item, set: impl FnOnce(&mut Settings), text: fn(&Settings) -> Text) {
+    fn change(&mut self, item: settings::Item, set: impl FnOnce(&mut Settings)) {
         set(&mut self.settings);
-        self.notice(text(&self.settings));
         save(item);
     }
 
-    /// 0 is never, here and below.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the menu to come"))]
-    fn set_sleep_minutes(&mut self, minutes: u32) {
-        let minutes = minutes.min(settings::MAX_SLEEP_MINUTES);
-        self.sleep.timeout = sleep::after(minutes);
-        self.change(settings::SLEEP, |s| s.sleep_minutes = minutes, Settings::sleep_text);
+    /// With a message, for outside the menu.
+    fn change_and_say(&mut self, change: impl FnOnce(&mut Shared), text: fn(&Settings) -> Text) {
+        change(self);
+        self.notice(text(&self.settings));
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "for the menu to come"))]
-    fn set_off_hours(&mut self, hours: u32) {
-        let minutes = 60 * hours.min(settings::MAX_OFF_HOURS);
+    fn toggle_sound(&mut self) {
+        self.change(settings::SOUND, |s| s.sound ^= true);
+        if self.settings.sound {
+            self.cues.push(sound::Cue::SoundOn);
+        }
+    }
+
+    fn toggle_perkins(&mut self) {
+        self.change(settings::DISABLE_PERKINS, |s| s.disable_perkins ^= true);
+    }
+
+    fn toggle_dst(&mut self) {
+        self.change(settings::DST, |s| s.dst ^= true);
+    }
+
+    fn next_sleep_time(&mut self) {
+        let minutes = self.settings.next_sleep_minutes();
+        self.sleep.timeout = sleep::after(minutes);
+        self.change(settings::SLEEP, |s| s.sleep_minutes = minutes);
+    }
+
+    fn next_off_time(&mut self) {
+        let minutes = self.settings.next_off_minutes();
         self.sleep.off_after = sleep::after(minutes);
-        self.change(settings::POWER_OFF, |s| s.off_minutes = minutes, Settings::off_text);
+        self.change(settings::POWER_OFF, |s| s.off_minutes = minutes);
     }
 
     fn put_message(&mut self, message: Message) {
@@ -257,6 +278,9 @@ impl Shared {
     }
 
     fn switch_at(&self, code: u8) -> Option<Switch> {
+        if self.menu.is_some() {
+            return Some(Switch::Settings);
+        }
         let switch = self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells());
         switch.or(self.clock_edit.as_ref().map(|_| Switch::ClockField(None)))
     }
@@ -268,7 +292,11 @@ impl Shared {
             self.step_clock(forward);
             return true;
         }
-        self.line = (self.line + if forward { 1 } else { status::LINES - 1 }) % status::LINES;
+        if self.menu.is_some() {
+            self.step_menu(forward);
+            return true;
+        }
+        self.line = step(self.line, forward, status::LINES);
         true
     }
 
@@ -288,7 +316,7 @@ impl Shared {
         let mut cells = match &self.message {
             Some(message) => dumbfw::text_cells(message.text()),
             None if self.host_view() => self.hosts.cells(),
-            None => dumbfw::text_cells(&self.info.line(self.line, cells())),
+            None => dumbfw::text_cells(&self.menu_text().unwrap_or_else(|| self.info.line(self.line, cells()))),
         };
         if self.message.is_none() {
             self.mark_clock_field(&mut cells);
@@ -437,10 +465,10 @@ impl Real {
                 let on = fw().state.lock().unwrap().bluetooth.on == Some(true);
                 self.set_bluetooth(!on);
             }
-            Switch::Sound => self.set_sound(!sound_on()),
+            Switch::Sound => fw().state.lock().unwrap().change_and_say(Shared::toggle_sound, Settings::sound_text),
             Switch::Keyboard => self.toggle_perkins(),
-            Switch::DaylightSaving => fw().state.lock().unwrap().change(settings::DST, |s| s.dst ^= true, Settings::dst_text),
             Switch::ClockField(field) => fw().state.lock().unwrap().set_clock_field(field),
+            Switch::Settings => fw().state.lock().unwrap().menu_key(),
         }
     }
 }
@@ -480,7 +508,7 @@ impl Firmware for Real {
         if st.clock_edit.is_some() {
             return st.set_clock_field(None);
         }
-        let on_status = st.host_view();
+        let on_status = st.menu.is_some() || st.host_view();
         st.show(on_status);
     }
 
@@ -489,7 +517,7 @@ impl Firmware for Real {
     }
 
     fn select(&mut self, target: Target, settle: bool) {
-        slots::select(target, if settle { messages::NOTICE } else { 0.0 });
+        fw().state.lock().unwrap().select(target, if settle { messages::NOTICE } else { 0.0 });
     }
 
     fn step(&mut self, up: bool) -> Target {
@@ -524,17 +552,15 @@ impl Firmware for Real {
     }
 
     fn set_bluetooth(&mut self, on: bool) {
-        bluetooth::set(on);
+        fw().state.lock().unwrap().set_bluetooth(on, bluetooth::By::User);
     }
 
     fn set_sound(&mut self, on: bool) {
-        let mut st = fw().state.lock().unwrap();
-        st.change(settings::SOUND, |s| s.sound = on, Settings::sound_text);
-        st.cues.push(sound::Cue::SoundOn); // silent when it is off now
+        fw().state.lock().unwrap().change_and_say(|st| if st.settings.sound != on { st.toggle_sound() }, Settings::sound_text);
     }
 
     fn toggle_perkins(&mut self) {
-        fw().state.lock().unwrap().change(settings::DISABLE_PERKINS, |s| s.disable_perkins ^= true, Settings::perkins_text);
+        fw().state.lock().unwrap().change_and_say(Shared::toggle_perkins, Settings::perkins_text);
     }
 
     fn cells_off(&mut self) {
@@ -589,6 +615,11 @@ fn model_facts() -> Vec<String> {
     };
     let serial = bthid::serial().map(|s| format!("s/n {s}"));
     [serial, Some(image)].into_iter().flatten().collect()
+}
+
+/// The next or previous of `count`, round at both ends.
+fn step(at: usize, forward: bool, count: usize) -> usize {
+    (at + if forward { 1 } else { count - 1 }) % count
 }
 
 fn sound_on() -> bool {
@@ -673,13 +704,13 @@ fn main() {
     let (keyboard, keyboard_reports) = mpsc::channel();
     let (media, media_reports) = mpsc::channel();
     let keyboard = keys.map.iter().any(|&c| (KEYBOARD..=*MODIFIERS.end()).contains(&c)).then_some(keyboard);
-    let perkins = keys.map.iter().any(|c| DOTS.contains(c));
+    let has_perkins = keys.map.iter().any(|c| DOTS.contains(c));
     let _ = FW.set(Fw { state: Mutex::new(shared), display, report_desc: hid::report_descriptor(cells()), braille, keyboard, media, product: model.product });
     // "NLS eReader Humanware" is one cell too long for its 20.
     let name = model.product.trim_end_matches(" Humanware");
     {
         let mut st = fw().state.lock().unwrap();
-        (st.info.model, st.info.short, st.info.perkins) = (name, model.short, perkins);
+        (st.info.model, st.info.short, st.info.has_perkins) = (name, model.short, has_perkins);
     }
     // In the background: USB doesn't wait for it. No sound at start-up.
     let beeper = sound::start(model.sound);
@@ -1221,40 +1252,22 @@ mod tests {
     fn changing_a_setting_shows_it_and_starts_saving() {
         let _firmware = testing::firmware();
         let changes: [(fn(), _, _); 6] = [
-            (|| Real.switch(Switch::Sound), "sound off", [false, false, false]),
-            (|| Real.switch(Switch::Sound), "sound on", [true, false, false]),
-            (|| Real.switch(Switch::Keyboard), "perkins off", [true, true, false]),
-            (|| Real.switch(Switch::Keyboard), "perkins on", [true, false, false]),
-            (|| Real.switch(Switch::DaylightSaving), "daylight saving on", [true, false, true]),
-            (|| Real.switch(Switch::DaylightSaving), "daylight saving off", [true, false, false]),
+            (|| Real.switch(Switch::Sound), "sound off", [false, false]),
+            (|| Real.switch(Switch::Sound), "sound on", [true, false]),
+            (|| Real.set_sound(false), "sound off", [false, false]),
+            (|| Real.set_sound(true), "sound on", [true, false]),
+            (|| Real.switch(Switch::Keyboard), "perkins off", [true, true]),
+            (|| Real.switch(Switch::Keyboard), "perkins on", [true, false]),
         ];
         for (change, text, expected) in changes {
             assert_eq!(tries_to_save(change), text);
             let settings = testing::state().settings;
-            assert_eq!([settings.sound, settings.disable_perkins, settings.dst], expected);
+            assert_eq!([settings.sound, settings.disable_perkins], expected);
         }
-        assert!(matches!(testing::state().cues[..], [sound::Cue::SoundOn, sound::Cue::SoundOn]));
-    }
-
-    #[test]
-    fn changed_times_hold_at_once_and_0_is_never() {
-        let _firmware = testing::firmware();
-        // Minutes and hours, and what they become in minutes: no more than stock takes.
-        let changes = [
-            ((5, 1), [5, 60], ["sleep: 5 min", "power off: 1 h"]),
-            ((0, 0), [0, 0], ["sleep: never", "power off: never"]),
-            ((60, 4), [60, 240], ["sleep: 60 min", "power off: 4 h"]),
-            ((61, 5), [60, 240], ["sleep: 60 min", "power off: 4 h"]),
-        ];
-        for ((minutes, hours), expected, texts) in changes {
-            let said = [tries_to_save(|| testing::state().set_sleep_minutes(minutes)), tries_to_save(|| testing::state().set_off_hours(hours))];
-            assert_eq!(said, texts);
-            let mut st = testing::state();
-            assert_eq!([st.settings.sleep_minutes, st.settings.off_minutes], expected);
-            st.sleep.wake(0.0);
-            let seconds = expected.map(|m| if m == 0 { f64::INFINITY } else { f64::from(m) * 60.0 });
-            assert_eq!([st.sleep.due_at(0.0), st.sleep.off_in(0.0).unwrap_or(f64::INFINITY)], seconds);
-        }
+        testing::state().message = None;
+        Real.set_sound(true);
+        assert_eq!(testing::now_shown(), "sound on");
+        assert!(matches!(testing::state().cues[..], [sound::Cue::SoundOn, sound::Cue::SoundOn]), "none when it was on already");
     }
 
     #[test]
@@ -1282,7 +1295,7 @@ mod tests {
         const BACK: u8 = 18;
         const FORWARD: u8 = 20;
         let _firmware = testing::firmware();
-        for (code, line) in [(BACK, 2), (BACK, 1), (FORWARD, 2), (FORWARD, 0)] {
+        for (code, line) in [(BACK, 3), (BACK, 2), (FORWARD, 3), (FORWARD, 0)] {
             assert!(matches!(Real.press(code), Press::Taken(true)));
             assert_eq!(testing::state().line, line);
         }
@@ -1361,7 +1374,7 @@ mod tests {
         let _firmware = testing::firmware();
         notice(messages::SAVE_LOG_SAVED);
         Real.show_host();
-        slots::select(Target::Usb, 0.0);
+        testing::state().select(Target::Usb, 0.0);
         assert_eq!(testing::now_shown(), "usb, log saved");
         Real.home();
         assert!(testing::state().message.is_none());
@@ -1399,7 +1412,7 @@ mod tests {
         let _firmware = testing::firmware();
         testing::pair_two(&mut testing::state());
         let changes: [(fn(&mut Shared), _); 7] = [
-            (|st| (st.info.perkins, st.on_status) = (true, true), "---% bt1 ⣀⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| (st.info.has_perkins, st.on_status) = (true, true), "---% bt1 ⣀⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
             (|st| st.bluetooth.on = Some(true), "---% bt1 ⡇⢸ ⢾⡱ ⣎⣱ ⣀⣀"),
             (|st| st.hosts.select(Target::Usb), "---% ⣀⣀⣀ ⡇⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
             (|st| st.wrong_role = true, "---% ⣿⣿⣿ ⡇⣀ ⢾⡱ ⣎⣱ ⣀⣀"),

@@ -553,6 +553,27 @@ static void phone_test(int buttons)
     home_command(1, 100);
     check(shows(PC, 20000), "bluetooth on, slot 1: connects by itself", NULL);
 
+    tap(123, 100);
+    tap(61, 50);
+    check_says("open settings", 2000);
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("perkins off", 2000);
+    tap(63, 50);
+    tap(63, 50);
+    check_says("bluetooth on", 2000);
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("bluetooth stopping", 2000);
+    check_says("bluetooth off", 5000);
+    sleep_ms(3500);
+    check_says("bluetooth off", 0); /* the settings stay open */
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("bluetooth starting", 2000);
+    check_says("bluetooth on", 20000);
+    tap(123, 100);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth off in the settings: usb in use");
+    home_command(1, 100);
+    check(shows(PC, 20000), "and slot 1 connects again", NULL);
+
     home_command(6, 100);
     check_says("usb", 2000);
     phone("leave");

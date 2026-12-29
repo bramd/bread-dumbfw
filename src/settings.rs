@@ -86,9 +86,11 @@ pub const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|
 pub const CLOCK_OFFSET: Item = Item { name: "Offset", field: Seconds(|s| &mut s.clock_offset) };
 pub const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst) };
 
-/// What stock takes: 0 to 60 minutes, and 0 to 4 whole hours.
-pub const MAX_SLEEP_MINUTES: u32 = 60;
-pub const MAX_OFF_HOURS: u32 = 4;
+/// The sleep times to choose from; 0 is never. Stock takes any up to 60.
+const SLEEP_CHOICES: [u32; 10] = [0, 1, 2, 3, 5, 10, 15, 30, 45, 60];
+
+/// What stock takes, in whole hours; 0 is never.
+const MAX_OFF_HOURS: u32 = 4;
 
 const ITEMS: [Item; 7] = [SOUND, DISABLE_PERKINS, BLUETOOTH, SLEEP, POWER_OFF, CLOCK_OFFSET, DST];
 
@@ -128,6 +130,7 @@ impl Settings {
             }
         }
         settings.bluetooth &= bool_value(config, AIRPLANE) != Some(true);
+        settings.sleep_minutes = nearest_choice(settings.sleep_minutes);
         settings
     }
 
@@ -154,13 +157,26 @@ impl Settings {
         if self.dst { messages::SET_DST_ON } else { messages::SET_DST_OFF }
     }
 
+    pub fn next_sleep_minutes(&self) -> u32 {
+        SLEEP_CHOICES.into_iter().find(|&c| c > self.sleep_minutes).unwrap_or(0)
+    }
+
     pub fn sleep_text(&self) -> Text {
         if self.sleep_minutes == 0 { messages::SET_SLEEP_NEVER } else { messages::SET_SLEEP.with(self.sleep_minutes) }
+    }
+
+    pub fn next_off_minutes(&self) -> u32 {
+        (self.off_minutes / 60 + 1) % (MAX_OFF_HOURS + 1) * 60
     }
 
     pub fn off_text(&self) -> Text {
         if self.off_minutes == 0 { messages::SET_POWER_OFF_NEVER } else { messages::SET_POWER_OFF.with(self.off_minutes / 60) }
     }
+}
+
+/// The longest of two that are as near.
+fn nearest_choice(minutes: u32) -> u32 {
+    SLEEP_CHOICES.into_iter().rev().min_by_key(|c| c.abs_diff(minutes)).unwrap()
 }
 
 /// The item's file with this text for it, new if there is none, or None if nothing changes.
@@ -241,7 +257,7 @@ mod tests {
             (SOUND, setting("Beep", "0"), Settings { sound: false, ..default }),
             (DISABLE_PERKINS, setting("DisablePerkinsInTerminal", "1"), Settings { disable_perkins: true, ..default }),
             (BLUETOOTH, setting("BluetoothEnabled", "1"), Settings { bluetooth: true, ..default }),
-            (SLEEP, setting("SleepTimeout", "7"), Settings { sleep_minutes: 7, ..default }),
+            (SLEEP, setting("SleepTimeout", "10"), Settings { sleep_minutes: 10, ..default }),
             (POWER_OFF, setting("AutoPowerOffTimeout", "7"), Settings { off_minutes: 7, ..default }),
             (CLOCK_OFFSET, element("Offset", "3574"), Settings { clock_offset: 3574, ..default }),
             (DST, element("DST", "on"), Settings { dst: true, ..default }),
@@ -249,6 +265,14 @@ mod tests {
         assert_eq!(ITEMS.map(|i| i.name), expected.each_ref().map(|e| e.0.name));
         for (item, (config, user_time), settings) in expected {
             assert_eq!(Settings::from_xml(&config, &user_time), settings, "{}", item.name);
+        }
+    }
+
+    #[test]
+    fn the_sleep_time_is_the_nearest_choice() {
+        for (stock, nearest) in [(4, 5), (7, 5), (8, 10), (20, 15), (25, 30), (37, 30), (38, 45), (u32::MAX, 60)] {
+            let config = format!("<Setting name=\"SleepTimeout\">{stock}</Setting>");
+            assert_eq!(Settings::from_xml(&config, "").sleep_minutes, nearest, "{stock}");
         }
     }
 

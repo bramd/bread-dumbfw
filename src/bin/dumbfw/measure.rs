@@ -163,7 +163,7 @@ fn set_state(wanted: Option<&Wanted>) {
         st.cells_off();
     }
     if st.bluetooth.on.is_some_and(|on| on != bt) {
-        bluetooth::with_chip(&mut st, messages::SET_BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
+        st.with_chip(messages::SET_BLUETOOTH_BUSY, bluetooth::By::Firmware, move || {
             bluetooth::switch(bt);
         });
     }
