@@ -9,7 +9,7 @@ HID braille display, and a Bluetooth one too. It speaks two protocols:
   "Standard HID Braille Display" driver use.
 
 On the reader it only changes `bootinprod` (whether the next start is from the stick), the settings you
-switch on the status line, and the devices you pair. Installing it on the reader's own
+switch on the status line, and the Bluetooth pairings. Installing it on the reader's own
 storage is optional.
 
 What is here:
@@ -25,7 +25,8 @@ What is here:
 | `src/charging.rs`, `src/bq25895.rs`, `src/bq24075.rs`, `src/tusb320.rs`, `src/cc.rs`, `src/usb3751.rs`, `src/rt9428.rs` | Charging, whichever chips the model has: the two chargers, the USB-C chip, the USB-C offer without that chip, the kind of USB source, and the fuel gauge | `cargo test`; the BI 40X's in QEMU; BI 40X; BI 20X |
 | `src/model.rs` | The model and the cells' type, from the EEPROM | `cargo test`; in QEMU |
 | `src/settings.rs`, `src/stock_xml.rs`, `src/partition.rs` | Stock's settings, and writing them safely | `cargo test`; in QEMU, with power cuts while saving |
-| `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's braille and link key | `cargo test`; in QEMU with two simulated devices |
+| `src/stock_bluez.rs` | The pairings, shared with stock | `cargo test`; in QEMU, with a restart after pairing |
+| `src/hosts.rs` | USB and the five Bluetooth slots: which one is active, pairing mode, each one's device and braille | `cargo test`; in QEMU with two simulated devices |
 | `src/messages.rs` | What the firmware itself says on the cells, at most 20 characters, by kind | Checked while building |
 | `src/hid.rs` | The HID protocol bytes | `cargo test`: they equal the C version's, and the report descriptor stock's (`src/golden-c.txt`) |
 | The rest of `src/` | Shared helpers, keys, status lines, sound, logging: the top of each file says what it is | `cargo test` |
@@ -101,7 +102,8 @@ everything in CI, without privileges or KVM.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - With an unknown model, it goes back to stock before USB and Bluetooth start.
   - Without a USB controller, the cells show `usb failed` and the rest works.
-  - Without stock's settings files, saving a setting makes them.
+  - Without stock's settings files, saving a setting makes them. A device paired in stock gets
+    a slot.
   - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
     setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
@@ -290,20 +292,18 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - **To pair, hold Home with command 1 to 5 for 2 s**. `bt4 pairing` shows for 3 s, and
      then the status line with `bt4` and ⡇⢸ and ⡷⢾ in turn. On the PC, add a Bluetooth
      device and choose the model's name (`Brailliant BI 40X`) with the serial number; there is
-     no code to compare. `paired: ` and the device's name show for 3 s. Only then does the slot's old
-     device, if any, go. Any key or button, or 3 minutes without a device, stops it:
+     no code to compare. `paired: ` and the device's name show for 3 s. Only then is the slot's old
+     device, if any, unpaired. Any key or button, or 3 minutes without a device, stops it:
      `pairing stopped`, and the connection from before is back. A long low note says pairing
      has started, and comes back softly every 10 s while it lasts; three falling notes say
      it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
      says `bluetooth off`.
    - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
-     can't connect until it is paired again. Otherwise `bt1 already empty`, or on USB
+     is unpaired, in stock too. Otherwise `bt1 already empty`, or on USB
      `no slot in use`.
-   - **Devices paired in stock** work here too. The first time, while there is no slots file
-     yet, the firmware takes over the five most recently connected, the last one in `bt1`;
-     the reader still starts on USB. After that each firmware keeps its own keys: a device
-     paired in one has to pair again in the other. The PC sees one reader, as both use the
-     chip's own address.
+   - **Pairings are shared with stock:** a device paired in one works in the other. At each
+     start, empty slots get the computers, phones, tablets and watches paired in stock that
+     have no slot yet, the last connected first. A device unpaired in stock leaves its slot.
    - The reader calls the slot's device when you choose the slot, when Bluetooth goes on, and
      on any key that isn't the reader's own (volume, power, Fn, Home and what is pressed with
      Home, Fn's slot keys, Backspace and Enter), while it isn't connected.
@@ -313,8 +313,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    - When a device ends the connection, the reader waits until you press one of those keys
      or change slots: calling could wake a PC that just went to sleep. After a timeout (out of range) it calls the
      device back on its own at once, with a series like that, also in the background.
-   - A device that has removed the reader is removed from its slot (`bt2 unpaired by
-     host`). Another failed link key check shows `bt2 key check failed`, and then the reader
+   - A device that has removed the reader is unpaired (`bt2 unpaired by host`). Another failed link key check shows `bt2 key check failed`, and then the reader
      waits as above.
    - The reader plays three rising notes when the device in use connects and three falling
      ones when it disconnects. Switching Bluetooth on gives the same high note twice, off
@@ -490,12 +489,11 @@ the same stick.
   key map.
 - **Connections:** `src/hosts.rs` has the slots, pairing mode and each host's own braille,
   so that switching shows it at once. Only the active host gets keys.
-  - The slots and the active one are in `userprofile/dumbfw-slots.txt` on stock's profile
-    partition, saved 2 s after a change or before a restart. Stock's own list of devices
-    (`wirelessprofile/known_hid_devices.json`) has no slots, and stock drops fields it
-    doesn't know. It is only read, as are stock's link keys.
-  - A slots file that is there but can't be read is never saved over until the next restart,
-    as that would lose every pairing. A failed save is tried again 30 s later and before a
+  - The connection in use and each slot's address are in `userprofile/dumbfw-slots.txt` on
+    stock's profile partition; names and link keys are only with stock's pairings. Changes to
+    either are saved after 2 s or before a restart.
+  - If either can't be read, nothing is saved until the next restart, as that would lose the
+    slots. A failed save is tried again 30 s later and before a
     reboot.
   - Names, addresses and link keys of devices never go to the log.
   - A device's name is only taken once it has connected with its key: anyone can send a name
@@ -647,7 +645,6 @@ the same stick.
     packet for Wireshark. Device addresses are replaced by 01:00:00:00:00:00 and so on, keys,
     PINs, passkeys and names are blanked, and data keeps only its headers, so nothing typed or
     read is in it.
-  - Link keys are not shared with stock, which keeps its own.
 - **Beeps** follow leaven's `unlock-sound.sh` routes and mixer settings, but for the volumes: the RT5640
   speaker on the BI 40X, the DA7213 speaker on the 20-cell speaker models, the piezo
   (PWM channel 3) on the Mantis Q40 and eReader. `src/sound/` drives the speaker through
