@@ -16,7 +16,7 @@ const BLUEZ: &str = "wirelessprofile/lib/bluetooth";
 const LIST: &str = "wirelessprofile/known_hid_devices.json";
 const MAX: u64 = 64 * 1024;
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Pairing {
     pub address: String,
     pub name: String,

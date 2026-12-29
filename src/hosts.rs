@@ -82,6 +82,10 @@ pub struct Hosts {
     hosts: [Host; SLOTS + 1],
     /// Paired with each slot.
     devices: [Option<Pairing>; SLOTS],
+    /// Addresses of devices that came, went or changed since the last save.
+    changed: Vec<String>,
+    /// Our own address: stock's folder needs it if nothing was ever paired there.
+    pub chip: String,
     /// With the active slot: where to go back to without a device, and when.
     pairing: Option<(Target, f64)>,
     /// When the reader may start looking for the active slot's device.
@@ -90,7 +94,7 @@ pub struct Hosts {
 
 impl Default for Hosts {
     fn default() -> Hosts {
-        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), pairing: None, look_from: 0.0 }
+        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), changed: Vec::new(), chip: String::new(), pairing: None, look_from: 0.0 }
     }
 }
 
@@ -220,7 +224,9 @@ impl Hosts {
     /// Returns whether there was a device in it.
     pub fn empty(&mut self, slot: usize) -> bool {
         self.set_connected(Target::Slot(slot), false);
-        self.devices[slot].take().is_some()
+        let device = self.devices[slot].take();
+        self.changed.extend(device.iter().map(|d| d.address.clone()));
+        device.is_some()
     }
 
     pub fn pairing(&self) -> bool {
@@ -260,7 +266,10 @@ impl Hosts {
             }
             None => self.set_connected(Target::Slot(slot), false),
         }
-        self.devices[slot] = Some(Pairing::new(address, name, 0, key));
+        // The new one first: that is the order on the disk too.
+        self.changed.push(address.into());
+        let before = self.devices[slot].replace(Pairing::new(address, name, 0, key));
+        self.changed.extend(before.map(|d| d.address));
         true
     }
 
@@ -277,6 +286,7 @@ impl Hosts {
         match self.devices.iter_mut().flatten().find(|d| d.address == address && d.name != name) {
             Some(d) => {
                 d.name = name;
+                self.changed.push(address.into());
                 true
             }
             None => false,
@@ -349,6 +359,25 @@ impl Hosts {
         text
     }
 
+    /// Whether there is something to save in stock's files.
+    pub fn devices_changed(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    pub fn take_unsaved(&mut self) -> Unsaved {
+        let device = |address: String| {
+            let pairing = self.devices.iter().flatten().find(|d| d.address == address).cloned();
+            (address, pairing)
+        };
+        let devices = std::mem::take(&mut self.changed).into_iter().map(device).collect();
+        Unsaved { text: self.to_text(), chip: self.chip.clone(), devices }
+    }
+
+    /// Saving failed.
+    pub fn put_back(&mut self, unsaved: Unsaved) {
+        self.changed.extend(unsaved.devices.into_iter().map(|d| d.0));
+    }
+
     /// Also returns the text of our file. A file that is there but can't be read is an error:
     /// saving over it would lose the slots.
     pub fn load(part: &str) -> Result<(Hosts, String), String> {
@@ -359,12 +388,37 @@ impl Hosts {
     }
 }
 
-/// `text` is asked for when it is our turn, so the last of two saves writes the newest.
-pub fn save(part: &str, text: impl FnOnce() -> String) -> Result<(), String> {
-    partition::replace_file(part, FILE, FILE_MAX, |old| {
-        let new = text();
-        Ok((new != old).then_some(new))
-    })
+/// What a save writes.
+#[derive(Clone, Default)]
+pub struct Unsaved {
+    /// Our own file.
+    pub text: String,
+    chip: String,
+    /// By address, as they are to be in stock; None: not paired any more.
+    devices: Vec<(String, Option<Pairing>)>,
+}
+
+impl Unsaved {
+    /// Stock's files first: without them a slot is empty at the next start. Returns the files
+    /// written, with their text.
+    fn write(&self, dir: &str) -> Result<Vec<(String, String)>, String> {
+        let mut files = Vec::new();
+        for (address, device) in &self.devices {
+            match device {
+                Some(pairing) => files.extend(stock_bluez::store(dir, &self.chip, pairing)?),
+                None => stock_bluez::remove(dir, address)?,
+            }
+        }
+        let path = format!("{dir}/{FILE}");
+        let text = partition::replace(&path, FILE_MAX, |old| Ok((self.text != old).then(|| self.text.clone())))?;
+        files.extend(text.map(|t| (path, t)));
+        Ok(files)
+    }
+}
+
+/// `unsaved` is asked for when it is our turn, so the last of two saves writes the newest.
+pub fn save(part: &str, unsaved: impl FnOnce() -> Unsaved) -> Result<(), String> {
+    partition::change_files(part, |dir| unsaved().write(dir))
 }
 
 #[cfg(test)]
@@ -680,5 +734,48 @@ mod tests {
         // From before, when names and keys were in it too.
         let old = Hosts::new(&format!("active bt1\nbt1 {A} My PC\nkey {A} {} 7 0\n", "00".repeat(16)), vec![paired(A, "PC")]);
         assert!(old.active_address() == Some(A) && old.keys() == [(A.to_string(), KEY)]);
+    }
+
+    #[test]
+    fn saved_in_stock_too() {
+        let dir = &std::env::temp_dir().join(format!("dumbfw-hosts-{}", std::process::id())).to_str().unwrap().to_string();
+        std::fs::create_dir_all(format!("{dir}/userprofile")).unwrap();
+        let start = || {
+            let file = std::fs::read_to_string(format!("{dir}/{FILE}")).unwrap();
+            Hosts::new(&file, stock_bluez::pairings(dir).unwrap())
+        };
+        let mut h = Hosts { chip: "00:00:5E:00:53:FF".into(), ..Hosts::default() };
+        let pair = |h: &mut Hosts, slot, address, name| {
+            h.start_pairing(slot, 0.0);
+            assert!(h.paired(address, name, KEY) && h.devices_changed());
+        };
+        pair(&mut h, 1, A, "PC\n");
+        pair(&mut h, 3, B, "phone");
+        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 3);
+        assert!(!h.devices_changed() && start().devices == h.devices && start().active() == Slot(3));
+        // Only what changed is written: here not our own file.
+        assert!(h.set_name(A, "laptop"));
+        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 1);
+        assert_eq!(in_slots(&start()), ["", "laptop", "", "phone", ""]);
+        // Moved, over another one: that is gone in stock too. A save that failed comes again.
+        pair(&mut h, 3, A, "laptop");
+        let failed = h.take_unsaved();
+        h.put_back(failed);
+        assert!(h.devices_changed());
+        h.take_unsaved().write(dir).unwrap();
+        assert_eq!((in_slots(&start()), stock_bluez::pairings(dir).unwrap().len()), (["", "", "", "laptop", ""], 1));
+        // Paired and gone before it was saved.
+        pair(&mut h, 0, B, "phone");
+        h.remove_device(B);
+        h.empty(3);
+        h.take_unsaved().write(dir).unwrap();
+        assert!(stock_bluez::pairings(dir).unwrap().is_empty() && in_slots(&start()) == [""; SLOTS]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_left_stock_is_not_removed_there_again() {
+        let h = Hosts::new(&format!("bt1 {A}\nbt2 {B}\n"), vec![paired(A, "PC")]);
+        assert!(!h.devices_changed());
     }
 }
