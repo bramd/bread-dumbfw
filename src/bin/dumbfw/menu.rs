@@ -10,10 +10,11 @@ struct Entry {
 }
 
 /// Perkins first, as not all models have it.
-static ENTRIES: [Entry; 6] = [
+static ENTRIES: [Entry; 7] = [
     Entry { change: Shared::toggle_perkins, text: |st| st.settings.perkins_text() },
-    Entry { change: Shared::toggle_sound, text: |st| st.settings.sound_text() },
     Entry { change: Shared::toggle_bluetooth, text: Shared::bluetooth_text },
+    Entry { change: Shared::next_slot, text: Shared::slot_text },
+    Entry { change: Shared::toggle_sound, text: |st| st.settings.sound_text() },
     Entry { change: Shared::toggle_dst, text: |st| st.settings.dst_text() },
     Entry { change: Shared::next_sleep_time, text: |st| st.settings.sleep_text() },
     Entry { change: Shared::next_off_time, text: |st| st.settings.off_text() },
@@ -84,8 +85,8 @@ mod tests {
             [("sound off", [false, false, false]), ("sound on", [false, true, false])],
             [("daylight saving on", [false, true, true]), ("daylight saving off", [false, true, false])],
         ];
-        for (thumbs, changes) in settings.into_iter().enumerate() {
-            (0..thumbs).for_each(|_| thumb(true)); // past bluetooth
+        for (thumbs, changes) in [0, 3, 1].into_iter().zip(settings) {
+            (0..thumbs).for_each(|_| thumb(true)); // past bluetooth and the slot
             for (cell, (text, expected)) in [19, 0].into_iter().zip(changes) {
                 route(cell);
                 let settings = testing::state().settings;
@@ -126,8 +127,8 @@ mod tests {
     #[test]
     fn thumb_keys_go_round_the_settings_of_this_model() {
         let _firmware = testing::firmware();
-        let all = ["perkins on", "sound on", "no bluetooth yet", "daylight saving off", "sleep: 5 min", "power off: 3 h", "perkins on"];
-        for (has_perkins, mut texts) in [(true, all.to_vec()), (false, [&all[1..6], &all[1..2]].concat())] {
+        let all = ["perkins on", "no bluetooth yet", "slot: usb", "sound on", "daylight saving off", "sleep: 5 min", "power off: 3 h", "perkins on"];
+        for (has_perkins, mut texts) in [(true, all.to_vec()), (false, [&all[1..7], &all[1..2]].concat())] {
             for forward in [true, false] {
                 on_the_line(has_perkins);
                 route(0);
@@ -139,6 +140,40 @@ mod tests {
                 texts.reverse(); // the way back
             }
         }
+    }
+
+    #[test]
+    fn the_slots_go_round_and_the_settings_stay_open() {
+        use bthid::Reader;
+        let _firmware = testing::firmware();
+        on_the_line(false);
+        {
+            let mut st = testing::state();
+            (st.bluetooth.on, st.sleep.timeout) = (Some(true), Some(60.0));
+            testing::pair_two(&mut st);
+        }
+        route(0);
+        thumb(true);
+        assert_shown("slot: bt1");
+        for name in ["bt2", "bt3", "bt4", "bt5", "usb", "bt1"] {
+            route(0);
+            assert_shown(&format!("slot: {name}"));
+        }
+        let look_at = testing::state().hosts.look_at(now());
+        assert!(look_at > now() + 1.0 && look_at < testing::state().saving.due_at(), "not while going past slots");
+        for (device, connected, text) in [("one", true, "slot: bt1"), ("one", false, "slot: bt1"), ("two", true, "slot: bt2")] {
+            assert!(testing::state().sleep.due(now() + 1e6));
+            bluetooth::Bluetooth.connected(device, connected);
+            assert!(!testing::state().sleep.asleep());
+            assert_shown(text);
+        }
+        assert_eq!(testing::now_shown(), "");
+        use sound::Cue::{BluetoothConnected, BluetoothDisconnected};
+        assert_eq!(testing::state().cues, [BluetoothConnected, BluetoothDisconnected, BluetoothConnected]);
+        Real.home();
+        assert!(!testing::state().host_view());
+        Real.home();
+        assert!(testing::state().host_view());
     }
 
     #[test]

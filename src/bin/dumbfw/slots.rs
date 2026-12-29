@@ -23,6 +23,12 @@ impl Shared {
         if target != Target::Usb && self.bluetooth.on.is_none() {
             return self.notice(messages::SET_NO_BLUETOOTH_YET);
         }
+        self.go_to(target, look_after);
+        self.show(false);
+        self.connection_notice();
+    }
+
+    fn go_to(&mut self, target: Target, look_after: f64) {
         if self.hosts.active() != target {
             // Once settled: going past slots and back writes nothing.
             self.save_hosts_after(look_after + 2.0);
@@ -31,8 +37,18 @@ impl Shared {
             self.call_host();
         }
         self.hosts.select_from(target, now() + look_after);
-        self.show(false);
-        self.connection_notice();
+    }
+
+    /// In the settings: as volume up.
+    pub(super) fn next_slot(&mut self) {
+        self.go_to(self.hosts.step(true), messages::NOTICE);
+    }
+
+    pub(super) fn slot_text(&self) -> Text {
+        match self.hosts.active() {
+            Target::Slot(slot) => messages::SET_SLOT.with(slot as u32 + 1),
+            Target::Usb => messages::SET_SLOT_USB,
+        }
     }
 
     /// With Bluetooth gone, a slot can't be in use: USB is. The caller's message goes before its
@@ -42,8 +58,7 @@ impl Shared {
             return;
         }
         if in_menu {
-            self.hosts.select(Target::Usb);
-            self.save_hosts();
+            self.go_to(Target::Usb, 0.0);
         } else {
             self.select(Target::Usb, 0.0);
         }

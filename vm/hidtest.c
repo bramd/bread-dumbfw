@@ -559,7 +559,6 @@ static void phone_test(int buttons)
     tap(FIRST_ROUTING_KEY, 50);
     check_says("perkins off", 2000);
     tap(63, 50);
-    tap(63, 50);
     check_says("bluetooth on", 2000);
     tap(FIRST_ROUTING_KEY, 50);
     check_says("bluetooth stopping", 2000);
@@ -569,10 +568,18 @@ static void phone_test(int buttons)
     tap(FIRST_ROUTING_KEY, 50);
     check_says("bluetooth starting", 2000);
     check_says("bluetooth on", 20000);
+    tap(63, 50);
+    check_says("slot: usb", 2000);
+    lseek(log, 0, SEEK_END);
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("slot: bt1", 2000);
+    check(logs(log, "bluetooth: bt1 connected", 20000), "slot 1 connects again", NULL);
+    sleep_ms(500);
+    check_says("slot: bt1", 0); /* the settings stay open */
     tap(123, 100);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth off in the settings: usb in use");
-    home_command(1, 100);
-    check(shows(PC, 20000), "and slot 1 connects again", NULL);
+    check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "the first line");
+    tap(123, 100);
+    check_shows(PC, "and its braille");
 
     home_command(6, 100);
     check_says("usb", 2000);

@@ -107,6 +107,8 @@ messages! { Group::Set;
     SET_SLEEP_NEVER = "sleep: never";
     SET_POWER_OFF = "power off: {number} h";
     SET_POWER_OFF_NEVER = "power off: never";
+    SET_SLOT = "slot: bt{number}";
+    SET_SLOT_USB = "slot: usb";
     SET_BLUETOOTH_ON = "bluetooth on";
     SET_BLUETOOTH_OFF = "bluetooth off";
     SET_BLUETOOTH_STARTING = "bluetooth starting";

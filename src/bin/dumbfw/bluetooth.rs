@@ -386,9 +386,12 @@ impl bthid::Reader for Bluetooth {
         }
         st.cues.push(if connected { sound::Cue::BluetoothConnected } else { sound::Cue::BluetoothDisconnected });
         wake_main();
-        st.show(false);
-        if taken_over.is_some() {
-            st.connection_notice();
+        st.activity();
+        if st.menu.is_none() {
+            st.show(false);
+            if taken_over.is_some() {
+                st.connection_notice();
+            }
         }
         st.refresh();
     }
@@ -756,7 +759,6 @@ mod tests {
             st.settings.bluetooth = true;
             assert!(!st.on_status);
             st.menu_key();
-            st.step_menu(true);
         }
         cues();
         let shown = || state().menu_text().unwrap();

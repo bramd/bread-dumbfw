@@ -267,9 +267,11 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    at once, and it is saved. The thumb keys go through the settings as through the lines, and
    Home goes back to the first line.
    - `perkins on` or `perkins off`: the braille keyboard. Not on the Mantis.
-   - `sound on` or `sound off`.
    - `bluetooth on` or `bluetooth off`, with `bluetooth starting` or `bluetooth stopping`
      meanwhile. Off, a slot in use goes to `usb`, and the settings stay open.
+   - `slot: bt1` to `slot: bt5` or `slot: usb`: the connection in use. Each press takes the next,
+     as volume up does. The settings stay open when it connects.
+   - `sound on` or `sound off`.
    - `daylight saving on` or `daylight saving off`: on, the clock is an hour later.
    - `sleep: 5 min`: when the cells go off. Each press takes the next of 1, 2, 3, 5, 10, 15, 30,
      45 and 60 minutes and `sleep: never`.
