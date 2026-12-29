@@ -5,7 +5,7 @@
 use crate::hid::Protocol;
 use crate::sleep::HostOutput;
 use crate::status::Bluetooth;
-use crate::{messages, partition, text_cells};
+use crate::{messages, partition, stock_bluez, text_cells};
 
 pub const SLOTS: usize = 5;
 /// Bluetooth devices connected at a time: the active one, and two more that stay connected
@@ -20,11 +20,6 @@ const PAIRING_TIME: f64 = 180.0;
 /// the fields stock knows.
 const FILE: &str = "userprofile/dumbfw-slots.txt";
 const FILE_MAX: u64 = 4096;
-/// Stock's BlueZ storage, one folder per adapter, in it one per device with an `info` file.
-const STOCK_BLUEZ: &str = "wirelessprofile/lib/bluetooth";
-/// Stock's list of hosts, with when each last connected.
-const STOCK_HOSTS: &str = "wirelessprofile/known_hid_devices.json";
-const STOCK_MAX: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -117,23 +112,22 @@ fn shown_name(name: &str) -> String {
 pub struct LinkKey {
     pub kind: u8,
     pub value: [u8; 16],
-    pub pin_len: u8,
 }
 
 impl LinkKey {
     fn to_text(self) -> String {
         let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
-        format!("{hex} {} {}", self.kind, self.pin_len)
+        format!("{hex} {}", self.kind)
     }
 
-    fn from_text(text: &str) -> Option<LinkKey> {
+    pub(crate) fn from_text(text: &str) -> Option<LinkKey> {
         let mut words = text.split(' ');
         let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
         let mut value = [0; 16];
         for (i, b) in value.iter_mut().enumerate() {
             *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
         }
-        Some(LinkKey { value, kind: words.next()?.parse().ok()?, pin_len: words.next()?.parse().ok()? })
+        Some(LinkKey { value, kind: words.next()?.parse().ok()? })
     }
 }
 
@@ -435,16 +429,16 @@ impl Hosts {
     /// target, as nothing has been chosen here yet. Stock's files are only read.
     fn from_stock(dir: &str) -> Hosts {
         let mut hosts = Hosts::default();
-        let devices = match stock_devices(dir) {
+        let devices = match stock_bluez::pairings(dir) {
             Ok(d) => d,
             Err(e) => {
                 crate::say!("slots: stock's pairings not read: {e}");
                 return hosts;
             }
         };
-        for (slot, (address, name, key)) in devices.iter().take(SLOTS).enumerate() {
-            hosts.devices[slot] = Some(Device::new(address, name));
-            hosts.keys.push((address.clone(), *key));
+        for (slot, d) in devices.iter().take(SLOTS).enumerate() {
+            hosts.devices[slot] = Some(Device::new(&d.address, &d.name));
+            hosts.keys.push((d.address.clone(), d.key));
         }
         // A count only: names and addresses stay out of the log.
         crate::say!("slots: {} of stock's pairings taken over, {} left out", devices.len().min(SLOTS), devices.len().saturating_sub(SLOTS));
@@ -460,78 +454,7 @@ pub fn save(part: &str, text: impl FnOnce() -> String) -> Result<(), String> {
     })
 }
 
-/// Stock's paired devices with a key: address, name and key, most recently connected first.
-fn stock_devices(dir: &str) -> Result<Vec<(String, String, LinkKey)>, String> {
-    let list = |path: &str| -> Result<Vec<String>, String> {
-        let mut names: Vec<String> = std::fs::read_dir(path)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| is_address(n))
-            .collect();
-        names.sort();
-        Ok(names)
-    };
-    let bluez = format!("{dir}/{STOCK_BLUEZ}");
-    let adapters = match list(&bluez) {
-        Err(_) if !std::path::Path::new(&bluez).exists() => return Ok(Vec::new()),
-        a => a?,
-    };
-    // The chip's own address, the same in stock and here. Which one it is isn't known yet.
-    let [adapter] = &adapters[..] else {
-        return if adapters.is_empty() { Ok(Vec::new()) } else { Err(format!("{} adapters", adapters.len())) };
-    };
-    let mut devices = Vec::new();
-    for address in list(&format!("{bluez}/{adapter}"))? {
-        let Ok(Some(info)) = partition::read_text_if_there(&format!("{bluez}/{adapter}/{address}/info"), STOCK_MAX) else { continue };
-        if let Some(key) = bluez_key(&info) {
-            devices.push((address.to_ascii_uppercase(), ini_value(&info, "General", "Name").unwrap_or("").to_string(), key));
-        }
-    }
-    let hosts = partition::read_text_if_there(&format!("{dir}/{STOCK_HOSTS}"), STOCK_MAX).ok().flatten().unwrap_or_default();
-    let last = last_connections(&hosts);
-    // Never connected ones last; numbers and texts alike sort by length first.
-    devices.sort_by_key(|d| std::cmp::Reverse(last.iter().find(|l| l.0.eq_ignore_ascii_case(&d.0)).map(|l| (l.1.len(), l.1.clone()))));
-    Ok(devices)
-}
-
-/// `name=value` in `[section]` of a BlueZ info file.
-fn ini_value<'a>(ini: &'a str, section: &str, name: &str) -> Option<&'a str> {
-    let mut inside = false;
-    for line in ini.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == format!("[{section}]");
-        } else if inside {
-            if let Some((n, v)) = line.split_once('=') {
-                if n.trim() == name {
-                    return Some(v.trim());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// BlueZ writes the key's bytes in the order the kernel gives them, as `LinkKey` has them.
-fn bluez_key(info: &str) -> Option<LinkKey> {
-    let hex = ini_value(info, "LinkKey", "Key")?;
-    let kind = ini_value(info, "LinkKey", "Type")?;
-    let pin_len = ini_value(info, "LinkKey", "PINLength").unwrap_or("0");
-    LinkKey::from_text(&format!("{hex} {kind} {pin_len}"))
-}
-
-/// `macAddress` and `lastConnection` of each entry in stock's list, as text.
-fn last_connections(json: &str) -> Vec<(String, String)> {
-    let field = |entry: &str, name: &str| -> Option<String> {
-        let rest = entry.split_once(&format!("\"{name}\""))?.1.trim_start().strip_prefix(':')?.trim_start();
-        Some(match rest.strip_prefix('"') {
-            Some(text) => text.split_once('"')?.0.to_string(),
-            None => rest.split([',', '}', '\n']).next()?.trim().to_string(),
-        })
-    };
-    json.split('{').filter_map(|entry| Some((field(entry, "macAddress")?, field(entry, "lastConnection")?))).collect()
-}
-
-fn is_address(s: &str) -> bool {
+pub(crate) fn is_address(s: &str) -> bool {
     s.len() == 17 && s.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
 }
 
@@ -542,7 +465,7 @@ mod tests {
 
     const A: &str = "00:00:5E:00:53:01";
     const B: &str = "00:00:5E:00:53:02";
-    const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
+    const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16] };
 
     #[test]
     fn names_as_shown() {
@@ -587,7 +510,7 @@ mod tests {
     #[test]
     fn looks_for_the_device_once_settled() {
         let mut h = with_device(1);
-        h.keys.push((A.into(), LinkKey { kind: 7, value: [0; 16], pin_len: 0 }));
+        h.keys.push((A.into(), LinkKey { kind: 7, value: [0; 16] }));
         h.select_from(Slot(1), 13.0);
         assert_eq!((h.wanted_address(12.9), h.wanted_address(13.0)), (None, Some(A)));
         assert_eq!((h.look_at(12.9), h.look_at(13.0)), (13.0, f64::INFINITY));
@@ -716,7 +639,7 @@ mod tests {
         assert!(h.paired(A, "PC", KEY));
         assert_eq!((known(&h), h.slot_of(B), h.connected(Slot(1))), (vec![A.to_string()], None, false));
         // Without a key, or with a damaged one, there is nothing to connect with.
-        let odd = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} ABC 7 0\nkey {B} {} 7 0\n", "00".repeat(16)));
+        let odd = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} ABC 7 0\nkey {B} {} 7\n", "00".repeat(16)));
         assert_eq!((odd.active_address(), odd.keys().len()), (None, 0));
     }
 
@@ -756,7 +679,7 @@ mod tests {
     fn damaged_keys_are_skipped() {
         let hex = "ab".repeat(16);
         // The first two are 32 bytes too; `+1` is a number to Rust.
-        for key in ["+1".repeat(16) + " 7 0", "a\u{20ac}".repeat(8) + " 7 0", format!("{hex} 256 0"), format!("{hex} 7"), hex.clone(), String::new()] {
+        for key in ["+1".repeat(16) + " 7", "a\u{20ac}".repeat(8) + " 7", format!("{hex} 256"), hex.clone(), String::new()] {
             let h = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} {key}\n"));
             assert_eq!((h.active_address(), h.keys().len(), h.slot_of(A)), (None, 0, Some(Slot(0))), "{key}");
         }
@@ -769,21 +692,12 @@ mod tests {
         let mut h = Hosts::default();
         for slot in 0..SLOTS {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(&format!("00:00:5E:00:53:0{slot}"), &"\u{1f600}".repeat(100), LinkKey { kind: 255, pin_len: 255, ..KEY }));
+            assert!(h.paired(&format!("00:00:5E:00:53:0{slot}"), &"\u{1f600}".repeat(100), LinkKey { kind: 255, ..KEY }));
         }
         let text = h.to_text();
         assert!(text.len() as u64 <= FILE_MAX, "{}", text.len());
         let back = Hosts::from_text(&text);
         assert!(back.devices == h.devices && back.keys == h.keys && back.keys.len() == SLOTS);
-    }
-
-    #[test]
-    fn the_link_key_among_the_other_keys_of_stock() {
-        let other = |name: &str| format!("[{name}]\nKey={}\nType=9\n\n", "11".repeat(16));
-        let info = format!("[General]\nName=A=B\n\n{}[LinkKey]\nKey={}\nType=4\n\n[DeviceID]\nSource=1\n", other("IdentityResolvingKey") + &other("LongTermKey"), "AB".repeat(16));
-        assert!(bluez_key(&info) == Some(LinkKey { kind: 4, ..KEY }));
-        assert_eq!(ini_value(&info, "General", "Name"), Some("A=B"));
-        assert!(bluez_key(&other("LongTermKey")).is_none());
     }
 
     #[test]
@@ -837,32 +751,17 @@ mod tests {
     }
 
     #[test]
-    fn stock_pairings() {
-        let dir = std::env::temp_dir().join(format!("dumbfw-stock-{}", std::process::id()));
+    fn from_stock_the_latest_first() {
+        let dir = std::env::temp_dir().join(format!("dumbfw-from-stock-{}", std::process::id()));
         let d = dir.to_str().unwrap();
-        let adapter = format!("{d}/{STOCK_BLUEZ}/00:00:5E:00:53:FF");
-        let address = |i: u8| format!("00:00:5E:00:53:0{i}");
-        for i in 1..=7u8 {
-            let folder = format!("{adapter}/{}", address(i));
-            std::fs::create_dir_all(&folder).unwrap();
-            let key = if i == 7 { String::new() } else { format!("[LinkKey]\nKey={}\nType=7\nPINLength=0\n", format!("{i:02X}").repeat(16)) };
-            std::fs::write(format!("{folder}/info"), format!("[General]\nName=Device {i}\nTrusted=true\n\n{key}")).unwrap();
-        }
-        std::fs::create_dir_all(format!("{adapter}/cache")).unwrap(); // not a device
-        // Device 3 never connected, 7 has no key.
-        let json: Vec<String> = [1u8, 2, 4, 5, 6, 7].iter().map(|&i| format!("{{\"macAddress\": \"{}\", \"lastConnection\": {}}}", address(i).to_lowercase(), if i == 1 { 1000 } else { i as u32 * 100 })).collect();
-        std::fs::write(format!("{d}/{STOCK_HOSTS}"), format!("[{}]", json.join(","))).unwrap();
+        stock_bluez::tests::make(d, 6);
         let h = Hosts::from_stock(d);
-        let in_slots: Vec<String> = h.devices.iter().map(|d| d.as_ref().map_or(String::new(), |d| d.name.clone())).collect();
-        assert_eq!(in_slots, ["Device 1", "Device 6", "Device 5", "Device 4", "Device 2"]);
-        assert_eq!((h.active(), h.keys().len()), (Usb, 5));
-        assert_eq!(h.keys()[0].1.value, [1; 16]);
-        assert_eq!(h.keys()[0].0, address(1));
-        assert_eq!(Hosts::from_text(&h.to_text()).to_text(), h.to_text());
-        std::fs::create_dir_all(format!("{d}/{STOCK_BLUEZ}/00:00:5E:00:53:FE")).unwrap();
-        assert!(stock_devices(d).is_err(), "two adapters");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(stock_devices(d).is_ok_and(|d| d.is_empty()));
+        let in_slots = h.devices.iter().flatten().map(|d| &*d.name).collect::<Vec<_>>();
+        assert_eq!(in_slots, ["Device 6", "Device 5", "Device 4", "Device 3", "Device 2"]);
+        assert_eq!((h.active(), h.keys().len(), h.keys()[0].1.value), (Usb, 5, [6; 16]));
+        assert_eq!(Hosts::from_text(&h.to_text()).to_text(), h.to_text());
+        assert_eq!(Hosts::from_stock(d).to_text(), Hosts::default().to_text());
     }
 
     #[test]
@@ -897,8 +796,8 @@ mod tests {
 
     #[test]
     fn link_key_as_text() {
-        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8), pin_len: 6 };
-        let text = "000102030405060708090A0B0C0D0E0F 4 6";
+        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8) };
+        let text = "000102030405060708090A0B0C0D0E0F 4";
         assert_eq!(key.to_text(), text);
         assert!(LinkKey::from_text(text) == Some(key));
     }

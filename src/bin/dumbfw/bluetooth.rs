@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn pairing() {
         let _firmware = firmware();
-        let key = || LinkKey { value: [0; 16], kind: 0, pin_len: 0 };
+        let key = || LinkKey { value: [0; 16], kind: 0 };
         for (on, busy, text) in [(None, None, messages::SET_NO_BLUETOOTH_YET), (Some(false), None, messages::SET_BLUETOOTH_OFF), (Some(true), Some(messages::SET_BLUETOOTH_BUSY), messages::SET_BLUETOOTH_BUSY)] {
             state().bluetooth.on = on;
             state().bluetooth.busy = busy.map(|text| ChipWork { text, by: By::User });

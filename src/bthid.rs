@@ -379,7 +379,7 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
         v.extend(peer(address));
         v.push(key.kind);
         v.extend(key.value);
-        v.push(key.pin_len);
+        v.push(0); // length of the PIN, always there
     }
     v
 }
@@ -1026,8 +1026,8 @@ impl Session {
                 }
             }
             ev::NEW_LINK_KEY => {
-                let Some(key) = data.get(8..26) else { return };
-                let key = LinkKey { kind: key[0], value: key[1..17].try_into().unwrap(), pin_len: key[17] };
+                let Some(key) = data.get(8..25) else { return };
+                let key = LinkKey { kind: key[0], value: key[1..].try_into().unwrap() };
                 if self.pairing != Some(true) || !usable(&key) {
                     // Anyone can ask for a channel, and the kernel then makes a key by itself.
                     say_seldom!("bluetooth: {} made a key while not pairing, or a debug key: refused", self.reader.label(&address));
@@ -1399,10 +1399,10 @@ mod tests {
 
     #[test]
     fn keys_for_the_kernel() {
-        let key = LinkKey { kind: 7, value: [9; 16], pin_len: 4 };
+        let key = LinkKey { kind: 7, value: [9; 16] };
         let good = ("00:00:5E:00:53:01".to_string(), key);
         let v = key_params(std::slice::from_ref(&good));
-        assert_eq!(v, [&[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..], &[9; 16], &[4]].concat());
+        assert_eq!(v, [&[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..], &[9; 16], &[0]].concat());
         // One the kernel would refuse, with all others, and a debug key: left out.
         let bad = |kind| ("00:00:5E:00:53:02".to_string(), LinkKey { kind, ..key });
         assert_eq!(key_params(&[bad(9), good, bad(DEBUG_KEY)]), v);

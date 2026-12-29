@@ -14,7 +14,7 @@ const A: &str = "00:00:5E:00:53:01";
 const B: &str = "00:00:5E:00:53:02";
 const C: &str = "00:00:5E:00:53:03";
 const D: &str = "00:00:5E:00:53:04";
-const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
+const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16] };
 
 /// What a device does when we call it.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -291,7 +291,7 @@ impl World {
     }
 
     fn made_key(&mut self, address: &str, key: LinkKey, lasts: u8) {
-        self.session.event(ev::NEW_LINK_KEY, &[&[lasts], &peer(address)[..], &[key.kind], &key.value, &[key.pin_len]].concat());
+        self.session.event(ev::NEW_LINK_KEY, &[&[lasts], &peer(address)[..], &[key.kind], &key.value, &[0]].concat());
     }
 
     /// A link is made, and the device has told its name.
