@@ -213,6 +213,8 @@ e2fsck -fn "$profile" || bad "the profile partition is damaged"
 phones)
 echo "== phones"
 make_tree
+mkdir -p "$tree/wirelessprofile"
+echo '{"devices" : []}' >"$tree/wirelessprofile/known_hid_devices.json"
 # Not paired in stock any more: nothing ever is there.
 printf 'active bt2\nbt2 00:00:5E:00:53:02\n' >"$tree/userprofile/dumbfw-slots.txt"
 make_profile
@@ -235,6 +237,8 @@ PINLength=0
 Type=7
 Key=77777777777777777777777777777777
 END
+debugfs -R 'cat /wirelessprofile/known_hid_devices.json' "$profile" 2>/dev/null >"$WORK/pid1-hosts.txt"
+want '"macAddress":"06:05:04:03:02:01"' "$WORK/pid1-hosts.txt"
 no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.

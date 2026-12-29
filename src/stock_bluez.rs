@@ -2,7 +2,7 @@
 //! The Bluetooth pairings of stock's own firmware, as BlueZ keeps them.
 
 use crate::bluez::{is_address, LinkKey};
-use crate::partition;
+use crate::{partition, say};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File};
@@ -135,17 +135,21 @@ pub fn pairings(dir: &str) -> Result<Vec<Pairing>, String> {
 }
 
 /// Pairs the device in stock, or updates it there. `chip`: our own address, for the first one ever.
-/// Returns the path of the file and its new text, or None if nothing changed.
-pub fn store(dir: &str, chip: &str, pairing: &Pairing) -> Result<Option<(String, String)>, String> {
+/// Returns the files it changed, with their new text.
+pub fn store(dir: &str, chip: &str, pairing: &Pairing) -> Result<Vec<(String, String)>, String> {
     let adapter = adapter(dir)?.unwrap_or(format!("{dir}/{BLUEZ}/{chip}"));
     let folder = format!("{adapter}/{}", pairing.address);
     DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|e| format!("folder: {e}"))?;
-    let path = format!("{folder}/info");
-    let text = partition::replace(&path, MAX, |old| {
+    let (info, list) = (format!("{folder}/info"), format!("{dir}/{LIST}"));
+    let new_info = partition::replace(&info, MAX, |old| {
         let new = pairing.put_in(old);
         Ok((new != old).then_some(new))
     })?;
-    Ok(text.map(|t| (path, t)))
+    let new_list = partition::replace(&list, MAX, |old| Ok(with_host(old, &pairing.address))).unwrap_or_else(|e| {
+        say!("bluetooth: stock's list of hosts: {e}");
+        None
+    });
+    Ok([(info, new_info), (list, new_list)].into_iter().filter_map(|(path, text)| Some((path, text?))).collect())
 }
 
 /// Unpairs the device in stock. Its own list of hosts follows by itself when it starts.
@@ -188,6 +192,18 @@ fn ini_with(ini: &str, section: &str, name: &str, value: &str) -> String {
         None => lines.insert(start, &line),
     }
     lines.join("\n") + "\n"
+}
+
+/// Stock's list with this host in it; the address is all it needs. None if it is there already, or
+/// without a list: stock makes that itself, from what is paired.
+fn with_host(json: &str, address: &str) -> Option<String> {
+    if json.to_ascii_uppercase().contains(address) {
+        return None;
+    }
+    let devices = json.find("\"devices\"")?;
+    let start = devices + json[devices..].find('[')? + 1;
+    let comma = if json[start..].trim_start().starts_with(']') { "" } else { "," };
+    Some(format!("{}{{\"macAddress\":\"{address}\"}}{comma}{}", &json[..start], &json[start..]))
 }
 
 /// When each address in stock's list last connected, in seconds.
@@ -271,6 +287,19 @@ mod tests {
     }
 
     #[test]
+    fn into_stocks_list() {
+        let one = with_host("{\n  \"devices\" : []\n}", &address(1)).unwrap();
+        assert_eq!(one, "{\n  \"devices\" : [{\"macAddress\":\"00:00:5E:00:53:01\"}]\n}");
+        let old = "{\"devices\" : \n[\n{\"lastConnection\":7,\"macAddress\":\"00:00:5E:00:53:01\"}]}";
+        let two = with_host(old, &address(2)).unwrap();
+        assert_eq!(two, old.replace("[\n", "[{\"macAddress\":\"00:00:5E:00:53:02\"},\n"));
+        assert_eq!(last_connections(&two), last_connections(old));
+        for (there, i) in [(old, 1), (&two, 2), (&old.to_lowercase(), 1), ("", 1), ("null", 1), ("{\"devices\":null}", 1)] {
+            assert!(with_host(there, &address(i)).is_none(), "{there}");
+        }
+    }
+
+    #[test]
     fn from_an_info_file() {
         let p = Pairing::from_info("00:00:5e:00:53:01", &info("A=B\\\\C", LAPTOP, 0xab)).unwrap();
         assert_eq!((&*p.address, &*p.name, p.class, p.key.kind, p.key.value), ("00:00:5E:00:53:01", "A=B\\C", 0x2e410c, 4, [0xab; 16]));
@@ -321,11 +350,16 @@ mod tests {
         let names = || pairings(d).unwrap().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         let mode = |path: &str| fs::metadata(format!("{d}/{path}")).unwrap().permissions().mode() & 0o777;
         remove(d, &address(1)).unwrap(); // Bluetooth never used
-        let (path, text) = store(d, chip, &laptop(1, "PC", 1)).unwrap().unwrap();
-        assert_eq!((fs::read_to_string(&path).unwrap(), names()), (text, vec!["PC".to_string()]));
+        let written = store(d, chip, &laptop(1, "PC", 1)).unwrap();
+        assert_eq!((written.len(), names()), (1, vec!["PC".to_string()]));
+        assert_eq!(fs::read_to_string(&written[0].0).unwrap(), written[0].1);
         let folder = format!("{BLUEZ}/{chip}/{}", address(1));
         assert_eq!((mode(BLUEZ), mode(&folder), mode(&format!("{folder}/info"))), (0o700, 0o700, 0o600));
-        assert!(store(d, chip, &laptop(1, "PC", 1)).unwrap().is_none(), "nothing new");
+        assert!(store(d, chip, &laptop(1, "PC", 1)).unwrap().is_empty(), "nothing new");
+        connected(d, &[]);
+        let written = store(d, chip, &laptop(1, "PC", 1)).unwrap();
+        assert_eq!((written.len(), fs::read_to_string(format!("{d}/{LIST}")).unwrap()), (1, written[0].1.clone()));
+        fs::write(format!("{d}/{LIST}"), [0xff]).unwrap(); // damaged: the pairing itself is still saved
         store(d, "00:00:5E:00:53:EE", &laptop(2, "Phone", 2)).unwrap(); // the folder that is there
         assert_eq!(names(), ["PC", "Phone"]);
         fs::write(format!("{d}/{folder}/attributes"), "").unwrap();
