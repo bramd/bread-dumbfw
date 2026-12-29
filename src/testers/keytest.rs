@@ -256,7 +256,7 @@ impl Tester {
 /// Read-only: the TUSB320's registers, the pins through /dev/mem (requesting the lines would
 /// turn them into inputs), and what uses power.
 fn capture_usb_state(log: &mut String) {
-    log.push_str("--- usb state: booted from the stick\n");
+    log.push_str("--- usb state: booted from usb\n");
     match sys::i2c_open("i2c@f801c000", 0x60) {
         None => log.push_str("tusb320: cannot open its I2C bus\n"),
         Some(f) => {
@@ -404,7 +404,7 @@ fn main() {
         msleep(50);
     }
     if !found {
-        say("boot stick not found");
+        say("boot usb not found");
         show("err no usb");
         dumbfw::stop_here();
     }

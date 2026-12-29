@@ -206,7 +206,7 @@ fn test_deep_sleep(gauge: Option<&Rt9428>) {
             }
             msleep(100);
         }
-        say("deep sleep test: no stick to save the log on");
+        say("deep sleep test: no usb to save the log on");
     };
     if !bluetooth::off_for_sleep() {
         return notice(messages::JOB_SLEEP_TEST_FAILED);

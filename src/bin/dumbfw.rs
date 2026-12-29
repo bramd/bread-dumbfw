@@ -611,7 +611,7 @@ fn model_facts() -> Vec<String> {
     let image = if emmc::booted_from_emmc(&cmdline) {
         format!("firmware {}", emmc::booted_dir(&cmdline).trim_start_matches("dumbfw-"))
     } else {
-        "started from a stick".into()
+        "started from usb".into()
     };
     let serial = bthid::serial().map(|s| format!("s/n {s}"));
     [serial, Some(image)].into_iter().flatten().collect()
@@ -684,12 +684,12 @@ fn main() {
     let from_emmc = is_reader && emmc::booted_from_emmc(&cmdline);
     if from_emmc {
         // shortcut: from eMMC the built-in key map is used; a stick's map would need copying at install.
-        say("booted from eMMC: no stick wait");
+        say("booted from eMMC: no usb wait");
     } else if is_reader {
         have_stick = stick::wait();
         let stick_map = format!("{STICK}/dumbfw-keymap.txt");
         if !have_stick {
-            say("no stick with the boottoprod marker: built-in key map, no log saved");
+            say("no usb with the boottoprod marker: built-in key map, no log saved");
         } else if Path::new(&stick_map).exists() {
             keymap = Some(stick_map);
         }

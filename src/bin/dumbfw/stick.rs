@@ -33,7 +33,7 @@ pub(super) fn mounted<T>(work: impl FnOnce() -> T) -> Option<T> {
 pub(super) fn trace_if_asked() {
     if !dumbfw::btsnoop::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::btsnoop::MARKER)).exists() {
         dumbfw::btsnoop::start();
-        say("bluetooth: trace asked for by the stick");
+        say("bluetooth: trace asked for by usb");
     }
 }
 
@@ -67,7 +67,7 @@ impl Later {
         let uevents = if is_reader { sys::Uevents::open() } else { None };
         let on_beat = is_reader && uevents.is_none();
         if on_beat {
-            say("no uevents: a stick is looked for on the beat");
+            say("no uevents: usb is looked for on the beat");
         }
         Later { uevents, on_beat, check: is_reader, saved }
     }

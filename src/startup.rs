@@ -77,7 +77,7 @@ pub fn reader_init() -> bool {
     }
     if !set_bootinprod("0", &mut run) {
         show("err env");
-        say("bootinprod NOT cleared: the next power-on may boot the stick again");
+        say("bootinprod NOT cleared: the next power-on may boot usb again");
         msleep(3000);
     }
     if read_file("/sys/bus/platform/devices/reboot-marker/ready").as_deref() != Some("1") {

@@ -225,7 +225,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    through the lines. A routing key goes back to the status line, Home to the
    braille.
    - The model, on the first or third line: its serial number, and the firmware's image on
-     the eMMC, or `started from a stick`.
+     the eMMC, or `started from usb`.
    - The battery: its charge and voltage.
    - `usb`: the protocol the host's screen reader uses, `humanware` or `standard`, or `unknown`
      until it has sent something. With no PC, phone or tablet connected, `no host`. For 3 s.
@@ -866,7 +866,7 @@ then on:
   hold **Home with volume up for 2 s**, pressed in either order (on the Mantis Fn + Backspace, Fn first).
   The cells show `checking`,
   then `upgrading`, then `upgraded: power off`, and the reader turns off: the next power-on
-  starts the new image. Without a stick: `no stick`; without a whole image on it:
+  starts the new image. Without a stick: `no usb`; without a whole image on it:
   `no firmware`; the eMMC is then left alone. On a reader without the eMMC boot this
   installs it.
 - **If dumbfw fails to start**, or to set up USB, twice in a row, the image before it is

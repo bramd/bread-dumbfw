@@ -238,7 +238,7 @@ static rlim_t allow_files(rlim_t files)
 static void switch_test(void)
 {
     tap(MODEL_KEY + 5, 50);
-    check_says("started from a stick", 2000); /* no serial number here */
+    check_says("started from usb", 2000); /* no serial number here */
     tap(MODEL_KEY, 50);
     check_shows(STATUS("⡇⣀", "⣮⣵"), "the first line again");
     tap(BATTERY_KEY, 50);

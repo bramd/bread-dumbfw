@@ -82,7 +82,7 @@ pub(super) fn upgrade(model: &Model) {
 }
 
 pub(super) fn start_stick() {
-    let done = with_firmware("start from the stick", || {
+    let done = with_firmware("start from usb", || {
         if dumbfw::start_stick_next() { Ok(()) } else { Err(("bootinprod not set".into(), messages::JOB_BOOT_SETUP_FAILED)) }
     });
     match done {

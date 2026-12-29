@@ -136,7 +136,7 @@ messages! { Group::Job;
     JOB_REMOVED = "removed";
     JOB_REMOVE_FAILED = "remove failed";
     JOB_UPGRADE_FAILED = "upgrade failed";
-    JOB_NO_STICK = "no stick";
+    JOB_NO_STICK = "no usb";
     JOB_NO_FIRMWARE = "no firmware";
     JOB_NOT_ON_THIS_MODEL = "not on this model";
     JOB_OLD_VERSION = "old version started";
@@ -152,7 +152,7 @@ messages! { Group::Stay;
     // Before there is anything else to show.
     STAY_STARTING = "starting";
     STAY_STARTING_STOCK = "starting stock";
-    STAY_STARTING_STICK = "starting stick";
+    STAY_STARTING_STICK = "starting usb";
     STAY_POWER_OFF = "power off";
     STAY_BATTERY_EMPTY = "battery empty";
     STAY_NO_KEYS = "no keys";

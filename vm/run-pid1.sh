@@ -361,7 +361,7 @@ make_stick
 (vm fake_display.model=8) | tee "$log" || true
 want 'dumbfw: unknown model .*back to stock' "$log"
 want 'reboot: Restarting system' "$log"
-if grep -E 'dumbfw: .*(usb|bluetooth)|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
+if grep -E 'dumbfw: (gadget|usb|.*bluetooth)|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
 ;;
 
 deep-sleep|charging)
