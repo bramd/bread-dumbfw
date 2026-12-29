@@ -713,7 +713,7 @@ fn main() {
         (st.info.model, st.info.short, st.info.has_perkins) = (name, model.short, has_perkins);
     }
     // In the background: USB doesn't wait for it. No sound at start-up.
-    let beeper = sound::start(model.sound);
+    let beeper = sound::start(model.sound, sound_on);
     let beep = |cue| {
         if sound_on() {
             let _ = beeper.send(cue);

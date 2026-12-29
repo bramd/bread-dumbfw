@@ -9,7 +9,7 @@ mod speaker;
 
 use card::RATE;
 pub use speaker::load_drivers;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cue {
@@ -76,16 +76,30 @@ pub enum Route {
     Da7213,
 }
 
-/// Starts the player thread; cues play one after another, never blocking the caller.
-pub fn start(route: Route) -> Sender<Cue> {
+/// Starts the player thread; cues play one after another while `on`, never blocking the caller.
+pub fn start(route: Route, on: fn() -> bool) -> Sender<Cue> {
     let (tx, rx) = channel::<Cue>();
     std::thread::spawn(move || {
         if route != Route::Piezo {
             speaker::warm_up(route);
         }
-        rx.into_iter().for_each(|cue| play_now(route, cue))
+        play_waiting(&rx, on, |cue| play_now(route, cue));
     });
     tx
+}
+
+/// Cues that wait behind the same one are skipped, and all of them once the sound is off.
+fn play_waiting(rx: &Receiver<Cue>, on: impl Fn() -> bool, mut play: impl FnMut(Cue)) {
+    while let Ok(first) = rx.recv() {
+        let mut cues = vec![first];
+        cues.extend(rx.try_iter());
+        cues.dedup();
+        for cue in cues {
+            if on() {
+                play(cue);
+            }
+        }
+    }
 }
 
 /// Plays a cue on this thread and logs the outcome.
@@ -147,6 +161,20 @@ const ALL: [Cue; 13] = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_cues_play_once_and_none_with_the_sound_off() {
+        use Cue::*;
+        for (most, expected) in [(9, vec![SoundOn, BluetoothOn, SoundOn]), (1, vec![SoundOn]), (0, vec![])] {
+            let (tx, rx) = channel();
+            [SoundOn, SoundOn, SoundOn, BluetoothOn, SoundOn].map(|cue| tx.send(cue).unwrap());
+            drop(tx);
+            let played = std::cell::RefCell::new(vec![]);
+            // Off after `most` cues.
+            play_waiting(&rx, || played.borrow().len() < most, |cue| played.borrow_mut().push(cue));
+            assert_eq!(played.into_inner(), expected);
+        }
+    }
 
     #[test]
     fn tones_have_their_level() {
