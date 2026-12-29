@@ -209,7 +209,7 @@ mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run phones $with_profile
 want 'dumbfw: bluetooth: trace on' "$log"
 want 'dumbfw: slots: bt2 active' "$log"
-saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
+saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7\n'
 no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.
