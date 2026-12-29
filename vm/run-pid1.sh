@@ -237,8 +237,10 @@ PINLength=0
 Type=7
 Key=77777777777777777777777777777777
 END
-debugfs -R 'cat /wirelessprofile/known_hid_devices.json' "$profile" 2>/dev/null >"$WORK/pid1-hosts.txt"
-want '"macAddress":"06:05:04:03:02:01"' "$WORK/pid1-hosts.txt"
+# Stock itself takes out what is unpaired.
+debugfs -R 'cat /wirelessprofile/known_hid_devices.json' "$profile" 2>/dev/null | diff - /dev/fd/3 3<<END || bad "not the right list of hosts in stock"
+{"devices" : [{"macAddress":"06:05:04:03:02:02"},{"macAddress":"06:05:04:03:02:01"}]}
+END
 no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.

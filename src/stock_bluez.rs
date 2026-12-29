@@ -135,21 +135,32 @@ pub fn pairings(dir: &str) -> Result<Vec<Pairing>, String> {
 }
 
 /// Pairs the device in stock, or updates it there. `chip`: our own address, for the first one ever.
-/// Returns the files it changed, with their new text.
-pub fn store(dir: &str, chip: &str, pairing: &Pairing) -> Result<Vec<(String, String)>, String> {
+/// Returns the path of the file and its new text, or None if nothing changed.
+pub fn store(dir: &str, chip: &str, pairing: &Pairing) -> Result<Option<(String, String)>, String> {
     let adapter = adapter(dir)?.unwrap_or(format!("{dir}/{BLUEZ}/{chip}"));
     let folder = format!("{adapter}/{}", pairing.address);
     DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|e| format!("folder: {e}"))?;
-    let (info, list) = (format!("{folder}/info"), format!("{dir}/{LIST}"));
-    let new_info = partition::replace(&info, MAX, |old| {
+    let path = format!("{folder}/info");
+    let text = partition::replace(&path, MAX, |old| {
         let new = pairing.put_in(old);
         Ok((new != old).then_some(new))
     })?;
-    let new_list = partition::replace(&list, MAX, |old| Ok(with_host(old, &pairing.address))).unwrap_or_else(|e| {
+    Ok(text.map(|t| (path, t)))
+}
+
+/// Puts the devices in stock's list of hosts. Returns the same as `store`; the pairings are saved
+/// without it too.
+pub fn list(dir: &str, devices: &[&Pairing]) -> Option<(String, String)> {
+    let path = format!("{dir}/{LIST}");
+    let listed = partition::replace(&path, MAX, |old| {
+        let new = devices.iter().fold(old.to_string(), |json, d| with_host(&json, &d.address).unwrap_or(json));
+        Ok((new != old).then_some(new))
+    });
+    let text = listed.unwrap_or_else(|e| {
         say!("bluetooth: stock's list of hosts: {e}");
         None
     });
-    Ok([(info, new_info), (list, new_list)].into_iter().filter_map(|(path, text)| Some((path, text?))).collect())
+    Some((path, text?))
 }
 
 /// Unpairs the device in stock. Its own list of hosts follows by itself when it starts.
@@ -195,15 +206,16 @@ fn ini_with(ini: &str, section: &str, name: &str, value: &str) -> String {
 }
 
 /// Stock's list with this host in it; the address is all it needs. None if it is there already, or
-/// without a list: stock makes that itself, from what is paired.
+/// without a sound list: stock makes that itself, from what is paired.
 fn with_host(json: &str, address: &str) -> Option<String> {
-    if json.to_ascii_uppercase().contains(address) {
+    if json.to_ascii_uppercase().contains(address) || !json.trim_end().ends_with('}') {
         return None;
     }
-    let devices = json.find("\"devices\"")?;
-    let start = devices + json[devices..].find('[')? + 1;
-    let comma = if json[start..].trim_start().starts_with(']') { "" } else { "," };
-    Some(format!("{}{{\"macAddress\":\"{address}\"}}{comma}{}", &json[..start], &json[start..]))
+    let (_, value) = json.split_once("\"devices\"")?;
+    let entries = value.trim_start().strip_prefix(':')?.trim_start().strip_prefix('[')?;
+    let before = &json[..json.len() - entries.len()];
+    let comma = if entries.trim_start().starts_with(']') { "" } else { "," };
+    Some(format!("{before}{{\"macAddress\":\"{address}\"}}{comma}{entries}"))
 }
 
 /// When each address in stock's list last connected, in seconds.
@@ -294,7 +306,7 @@ mod tests {
         let two = with_host(old, &address(2)).unwrap();
         assert_eq!(two, old.replace("[\n", "[{\"macAddress\":\"00:00:5E:00:53:02\"},\n"));
         assert_eq!(last_connections(&two), last_connections(old));
-        for (there, i) in [(old, 1), (&two, 2), (&old.to_lowercase(), 1), ("", 1), ("null", 1), ("{\"devices\":null}", 1)] {
+        for (there, i) in [(old, 1), (&two, 2), (&old.to_lowercase(), 1), ("", 1), ("null", 1), ("{\"devices\":null,\"x\":[]}", 1), ("{\"devices\":[", 1)] {
             assert!(with_host(there, &address(i)).is_none(), "{there}");
         }
     }
@@ -350,16 +362,11 @@ mod tests {
         let names = || pairings(d).unwrap().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         let mode = |path: &str| fs::metadata(format!("{d}/{path}")).unwrap().permissions().mode() & 0o777;
         remove(d, &address(1)).unwrap(); // Bluetooth never used
-        let written = store(d, chip, &laptop(1, "PC", 1)).unwrap();
-        assert_eq!((written.len(), names()), (1, vec!["PC".to_string()]));
-        assert_eq!(fs::read_to_string(&written[0].0).unwrap(), written[0].1);
+        let (path, text) = store(d, chip, &laptop(1, "PC", 1)).unwrap().unwrap();
+        assert_eq!((fs::read_to_string(&path).unwrap(), names()), (text, vec!["PC".to_string()]));
         let folder = format!("{BLUEZ}/{chip}/{}", address(1));
         assert_eq!((mode(BLUEZ), mode(&folder), mode(&format!("{folder}/info"))), (0o700, 0o700, 0o600));
-        assert!(store(d, chip, &laptop(1, "PC", 1)).unwrap().is_empty(), "nothing new");
-        connected(d, &[]);
-        let written = store(d, chip, &laptop(1, "PC", 1)).unwrap();
-        assert_eq!((written.len(), fs::read_to_string(format!("{d}/{LIST}")).unwrap()), (1, written[0].1.clone()));
-        fs::write(format!("{d}/{LIST}"), [0xff]).unwrap(); // damaged: the pairing itself is still saved
+        assert!(store(d, chip, &laptop(1, "PC", 1)).unwrap().is_none(), "nothing new");
         store(d, "00:00:5E:00:53:EE", &laptop(2, "Phone", 2)).unwrap(); // the folder that is there
         assert_eq!(names(), ["PC", "Phone"]);
         fs::write(format!("{d}/{folder}/attributes"), "").unwrap();
@@ -369,6 +376,25 @@ mod tests {
         }
         remove(d, "").unwrap();
         assert_eq!(names(), ["Phone"]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn listed_as_hosts() {
+        let d = &temp("list");
+        let path = format!("{d}/{LIST}");
+        fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+        let (one, two) = (laptop(1, "", 1), laptop(2, "", 2));
+        assert!(list(d, &[&one]).is_none() && !Path::new(&path).exists(), "stock makes the list");
+        connected(d, &[(3, 7)]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+        let (file, text) = list(d, &[&one, &two]).unwrap();
+        assert_eq!((&file, fs::read_to_string(&path).unwrap()), (&path, text.clone()));
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o666);
+        assert!((1..=3).all(|i| text.to_uppercase().matches(&address(i)).count() == 1), "{text}");
+        assert!(list(d, &[&one, &two]).is_none() && list(d, &[]).is_none(), "nothing new");
+        fs::write(&path, [0xff]).unwrap();
+        assert!(list(d, &[&one]).is_none() && fs::read(&path).unwrap() == [0xff], "damaged");
         fs::remove_dir_all(d).unwrap();
     }
 

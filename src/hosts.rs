@@ -409,6 +409,8 @@ impl Unsaved {
                 None => stock_bluez::remove(dir, address)?,
             }
         }
+        let paired: Vec<_> = self.devices.iter().filter_map(|d| d.1.as_ref()).collect();
+        files.extend(stock_bluez::list(dir, &paired));
         let path = format!("{dir}/{FILE}");
         let text = partition::replace(&path, FILE_MAX, |old| Ok((self.text != old).then(|| self.text.clone())))?;
         files.extend(text.map(|t| (path, t)));
@@ -753,7 +755,10 @@ mod tests {
         };
         pair(&mut h, 1, A, "PC\n");
         pair(&mut h, 3, B, "phone");
-        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 3);
+        std::fs::create_dir_all(format!("{dir}/wirelessprofile")).unwrap();
+        std::fs::write(format!("{dir}/wirelessprofile/known_hid_devices.json"), "{\"devices\":[]}").unwrap();
+        // Both devices, stock's list once, and ours.
+        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 4);
         assert!(!h.devices_changed() && start().devices == h.devices && start().active() == Slot(3));
         // Only what changed is written: here not our own file.
         assert!(h.set_name(A, "laptop"));
