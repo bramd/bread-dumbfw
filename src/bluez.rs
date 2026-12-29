@@ -696,6 +696,10 @@ pub(crate) mod tests {
         let text = "000102030405060708090A0B0C0D0E0F 4";
         assert_eq!(key.to_text(), text);
         assert!(LinkKey::from_text(text) == Some(key));
-        assert!(LinkKey::from_text(&format!("{text} 0")) == Some(key)); // with a PIN length, as before
+        let hex = "ab".repeat(16);
+        // The first two are 32 bytes too; `+1` is a number to Rust.
+        for bad in ["+1".repeat(16) + " 7", "a\u{20ac}".repeat(8) + " 7", format!("{hex} 256"), hex, String::new()] {
+            assert!(LinkKey::from_text(&bad).is_none(), "{bad}");
+        }
     }
 }

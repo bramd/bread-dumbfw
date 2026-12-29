@@ -330,7 +330,7 @@ impl bthid::Reader for Bluetooth {
         let st = fw().state.lock().unwrap();
         Wanted {
             pairing: st.hosts.pairing(),
-            keys: st.hosts.keys().to_vec(),
+            keys: st.hosts.keys(),
             connect: st.hosts.wanted_address(now()).map(String::from),
             presses: st.bluetooth.presses,
         }

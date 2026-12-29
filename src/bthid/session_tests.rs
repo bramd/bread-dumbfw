@@ -91,7 +91,7 @@ impl Fake {
         let mut slots = self.slots.lock().unwrap();
         let slots = slots.get_or_insert_default();
         let result = change(slots);
-        self.want(|w| (w.pairing, w.keys, w.connect) = (slots.pairing(), slots.keys().to_vec(), slots.wanted_address(0.0).map(String::from)));
+        self.want(|w| (w.pairing, w.keys, w.connect) = (slots.pairing(), slots.keys(), slots.wanted_address(0.0).map(String::from)));
         result
     }
 }

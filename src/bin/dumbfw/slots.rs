@@ -4,10 +4,13 @@
 
 use super::*;
 
+/// Seconds before saving, so that going past a few slots writes once.
+const SAVE_WAIT: f64 = 2.0;
+
 impl Shared {
-    /// Soon, so that going past a few slots writes once.
+    /// Soon.
     pub(super) fn save_hosts(&mut self) {
-        self.save_hosts_after(2.0);
+        self.save_hosts_after(SAVE_WAIT);
     }
 
     /// Without Bluetooth there is no choice to save.
@@ -137,8 +140,12 @@ impl Saving {
 pub(super) fn load() {
     let mut st = fw().state.lock().unwrap();
     match Hosts::load(settings::PART) {
-        Ok(mut hosts) => {
-            st.saving.on_disk = Some(hosts.to_text());
+        Ok((mut hosts, file)) => {
+            // Devices came or went in stock.
+            if hosts.to_text() != file {
+                st.saving.after(now(), SAVE_WAIT);
+            }
+            st.saving.on_disk = Some(file);
             // A slot can't be used with Bluetooth off: USB, as when it goes off later.
             if !st.settings.bluetooth {
                 hosts.select(Target::Usb);

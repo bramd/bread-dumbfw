@@ -16,6 +16,7 @@ const BLUEZ: &str = "wirelessprofile/lib/bluetooth";
 const LIST: &str = "wirelessprofile/known_hid_devices.json";
 const MAX: u64 = 64 * 1024;
 
+#[derive(PartialEq)]
 pub struct Pairing {
     pub address: String,
     pub name: String,
@@ -25,6 +26,10 @@ pub struct Pairing {
 }
 
 impl Pairing {
+    pub fn new(address: &str, name: &str, class: u32, key: LinkKey) -> Pairing {
+        Pairing { address: address.into(), name: shown_name(name), class, key }
+    }
+
     /// From a device's `info` file. None if there is no key in it.
     fn from_info(address: &str, info: &str) -> Option<Pairing> {
         let value = |section, name| ini_value(info, section, name);
@@ -33,7 +38,7 @@ impl Pairing {
         // BlueZ leaves out a class of 0.
         let class = value("General", "Class").and_then(|c| u32::from_str_radix(c.strip_prefix("0x")?, 16).ok()).unwrap_or(0);
         let name = value("General", "Name").unwrap_or("").replace("\\\\", "\\");
-        Some(Pairing { address: address.to_ascii_uppercase(), name, class, key })
+        Some(Pairing::new(&address.to_ascii_uppercase(), &name, class, key))
     }
 
     /// The `info` file with this in it. The rest stays; from an empty one it makes the least that
@@ -71,6 +76,26 @@ impl Pairing {
         let major = (self.class >> 8) & 0x1f;
         matches!(major, MISCELLANEOUS | COMPUTER | PHONE | WEARABLE)
     }
+}
+
+/// A name the device chose, made safe to show and to keep on one line of a file. After RFC
+/// 8266 (PRECIS, nicknames): no control or format characters (direction changes, zero width),
+/// line and paragraph separators, private use or noncharacters; any space is one plain space.
+/// Not done, as it needs Unicode's tables: normalization, and refusing unassigned characters.
+pub fn shown_name(name: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}' // format and separators
+                | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}' // private use
+                | '\u{fdd0}'..='\u{fdef}') // noncharacters, with those ending in fffe and ffff:
+            || (c as u32) & 0xfffe == 0xfffe
+    };
+    let plain: String = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|&c| !hidden(c)).collect();
+    let joined = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    joined.chars().take(80).collect::<String>().trim_end().into()
 }
 
 /// The folders in one that are named after an address.
@@ -175,7 +200,7 @@ fn last_connections(json: &str) -> HashMap<String, u64> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -207,13 +232,9 @@ pub(crate) mod tests {
     }
 
     /// Laptops 1 to `count`, the last one connected last.
-    pub(crate) fn make(dir: &str, count: u8) {
+    fn make(dir: &str, count: u8) {
         (1..=count).for_each(|i| add(dir, i, &info(&format!("Device {i}"), LAPTOP, i)));
         connected(dir, &(1..=count).map(|i| (i, i.into())).collect::<Vec<_>>());
-    }
-
-    pub(crate) fn headset(dir: &str, i: u8) {
-        add(dir, i, &info("Headset", "0x240404", i));
     }
 
     fn temp(name: &str) -> String {
@@ -262,13 +283,22 @@ pub(crate) mod tests {
         assert!(Pairing::from_info("", "").is_none());
     }
 
+    #[test]
+    fn names_as_shown() {
+        assert_eq!(shown_name("Davy\u{2019}s iPhone"), "Davy\u{2019}s iPhone");
+        assert_eq!(shown_name(" a\u{3000}\tb\n\u{a0}c "), "a b c");
+        assert_eq!(shown_name("pa\u{200b}ired:\u{202e} x\u{e000}\u{feff}\u{1b}"), "paired: x");
+        assert_eq!(shown_name("\u{2801}\u{fffe}\u{10ffff}"), "\u{2801}");
+        assert_eq!(shown_name(&"abc ".repeat(30)).len(), 80 - 1); // no space at the end
+    }
+
     fn laptop(i: u8, name: &str, key: u8) -> Pairing {
-        Pairing { address: address(i), name: name.into(), class: 0x2e410c, key: LinkKey { kind: 4, value: [key; 16] } }
+        Pairing::new(&address(i), name, 0x2e410c, LinkKey { kind: 4, value: [key; 16] })
     }
 
     #[test]
     fn into_an_info_file() {
-        let least = laptop(1, "PC", 0xab).put_in("");
+        let least = laptop(1, "PC\n", 0xab).put_in("");
         assert_eq!(least, format!("[General]\nSupportedTechnologies=BR/EDR;\nClass=0x2e410c\nName=PC\n\n[LinkKey]\nPINLength=0\nType=4\nKey={}\n", "AB".repeat(16)));
         // Only what is new changes: not the other keys, nor what stock added.
         let old = info("Old", "0x5a020c", 1);
