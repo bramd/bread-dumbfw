@@ -273,6 +273,18 @@ mod tests {
     }
 
     #[test]
+    fn a_first_packet_with_an_address_hides_it() {
+        let commands = [0x0405u16, 0x0408, 0x040e, 0x0419, 0x041a, 0x0429, 0x0430, 0x0433, 0x0434, 0x080b, 0x0c0d, 0x0c12];
+        let commands = commands.map(|op| (2, vec![op as u8, (op >> 8) as u8, 6]));
+        let events = [0x16u8, 0x17, 0x20, 0x31, 0x35, 0x3c, 0x3d].map(|code| (3, vec![code, 6]));
+        for (opcode, header) in commands.into_iter().chain(events) {
+            let mut t = Trace::new();
+            t.add(opcode, 0, &[&header[..], &ADDRESS].concat(), 0);
+            assert_eq!(t.data[24..], [&header[..], &[1, 0, 0, 0, 0, 0]].concat(), "{header:x?}");
+        }
+    }
+
+    #[test]
     fn commands_with_keys_or_addresses_keep_only_their_header() {
         // A stored key, an event filter, and one of the chip's maker.
         for command in [[0x11, 0x0c], [0x05, 0x0c], [0x22, 0xfc]] {

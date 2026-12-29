@@ -127,14 +127,9 @@ mod tests {
         assert!(!cable.take((2, Some(0x10))) && !cable.is_due(false, false, true));
         assert!(cable.take((0, None)));
         assert_eq!(cable.attached, 0);
-    }
-
-    #[test]
-    fn unreadable_from_the_start() {
+        // A chip that never answered isn't read again.
         let mut cable = Cable::open(false);
-        assert!(cable.take((-1, None)) && !cable.take((-1, None)));
-        assert!(!cable.is_due(false, false, true));
-        assert!(cable.take((0, None)));
+        assert!(cable.take((-1, None)) && !cable.take((-1, None)) && !cable.is_due(false, false, true));
     }
 
     #[test]

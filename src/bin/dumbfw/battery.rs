@@ -243,15 +243,11 @@ mod tests {
         // 100% too soon, then the charger is done.
         assert_eq!([95, 99, 100, 100].map(|p| step(p, true)), [true; 4]);
         assert!(!step(100, false));
+        // Still busy for a moment after it was switched off.
+        assert_eq!([100, 95].map(|p| step(p, true)), [false; 2]);
         assert_eq!([99, 95, 94].map(|p| step(p, false)), [false, false, true]);
-    }
-
-    #[test]
-    fn charging_goes_on_below_100_when_the_charger_pauses() {
-        // Unplugged, or done before the gauge says so.
-        assert!(may_charge(99, true, false));
-        // A charger still busy for a moment after it was switched off doesn't start it again.
-        assert!(!may_charge(100, false, true) && !may_charge(95, false, true));
+        // Below 100% it goes on when the charger pauses.
+        assert!(step(99, false));
     }
 
     #[test]

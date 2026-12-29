@@ -63,7 +63,6 @@ impl Tusb320 {
         read
     }
 
-    /// Takes the next step to a port that is device only.
     pub fn keep_device_only(&self, mode: &mut DeviceOnly, attached: i32) {
         match mode.step(now(), attached, sys::i2c_read_byte(&self.0, REG_CONTROL)) {
             Step::Nothing => {}

@@ -18,7 +18,6 @@ pub const HALF: f64 = 60.0;
 /// Off, on, off, ... off: each time on lies between two times off, which cancels the decline.
 const HALVES: usize = 21;
 
-/// What should be on now.
 #[derive(Debug, PartialEq)]
 pub struct Wanted {
     pub cpu: bool,
@@ -30,7 +29,6 @@ pub struct PowerTest {
     half: f64,
     /// 0 is the warm-up.
     step: usize,
-    /// When this step ends.
     end: f64,
     next_sample: f64,
     volts: String,
@@ -64,7 +62,6 @@ impl PowerTest {
         self.step > 0 && now >= self.next_sample
     }
 
-    /// When the main loop must wake for the test.
     pub fn due(&self) -> f64 {
         if self.step > 0 { self.end.min(self.next_sample) } else { self.end }
     }

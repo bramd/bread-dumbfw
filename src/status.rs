@@ -65,7 +65,6 @@ pub struct Info {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Switch {
     Model,
-    /// The connection in use.
     Connection,
     Bluetooth,
     Sound,
@@ -115,7 +114,6 @@ impl Info {
         blocks
     }
 
-    /// The switch under cell `cell` of a line.
     pub fn switch_at(&self, line: usize, cell: usize, cells: usize) -> Option<Switch> {
         match line {
             0 => {

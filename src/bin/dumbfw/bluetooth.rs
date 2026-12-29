@@ -278,7 +278,6 @@ impl Shared {
         self.hosts.slot_of(address).and_then(|slot| self.hosts.protocol(slot)).unwrap_or(Protocol::HumanWare)
     }
 
-    /// Why the Bluetooth chip can't be used now.
     fn no_bluetooth(&self) -> Option<Text> {
         match (self.bluetooth.on, self.bluetooth.busy) {
             (None, _) => Some(messages::SET_NO_BLUETOOTH_YET),
@@ -605,6 +604,12 @@ mod tests {
         assert_eq!((Bluetooth.wanted().connect, Bluetooth.label("three")), (Some("three".into()), "bt3".into()));
         assert!(state().saving.unsaved());
         assert!(!Bluetooth.paired("late", "", key()), "nobody waits for it any more");
+        state().on_status = true;
+        pair(3);
+        assert!(!state().on_status && state().bluetooth.pairing_echo > now());
+        cues();
+        assert!(Real.stop_pairing() && !Real.stop_pairing());
+        assert_eq!((now_shown(), cues()), ("pairing stopped".into(), vec![Cue::PairingEnded]));
         // Bluetooth going off ends it too.
         pair(3);
         cues();
@@ -621,6 +626,19 @@ mod tests {
             assert_eq!((now_shown(), Bluetooth.label("two")), (text.into(), label.into()));
             assert_eq!(state().saving.unsaved(), forgotten);
         }
+    }
+
+    #[test]
+    fn a_device_that_unpairs_or_gets_a_name_is_saved() {
+        let _firmware = firmware();
+        with_two_devices();
+        let saves = || std::mem::take(&mut state().saving).unsaved();
+        Bluetooth.named("one", "phone");
+        assert!(saves() && state().hosts.device_name() == Some("phone"));
+        Bluetooth.named("one", "phone");
+        assert!(!saves(), "no news");
+        Bluetooth.unplugged("one");
+        assert!(saves() && state().hosts.slot_of("one").is_none());
     }
 
     #[test]
@@ -657,7 +675,7 @@ mod tests {
         for on in [true, false] {
             state().bluetooth.on = Some(!on);
             let chip = CHIP.lock().unwrap(); // so it takes a while
-            set(on);
+            Real.switch(Switch::Bluetooth);
             assert_eq!(now_shown(), if on { "bluetooth starting" } else { "bluetooth stopping" });
             drop(chip);
             wait_for_chip();

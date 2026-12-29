@@ -12,9 +12,7 @@ const CELLS: usize = 20;
 /// A new message replaces that of its own group, and stands before those of the others.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Group {
-    /// Connections.
     Conn,
-    /// Settings.
     Set,
     Power,
     /// What is written: log, settings, slots.
@@ -204,7 +202,6 @@ impl Message {
         Message { texts: Vec::new(), pages: pages(facts, crate::cells()), page: 0, round: true, seconds: DETAILS, until: now + DETAILS }
     }
 
-    /// Whether it is one of `Group::Stay`.
     pub fn stays(&self) -> bool {
         self.until == f64::INFINITY
     }

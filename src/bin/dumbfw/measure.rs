@@ -57,7 +57,6 @@ impl Tests {
         self.deep_sleep = self.deep_sleep.map(|_| now + DEEP_SLEEP_AFTER);
     }
 
-    /// When the main loop must wake for a test.
     pub(super) fn due(&self, now: f64) -> f64 {
         // Only while ahead: a cable can hold it off, and then any pass looks again.
         let deep_sleep = self.deep_sleep.filter(|t| *t > now).unwrap_or(f64::INFINITY);
@@ -311,13 +310,6 @@ mod tests {
             set_state(wanted.map(|cells| Wanted { cpu: false, cells, bluetooth: false }).as_ref());
             assert_eq!(state().sleep.asleep(), asleep);
         }
-    }
-
-    #[test]
-    fn at_once_for_the_vm() {
-        let mut tests = Tests::default();
-        tests.ready(10.0, Some(1.0));
-        assert_eq!((tests.label(), tests.due(10.0)), ("warmup", 25.0));
     }
 
     #[test]

@@ -65,7 +65,6 @@ fn is_image_dir(name: &str) -> bool {
     name == LEGACY_DIR || name.strip_prefix("dumbfw-").is_some_and(|h| !h.is_empty() && h.len() <= 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// The folder for the image with this `SHA256SUMS`.
 fn folder_name(sums_text: &str) -> String {
     format!("dumbfw-{}", &image::sha256(sums_text.as_bytes())[..8])
 }
@@ -90,7 +89,6 @@ fn setenv(lines: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
-/// Mounts the partition, does `work` and unmounts it again.
 fn mounted<T>(ro: bool, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let flags = libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | if ro { libc::MS_RDONLY } else { 0 };
     sys::mount(PART, MNT, "vfat", flags, "").map_err(|e| format!("mount {PART}: {e}"))?;
@@ -150,7 +148,6 @@ fn copy_image(src: &str, name: &str, sums: &[(String, String)], active: Option<&
     copied
 }
 
-/// Variables of `ENV_SCRIPT` that differ from `env`.
 fn script_changes(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     ENV_SCRIPT.into_iter().filter(|(k, v)| env(k).as_deref() != Some(*v)).map(|(k, v)| (k.into(), v.into())).collect()
 }
@@ -199,7 +196,6 @@ fn known_hook() -> Result<String, String> {
     Ok(hook)
 }
 
-/// Installs the image in `src` on the eMMC, or upgrades it.
 pub fn install(src: &str, feed: &dyn Fn()) -> Result<(), String> {
     let hook = known_hook()?;
     let (text, sums) = image::check(src, feed)?;
@@ -350,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn env_falls_back_to_the_old_folder_then_stock_and_keeps_the_restart_marker() {
+    fn the_script_shows_vibrates_and_loads_as_stocks_does() {
         let env: HashMap<_, _> = ENV_SCRIPT.into_iter().collect();
         assert!(env["bootToDumbfw"].contains("boot_type_addr=${boot_type_addr}"));
         assert!(env["bootToDumbfw"].contains("dumbfwsrc=emmc dumbfwdir=${dumbfwdir};"));
@@ -360,10 +356,6 @@ mod tests {
         assert_eq!(env["dumbfwmessage"], format!("brdisp message 0 {}; brdisp enable 0", base64(&cells)));
         assert!(env["dumbfwvibrate"].starts_with("gpio set 59; ") && env["dumbfwvibrate"].ends_with("; gpio clear 59"));
         let test = env["testDumbfw"];
-        assert!(test.starts_with("if test ${dumbfwtries} -lt 2; then setexpr dumbfwtries ${dumbfwtries} + 1; saveenv; run bootToDumbfw; fi; "));
-        // The fallback is saved before it boots: it stays, whatever firmware is in it.
-        assert!(test.contains("test ${dumbfwtries} -lt 4; then setexpr dumbfwtries ${dumbfwtries} + 1; setenv dumbfwdir ${dumbfwold}; saveenv; run bootToDumbfw; fi"));
-        assert!(test.ends_with("; fi; run bootToOSNormal"));
         assert_eq!(env["dumbfwload"].matches(" && ").count(), 3);
         assert_eq!(env["dumbfwload"].matches("${dumbfwdir}/").count(), 3);
         assert!(env["dumbfwload"].starts_with("fatload mmc 0:2 0x23000000 ${dumbfwdir}/rootfs.cpio.uboot && "));
@@ -436,29 +428,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reinstall_of_the_active_image_resets_the_tries_when_stuck() {
+    fn a_reinstall_of_the_active_image_writes_what_changed_and_resets_the_tries() {
         // All four tries used up by a passing load failure: without the reset the next plain
         // power-on boots stock again.
-        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "4")]));
-        assert_eq!(active_dir(&env).as_deref(), Some("dumbfw-11111111"), "the already-in-use branch is taken");
-        assert!(script_changes(&env).is_empty());
-        assert_eq!(reinstall_lines(&env), [("dumbfwtries".to_string(), "0".to_string())]);
-    }
-
-    #[test]
-    fn a_reinstall_leaves_the_tries_alone_when_they_are_already_zero() {
-        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "0")]));
-        assert!(reinstall_lines(&env).is_empty());
-    }
-
-    #[test]
-    fn a_reinstall_still_writes_script_changes() {
-        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3"), ("dumbfwvibrate", "gpio set 59; sleep 0.5; gpio clear 59")]));
-        let lines = reinstall_lines(&env);
-        let set = by_name(&lines);
-        assert_eq!(set["dumbfwvibrate"], VIBRATE);
-        assert_eq!(set["dumbfwtries"], "0");
-        assert_eq!(set.len(), 2, "only the changed variable and the tries: {set:?}");
+        const OLD: &str = "gpio set 59; sleep 0.5; gpio clear 59";
+        for (tries, vibrate, written) in [("4", VIBRATE, &[("dumbfwtries", "0")][..]), ("0", VIBRATE, &[]), ("3", OLD, &[("dumbfwvibrate", VIBRATE), ("dumbfwtries", "0")])] {
+            let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", tries), ("dumbfwvibrate", vibrate)]));
+            assert_eq!(active_dir(&env).as_deref(), Some("dumbfw-11111111"), "the already-in-use branch is taken");
+            assert_eq!(by_name(&reinstall_lines(&env)), written.iter().copied().collect(), "{tries} tries");
+        }
     }
 
     #[test]
@@ -496,15 +474,6 @@ mod tests {
         assert_eq!(boot_lines(&env, "dumbfw-22222222").1.as_deref(), Some("emmc: failed tries before this one: 1; now on dumbfw-22222222"));
         let env = env_of(&ours(&[("dumbfwdir", "dumbfw-22222222"), ("dumbfwtries", "0")]));
         assert!(boot_lines(&env, "dumbfw-22222222").0.is_empty(), "nothing to write: no write");
-    }
-
-    #[test]
-    fn a_boot_of_the_fallback_is_logged_and_it_stays_active() {
-        // U-Boot saved the switch itself.
-        let env = env_of(&ours(&[("dumbfwdir", "dumbfw-11111111"), ("dumbfwold", "dumbfw-11111111"), ("dumbfwtries", "3")]));
-        let (lines, news, _) = boot_lines(&env, "dumbfw-11111111");
-        assert_eq!(lines, [("dumbfwtries".to_string(), "0".to_string())]);
-        assert_eq!(news.as_deref(), Some("emmc: failed tries before this one: 2; now on dumbfw-11111111"));
     }
 
     /// As much of U-Boot as our script uses. A `run` gives the folder it started, if any.

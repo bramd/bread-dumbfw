@@ -13,7 +13,6 @@ pub enum Note {
     Link { handle: u16, text: String, now: bool },
     /// About a device by address (a role change).
     Device { address: String, text: String },
-    /// About the chip itself.
     Chip { text: String, now: bool },
     /// Packets the chip got sent, per link.
     Sent(Vec<(u16, u32)>),
@@ -627,10 +626,6 @@ pub(crate) mod tests {
         assert_eq!(text(event(0x0e, &[1, 0x07, 0x08, 0x2d])), "0807 failed 2d");
         assert_eq!(text(event(0x0e, &[1, 0x37, 0x0c, 0x0c, 1, 0])), "0c37 failed 0c");
         assert_eq!(text(event(0x0e, &[1, 0x0c, 0x08, 0, 1, 0, 0x05, 0])), "allows role switch+sniff");
-    }
-
-    #[test]
-    fn no_policy_is_nothing() {
         assert_eq!(policy(0), "nothing");
     }
 

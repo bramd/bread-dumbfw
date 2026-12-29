@@ -79,10 +79,10 @@ everything in CI, without privileges or KVM.
 - **`vm/run-pid1.sh`**:
   - The firmware runs as PID 1, as on the reader. It takes its key map from a virtual
     stick, not the built-in BI 40X map, and saves its log there before binding USB.
-  - It passes the BRLTTY test.
+  - BRLTTY has the display. With perkins off, dots and space stay on the reader.
   - With BRLTTY gone, a host on usbfs speaks the standard protocol as VoiceOver would. It
     sends the identifier, writes cells, reads both reports back, and gets dots, routing,
-    thumb and command keys as standard input reports; with perkins off no dots.
+    thumb and command keys as standard input reports, but no dots with perkins off.
   - The firmware reboots when Home is held for 3 s.
   - Keys switch sound, the keyboard and Bluetooth. The simulated chip really starts and stops, and
     gets its firmware each time, also after a crash. Those settings change in stock's

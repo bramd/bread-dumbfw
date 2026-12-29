@@ -62,7 +62,6 @@ pub struct Wanted {
     pub pairing: bool,
     /// Of all devices in a slot.
     pub keys: Vec<(String, LinkKey)>,
-    /// The device to look for.
     pub connect: Option<String>,
     /// Changes with each key press.
     pub presses: u32,
@@ -278,7 +277,7 @@ enum Fate {
     Unplugged,
 }
 
-/// The tries to reach one device: how many were made, and when the next is due.
+/// The tries to reach one device.
 struct Calls {
     address: String,
     made: u32,
@@ -512,7 +511,6 @@ impl Session {
         true
     }
 
-    /// The radio goes off.
     fn close(&mut self) {
         // The chip goes off before it can say the links ended: `remove` says it then.
         self.links = None;
@@ -693,7 +691,6 @@ impl Session {
         done
     }
 
-    /// Whether this device failed the key check in the last minute.
     fn refused_lately(&mut self, address: &str) -> bool {
         self.refused_at.retain(|r| r.1.elapsed() < REFUSED_QUIET);
         self.refused_at.iter().any(|r| r.0 == address)
@@ -838,12 +835,10 @@ impl Session {
         self.known_links.push((handle, address.into()));
     }
 
-    /// Whether a link is to one of our connected devices.
     fn ours(&self, handle: u16) -> bool {
         self.known_links.iter().any(|l| l.0 == handle) || self.clients.iter().any(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle))
     }
 
-    /// The label of the device on a link, or the link's number.
     fn on_link(&self, handle: u16) -> String {
         let mut up = self.clients.iter().filter(|c| matches!(c.stage, Stage::Up(_)) && c.handle == Some(handle)).map(|c| &c.address);
         let known = self.known_links.iter().find(|l| l.0 == handle).map(|l| &l.1);

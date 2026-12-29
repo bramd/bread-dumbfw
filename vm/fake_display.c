@@ -14,8 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/uaccess.h>
 
-static unsigned int cells = 40;
-module_param(cells, uint, 0444);
+static const unsigned int cells = 40;
 
 static DEFINE_MUTEX(lock);
 static unsigned char shown[80];
@@ -122,8 +121,6 @@ static int eeprom_read(void *priv, unsigned int offset, void *val, size_t bytes)
 static int __init fake_init(void)
 {
     int ret;
-    if (cells != 20 && cells != 40)
-        return -EINVAL;
     pdev = platform_device_register_simple("fake-braille-display", -1, NULL, 0);
     if (IS_ERR(pdev))
         return PTR_ERR(pdev);

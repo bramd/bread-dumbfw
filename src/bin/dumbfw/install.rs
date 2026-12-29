@@ -81,7 +81,6 @@ pub(super) fn upgrade(model: &Model) {
     shutdown::power_off(messages::STAY_UPGRADED, model.sound);
 }
 
-/// Restarts from the stick.
 pub(super) fn start_stick() {
     let done = with_firmware("start from the stick", || {
         if dumbfw::start_stick_next() { Ok(()) } else { Err(("bootinprod not set".into(), messages::JOB_BOOT_SETUP_FAILED)) }

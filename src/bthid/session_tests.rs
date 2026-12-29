@@ -207,7 +207,6 @@ impl Door {
 }
 
 impl World {
-    /// With these devices in slots.
     fn new(devices: &[&str]) -> World {
         PHONE.take();
         let keys: Vec<_> = devices.iter().map(|a| (a.to_string(), KEY)).collect();
@@ -272,7 +271,6 @@ impl World {
         std::iter::from_fn(|| self.kernel.recv(&mut p).ok().map(|n| (u16::from_le_bytes([p[0], p[1]]), p[6..n].to_vec()))).collect()
     }
 
-    /// The same without what came with them.
     fn opcodes(&self) -> Vec<u16> {
         self.commands().iter().map(|c| c.0).collect()
     }
@@ -318,13 +316,11 @@ impl World {
         }
     }
 
-    /// The first call that waits is due.
     fn call_now(&mut self) {
         self.session.calls[0].next = Instant::now();
         self.session.follow();
     }
 
-    /// Whom we called on which channel, since the last look.
     fn called(&self) -> Vec<(String, u16)> {
         PHONE.with_borrow_mut(|phone| std::mem::take(&mut phone.called))
     }
@@ -355,6 +351,21 @@ fn a_device_that_forgets_us_again_after_a_new_pairing_is_told_again() {
     assert_eq!(w.firmware.told(), [format!("{A} paired")]);
     w.chip_says(0x06, &[KEY_MISSING, 1, 0]);
     assert_eq!(w.firmware.told(), [format!("{A} refused true")]);
+}
+
+#[test]
+fn a_device_that_fails_the_key_check_is_not_called_again() {
+    const KEY_FAILED: u8 = 5;
+    const TIMEOUT: u8 = 8;
+    for (status, goes_on) in [(KEY_FAILED, false), (KEY_MISSING, false), (TIMEOUT, true)] {
+        let mut w = World::new(&[A]);
+        PHONE.with_borrow_mut(|phone| phone.answers = Answers::Never);
+        w.firmware.want(|f| f.connect = Some(A.into()));
+        w.session.follow();
+        w.link_made(1, A);
+        w.chip_says(0x06, &[status, 1, 0]);
+        assert_eq!(!w.session.calls.is_empty(), goes_on, "{status:02x}");
+    }
 }
 
 #[test]
@@ -510,7 +521,6 @@ fn a_key_during_a_try_starts_the_series_again_after_it() {
     assert!(w.called().is_empty());
 }
 
-/// A moment this long ago.
 fn ago(seconds: u64) -> Instant {
     Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap()
 }
@@ -759,6 +769,8 @@ fn no_call_for_a_device_that_is_not_welcome_or_not_ours_any_more() {
     assert_eq!(w.opcodes(), [op::UNPAIR]);
     assert!(w.session.clients.is_empty() && w.session.calls.is_empty());
     assert!(w.firmware.told().is_empty());
+    w.session.follow();
+    assert!(w.commands().is_empty(), "unpaired once");
 }
 
 #[test]

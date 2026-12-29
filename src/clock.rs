@@ -24,7 +24,6 @@ fn local_at(hctosys: &str, utc: i64, offset: i64) -> Option<i64> {
     utc.checked_add(offset).filter(|t| PLAUSIBLE.contains(t))
 }
 
-/// Seconds until the clock shows another time.
 pub fn until_next_second() -> f64 {
     1.0 - utc().subsec_nanos() as f64 / 1e9
 }

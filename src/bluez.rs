@@ -135,7 +135,6 @@ impl AsRawFd for Mgmt {
 }
 
 impl Mgmt {
-    /// For hci device number `device`.
     pub fn open(device: u16) -> io::Result<Mgmt> {
         Ok(Mgmt { socket: hci_socket(0xffff, 3, 0)?, device, events: VecDeque::new() })
     }
@@ -270,7 +269,6 @@ impl L2capAddress {
     }
 }
 
-/// The kernel's view of the link to a device.
 pub struct Link {
     pub handle: u16,
     /// We lead it (are its central); the device that calls leads unless they switch.
@@ -418,7 +416,6 @@ pub fn link(device: u16, address: &str) -> io::Result<Link> {
     Ok(Link { handle: half(&req, 8), lead: link_mode & 1 != 0, ours: req[17] != 0 })
 }
 
-/// How well we hear a device.
 pub struct Signal {
     /// In dB.
     pub strength: i8,
@@ -429,7 +426,6 @@ pub struct Signal {
 }
 
 impl Signal {
-    /// For the status line.
     pub fn facts(&self) -> Vec<String> {
         let mut facts = vec![format!("{}dB", self.strength)];
         if self.quality > 0 {
@@ -537,7 +533,6 @@ impl Listener {
         Ok(Listener(s))
     }
 
-    /// The connection and the device's address.
     pub fn accept(&self) -> io::Result<Option<(File, String)>> {
         let (mut a, mut len) = (L2capAddress::new([0; 6], 0), size_of::<L2capAddress>() as u32);
         let fd = match check(unsafe { libc::accept4(self.0.as_raw_fd(), (&raw mut a).cast(), &mut len, libc::SOCK_CLOEXEC) }) {

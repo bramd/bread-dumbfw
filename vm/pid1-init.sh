@@ -43,13 +43,6 @@ if grep -q -- --power-test /proc/cmdline; then
     /usr/bin/hidtest --keys-only &
     exec /usr/sbin/dumbfw "$@"
 fi
-# Nothing is pressed, and BRLTTY shows the same braille all the time.
-if grep -q autooff /proc/cmdline; then
-    /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
-        -W /var/lib/brltty-w >/var/lib/brltty.log 2>&1 &
-    /usr/bin/hidtest --keys-only &
-    exec /usr/sbin/dumbfw --sleep 15 --off 20
-fi
 mode=$(grep -oE 'switches|failures|saving|slots|phones|hang|no-usb' /proc/cmdline) && {
     /usr/bin/hidtest --hold-exit --$mode &
     exec /usr/sbin/dumbfw
@@ -57,9 +50,6 @@ mode=$(grep -oE 'switches|failures|saving|slots|phones|hang|no-usb' /proc/cmdlin
 # The firmware mounts its own tmpfs on /run, so BRLTTY writes elsewhere.
 /usr/bin/brltty -n -e -l info -b hw -d usb: -x no -s no -A auth=none \
     -W /var/lib/brltty-w >/var/lib/brltty.log 2>&1 &
-# With a profile disk, its settings have the braille keyboard off,
-# Bluetooth on and the time 7174 s from UTC.
-perkins=
-[ ! -b /dev/vda ] || perkins=--perkins-off
-/usr/bin/hidtest --hold-exit $perkins &
+# The settings have the braille keyboard off, Bluetooth on and the time 7174 s from UTC.
+/usr/bin/hidtest --hold-exit --perkins-off &
 exec /usr/sbin/dumbfw

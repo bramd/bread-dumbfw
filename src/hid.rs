@@ -38,7 +38,6 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    /// Which protocol a report with this ID belongs to.
     pub fn of(id: u8) -> Option<Protocol> {
         match id {
             REP_CAPS..=REP_POWERING_OFF => Some(Protocol::HumanWare),
@@ -223,7 +222,6 @@ pub fn media_report(pressed: &[u8; 256]) -> Vec<u8> {
     vec![REP_MEDIA, bits.sum()]
 }
 
-/// The keys that are down, in a protocol.
 pub fn keys_in(protocol: Protocol, pressed: &[u8; 256], cells: usize) -> Vec<u8> {
     match protocol {
         Protocol::HumanWare => keys_report(pressed),

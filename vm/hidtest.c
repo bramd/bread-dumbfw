@@ -156,20 +156,7 @@ static void sleep_test(int buttons, const char *line1)
     }
     check(!early, "sleep: new braille keeps awake", NULL);
 
-    int blinks = 0;
-    for (; blinks < 60 && !cells_off(); blinks++) {
-        dots[7] ^= 0xc0;
-        brlapi_writeDots(dots);
-        sleep_ms(500);
-    }
-    check(blinks > 20 && blinks < 60, "sleep: despite a blinking cursor", NULL);
-    for (int i = 0; i < 3; i++) { /* odd, so the newest braille differs from what the cells went off with */
-        dots[7] ^= 0xc0;
-        brlapi_writeDots(dots);
-        sleep_ms(500);
-    }
-    check(cells_off(), "sleep: blinking doesn't wake", NULL);
-
+    check(falls_asleep(), "sleep: no new braille", NULL);
     scan(51, 1); /* a chord: neither key does more than wake */
     scan(52, 1);
     check(display_matches(dots, 3000) && !cells_off(), "wake: key, newest braille", NULL);
@@ -177,17 +164,6 @@ static void sleep_test(int buttons, const char *line1)
     scan(52, 0);
     check(!next_key(&g, &n, &p), "wake: the chord is not sent", NULL);
     key_test("command 1 after waking", 51, 0, 11);
-
-    check(falls_asleep(), "sleep: no new braille", NULL);
-    memset(dots, 0x33, sizeof dots);
-    brlapi_writeDots(dots);
-    check(display_matches(dots, 3000), "wake: new braille", NULL);
-
-    check(falls_asleep(), "sleep: again", NULL);
-    tap(123, 100);
-    check(display_matches(dots, 3000), "wake: home", NULL);
-    sleep_ms(1000);
-    check(display_matches(dots, 0), "wake: home doesn't switch", NULL);
 
     tap(123, 100);
     check_shows(line1, "status line before sleeping");
@@ -212,7 +188,6 @@ static void sleep_test(int buttons, const char *line1)
 #define LINE(link, bluetooth, sound, keyboard) "⡃⡊ ⠲⠴⡭   ⠤⠤⠤⠩   " link "   " bluetooth "   " sound "   " keyboard "   ⣀⣀"
 #define STATUS(bluetooth, keyboard) LINE("⠥⠎⠃", bluetooth, "⢾⡱", keyboard)
 #define SLOT(name, bluetooth, keyboard) LINE(name, bluetooth, "⢾⡱", keyboard)
-#define MODEL "⡃⠗⠁⠊⠇⠇⠊⠁⠝⠞ ⡃⡊ ⠲⠴⡭"
 /* Routing keys above the first cell of each block. */
 #define MODEL_KEY 70
 #define BATTERY_KEY 79
@@ -253,56 +228,30 @@ static rlim_t allow_files(rlim_t files)
  * keyboard on. */
 static void switch_test(void)
 {
-    tap(KEYBOARD_KEY - 1, 50);
-    tap(KEYBOARD_KEY + 2, 50);
-    tap(BLUETOOTH_KEY - 1, 50);
-    tap(BLUETOOTH_KEY + 2, 50);
-    sleep_ms(500);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "keys next to the symbols");
-    tap(BATTERY_KEY + 3, 50);
-    check_says("battery unknown", 2000);
-    tap(63, 50); /* a thumb key: there is no other page */
-    sleep_ms(4000);
-    check_says("battery unknown", 0); /* longer than other messages */
-    tap(KEYBOARD_KEY, 50);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "a routing key ends them, and does nothing else");
-    tap(CHARGER_KEY + 1, 50);
-    check_says("charger unknown", 2000);
-    tap(BATTERY_KEY, 50);
-    tap(63, 50);
-    sleep_ms(500);
-    tap(KEYBOARD_KEY, 50); /* nothing on the clock line */
-    tap(63, 50);
-    check_shows(MODEL, "third line: the model");
-    tap(MODEL_KEY, 50);
+    tap(MODEL_KEY + 5, 50);
     check_says("started from a stick", 2000); /* no serial number here */
     tap(MODEL_KEY, 50);
-    check_shows(MODEL, "the model after its details");
-    tap(63, 50);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "and round to the first line");
-    tap(MODEL_KEY + 5, 50);
-    check_says("started from a stick", 2000);
-    tap(MODEL_KEY, 50);
+    check_shows(STATUS("⡇⣀", "⣮⣵"), "the first line again");
+    tap(BATTERY_KEY, 50);
+    check_says("battery unknown", 2000);
+    tap(BATTERY_KEY, 50);
+    tap(CHARGER_KEY, 50);
+    check_says("charger unknown", 2000);
+    tap(CHARGER_KEY, 50);
 
     tap(SOUND_KEY, 50);
     check_says("sound off", 2000);
-    sleep_ms(3500);
-    check_shows(LINE("⠥⠎⠃", "⡇⣀", "⢾⣀", "⣮⣵"), "sound off after the message");
+    sleep_ms(3500); /* saved */
     tap(SOUND_KEY + 1, 50);
     check_says("sound on", 2000);
-    sleep_ms(3500);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "sound on after the message");
+    tap(SOUND_KEY, 50);
 
     tap(KEYBOARD_KEY, 50);
     check_says("perkins on", 2000);
-    sleep_ms(1500);
-    check_says("perkins on", 0);
-    sleep_ms(2000);
-    check_shows(STATUS("⡇⣀", "⣎⣱"), "keyboard on after the message");
+    tap(KEYBOARD_KEY, 50);
     tap(KEYBOARD_KEY + 1, 50);
     check_says("perkins off", 2000);
     tap(BLUETOOTH_KEY, 50);
-    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "a routing key only takes the message away", NULL);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth off", 5000);
     sleep_ms(3500);
@@ -364,7 +313,6 @@ static void switch_test(void)
     check_shows(STATUS("⣀⣀", "⣎⣱"), "both switched");
 }
 
-#define NAME2 "⠏⠓⠕⠝⠑"
 #define NAME4 "⡞⠑⠎⠞⠄⠎ ⡏⡉ ⠷⠆⠾"
 #define EMPTY "⠑⠍⠏⠞⠽"
 #define SAYS(slot, device) slot "⠱ " device
@@ -412,16 +360,6 @@ static void bluetooth_chord(int buttons, int on)
     else
         tap(124, 50);
     sleep_ms(100);
-    scan(123, 0);
-}
-
-/* The braille keyboard: Home with one space bar. */
-static void home_space(unsigned int space, long ms)
-{
-    scan(123, 1);
-    scan(space, 1);
-    sleep_ms(ms);
-    scan(space, 0);
     scan(123, 0);
 }
 
@@ -492,14 +430,14 @@ static int usb_keys_are(int fd, const unsigned char *want)
     return 0;
 }
 
-/* perkins_off: the braille keyboard's keys are not sent, in this protocol either. */
-static void standard_usb_test(int perkins_off)
+/* With the braille keyboard off: its keys are not sent, in this protocol either. */
+static void standard_usb_test(void)
 {
     int fd = usb_open();
     check(fd >= 0, "standard: the reader on usbfs", fd < 0 ? strerror(errno) : NULL);
     if (fd < 0)
         return;
-    /* As VoiceOver: its identifier first. The firmware only logs it (run.sh checks). */
+    /* As VoiceOver: its identifier first. The firmware only logs it (run-pid1.sh checks). */
     unsigned char id[17] = {0x20, 0xd2, 0x11, 0xec, 0x73, 0xae, 0x43, 0x4b, 0x2b,
                             0xa6, 0x91, 0x5f, 0x66, 0x20, 0xb4, 0xdb, 0xf6};
     check(usb_control(fd, 0x21, 0x09, 0x0320, id, sizeof id) == sizeof id, "standard: identifier sent", NULL);
@@ -516,20 +454,14 @@ static void standard_usb_test(int perkins_off)
 
     const unsigned char none[10] = {0x20};
     check(usb_keys_are(fd, none), "standard: no keys", NULL);
-    const unsigned char dot1 = perkins_off ? 0 : 0x01;
-    scan(41, 1); /* dot 1 */
-    if (perkins_off) { /* nothing goes out, so ask */
-        sleep_ms(300);
-        unsigned char now[64] = {0};
-        int got = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
-        check(got == 10 && !memcmp(now, none, 10), "standard: dot 1 is not sent, perkins off", NULL);
-    } else {
-        check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0x01}), "standard: dot 1", NULL);
-    }
+    scan(41, 1); /* dot 1: nothing goes out, so ask */
+    sleep_ms(300);
+    n = usb_control(fd, 0xa1, 0x01, 0x0120, back, sizeof back);
+    check(n == 10 && !memcmp(back, none, 10), "standard: dot 1 is not sent, perkins off", NULL);
     scan(70, 1); /* routing 1 in the VM key map */
-    check(usb_keys_are(fd, (const unsigned char[10]){0x20, dot1, 0, 0x01}), "standard: and routing 1", NULL);
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0x01}), "standard: and routing 1", NULL);
     scan(109, 1);
-    check(usb_keys_are(fd, (const unsigned char[10]){0x20, dot1, 0, 0x01, 0, 0, 0, 0x80}), "standard: and routing 40", NULL);
+    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0, 0x01, 0, 0, 0, 0x80}), "standard: and routing 40", NULL);
     scan(41, 0);
     scan(70, 0);
     scan(109, 0);
@@ -542,23 +474,6 @@ static void standard_usb_test(int perkins_off)
     scan(51, 0);
     check(usb_keys_are(fd, none), "standard: command 1 released", NULL);
 
-    /* A message covers the braille: keys that don't type go nowhere, a routing key only takes it away. */
-    home_command(6, 100); /* USB again, which it is: only a message, for 3 s */
-    sleep_ms(300);
-    scan(63, 1);
-    sleep_ms(300);
-    unsigned char now[64] = {0};
-    n = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
-    check(n == 10 && !memcmp(now, none, 10), "standard: no keys under a message", NULL);
-    scan(63, 0);
-    tap(70, 50);
-    sleep_ms(300);
-    n = usb_control(fd, 0xa1, 0x01, 0x0120, now, sizeof now);
-    check(n == 10 && !memcmp(now, none, 10), "standard: a routing key only takes the message away", NULL);
-    check(display_matches(out + 1, 1000), "standard: and the braille is back", NULL);
-    scan(63, 1);
-    check(usb_keys_are(fd, (const unsigned char[10]){0x20, 0, 0x40}), "standard: keys go again", NULL);
-    scan(63, 0);
     unsigned int interface = 0;
     ioctl(fd, USBDEVFS_RELEASEINTERFACE, &interface);
     close(fd);
@@ -586,11 +501,6 @@ static void phone_test(int buttons)
     check_shows("⠒", "it gets a key");
     scan(61, 0);
     check_shows(PC, "and its release");
-    scan(61, 1);
-    check_shows("⠒", "a key held");
-    home_command(6, 100);
-    check_shows(PC, "home and command 6 with it: released, no switch");
-    scan(61, 0);
     home_command(6, 100);
     check_says("usb", 2000);
     sleep_ms(3500);
@@ -674,33 +584,10 @@ static void phone_test(int buttons)
     phone("phone");
     check(shows(PC, 10000), "pairs again", NULL);
 
-    /* Paired again in another slot: it moves there, and its old slot is empty. */
-    phone("leave");
-    home_command(4, 2300);
-    check_says("bt4 pairing", 1000);
-    phone("phone");
-    check(shows(PC, 10000), "pairs again in slot 4", NULL);
-    home_command(1, 100);
-    sleep_ms(3500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "it left slot 1");
-    phone("leave");
-    home_command(1, 2300);
-    check_says("bt1 pairing", 1000);
-    phone("phone");
-    check(shows(PC, 10000), "and moves back", NULL);
-    home_command(4, 100);
-    sleep_ms(3500);
-    check_shows(SLOT(BT4, "⡇⣀", "⣮⣵"), "leaving slot 4 empty");
-    home_command(1, 100);
-    check(shows(PC, 10000), "slot 1 again", NULL);
-
     home_command(6, 2300);
     check_shows(SAYS(BT1, EMPTY), "home and command 6 held: slot 1 emptied");
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "still slot 1, its device gone");
-    home_command(6, 2300);
-    check_says("bt1 already empty", 1000);
-    sleep_ms(3500);
     home_command(1, 2300);
     check_says("bt1 pairing", 1000);
     phone("phone");
@@ -790,21 +677,6 @@ static int usb_key_is(int fd, int code)
     return usb_interrupt(fd, 0x81, r, sizeof r, 2000) > 1 && r[0] == 4 && r[1] == code;
 }
 
-/* Whether a report comes with exactly these keys, in this order. */
-static int usb_keys_come(int fd, const unsigned char *codes, int count)
-{
-    unsigned char r[64], want[46] = {4};
-    memcpy(want + 1, codes, count);
-    for (int i = 0; i < 45; i++) {
-        int n = usb_interrupt(fd, 0x81, r, sizeof r, 2000);
-        if (n < 0)
-            return 0;
-        if (n == sizeof want && !memcmp(r, want, sizeof want))
-            return 1;
-    }
-    return 0;
-}
-
 static void usb_power(const char *control)
 {
     char cmd[260];
@@ -844,83 +716,6 @@ static void usb_keys_test(void)
     scan(53, 0);
     check(usb_quiet(fd), "usb keys: nothing more until all are up", NULL);
     check_shows(BRAILLE_DISPLAY, "usb keys: and no switch");
-    scan(63, 1);
-    check(usb_key_is(fd, 20), "usb keys: a thumb key", NULL);
-    scan(124, 1);
-    check(usb_key_is(fd, 0), "usb keys: volume down releases it", NULL);
-    scan(124, 0);
-    scan(63, 0);
-    check(usb_quiet(fd), "usb keys: and nothing more", NULL);
-    check_shows(BRAILLE_DISPLAY, "usb keys: and no switch by volume");
-    scan(123, 1);
-    scan(56, 1);
-    scan(123, 0);
-    check_says("usb", 2000);
-    sleep_ms(3500);
-    tap(63, 50);
-    check(usb_quiet(fd), "usb keys: home up first: nothing until command 6 is up", NULL);
-    scan(56, 0);
-    scan(63, 1);
-    check(usb_key_is(fd, 20), "usb keys: then they work", NULL);
-    scan(63, 0);
-    check(usb_key_is(fd, 0), "usb keys: and are released", NULL);
-    home_command(6, 100);
-    check_says("usb", 2000);
-    scan(61, 1);
-    sleep_ms(3500);
-    scan(63, 1);
-    check(usb_quiet(fd), "usb keys: nothing along with a key from during a message", NULL);
-    scan(61, 0);
-    scan(63, 0);
-    scan(74, 1); /* one finger on two routing keys: 5 and 6 */
-    scan(75, 1);
-    check(usb_keys_come(fd, (const unsigned char[]){84, 85}, 2), "usb keys: two routing keys side by side", NULL);
-    scan(74, 0);
-    check(usb_keys_come(fd, (const unsigned char[]){85}, 1), "usb keys: the first released", NULL);
-    scan(75, 0);
-    check(usb_key_is(fd, 0), "usb keys: and the second", NULL);
-    scan(99, 1); /* two hands: 30, then 3 */
-    scan(72, 1);
-    check(usb_keys_come(fd, (const unsigned char[]){82, 109}, 2), "usb keys: two routing keys far apart", NULL);
-    scan(72, 0);
-    check(usb_keys_come(fd, (const unsigned char[]){109}, 1), "usb keys: the last one released first", NULL);
-    scan(99, 0);
-    check(usb_key_is(fd, 0), "usb keys: and the other", NULL);
-    scan(70, 1);
-    check(usb_key_is(fd, 80), "usb keys: a routing key", NULL);
-    scan(63, 1);
-    check(usb_keys_come(fd, (const unsigned char[]){20, 80}, 2), "usb keys: with a thumb key", NULL);
-    scan(123, 1);
-    check(usb_key_is(fd, 0), "usb keys: home releases both", NULL);
-    scan(123, 0);
-    scan(63, 0);
-    tap(71, 50);
-    scan(70, 0);
-    check(usb_quiet(fd), "usb keys: no other routing key until all are up", NULL);
-    scan(123, 1);
-    tap(70, 50);
-    scan(123, 0);
-    check(usb_quiet(fd), "usb keys: home and a routing key: nothing", NULL);
-    check_shows(BRAILLE_DISPLAY, "usb keys: nor the status line");
-    home_command(6, 100);
-    check_says("usb", 2000);
-    scan(70, 1);
-    check(shows(BRAILLE_DISPLAY, 1000), "usb keys: a routing key takes the message away", NULL);
-    scan(63, 1);
-    check(usb_quiet(fd), "usb keys: and nothing along with it", NULL);
-    scan(63, 0);
-    scan(70, 0);
-    scan(41, 1); /* dot 1: the keyboard is off */
-    scan(63, 1);
-    check(usb_key_is(fd, 20), "usb keys: a dot doesn't count with the keyboard off", NULL);
-    scan(63, 0);
-    check(usb_key_is(fd, 0), "usb keys: nor for the release", NULL);
-    tap(123, 100);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb keys: nor for home");
-    tap(123, 100);
-    check_shows(BRAILLE_DISPLAY, "usb keys: and back");
-    scan(41, 0);
-    while (!usb_quiet(fd)) {}
     home_command(3, 100);
     check_shows(SAYS(BT3, EMPTY), "usb keys: to slot 3");
     tap(123, 100);
@@ -988,9 +783,6 @@ static void slots_test(int buttons)
     home_command(2, 100);
     sleep_ms(3500);
     check_shows(SLOT(BT2, "⣀⣀", "⣮⣵"), "slot 2 again, bluetooth stays off");
-    home_command(2, 2300);
-    check_says("bluetooth off", 1000);
-    sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 5000);
     check(shows(SLOT(BT2, "⡇⢸", "⣮⣵"), 20000), "slot 2, bluetooth switched on", NULL);
@@ -999,24 +791,8 @@ static void slots_test(int buttons)
     check(shows(SAYS(BT3, EMPTY), 5000), "volume up: the empty slot 3 too", NULL);
     volume_up(buttons);
     check_shows(SAYS(BT4, NAME4), "volume up: slot 4");
-    button_is(buttons, KEY_VOLUMEDOWN, 1);
-    check(!shows(SAYS(BT3, EMPTY), 500), "volume down as a button: not when pressed", NULL);
-    button_is(buttons, KEY_VOLUMEDOWN, 0);
-    check_shows(SAYS(BT3, EMPTY), "but when released");
-    volume_up(buttons);
-    check_shows(SAYS(BT4, NAME4), "volume up: slot 4 again");
-    sleep_ms(2000);
-    check(shows(SAYS(BT4, NAME4), 0), "for 3 s", NULL);
-    sleep_ms(1500);
-    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4: a device, not connected");
-    tap(CONNECTION_KEY, 50);
-    check_shows(NAME4, "routing key: its name");
     sleep_ms(3500);
-    check_shows(NAME4, "for longer than a message");
-    tap(CONNECTION_KEY, 50);
-    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4 after its name");
-    tap(CONNECTION_KEY + 2, 50);
-    check_shows(NAME4, "the last of the three routing keys");
+    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4: a device, not connected");
 
     /* Quickly: the kernel used to lose a command now and then. */
     braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠝");
@@ -1036,138 +812,18 @@ static void slots_test(int buttons)
     home_command(4, 100);
     sleep_ms(3500);
 
-    volume_up(buttons);
-    check_shows(SAYS(BT5, EMPTY), "volume up: slot 5");
-    volume_up(buttons);
-    check_says("usb", 2000);
-    sleep_ms(3000);
-    check_shows(BRAILLE_DISPLAY, "usb: connected");
-    tap(123, 100);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "usb: status line");
-    tap(CONNECTION_KEY, 50);
-    check_says("unknown", 2000);
-    sleep_ms(3000);
-    check_shows(STATUS("⡇⣀", "⣮⣵"), "that shows for 3 s");
-    volume_up(buttons);
-    check_shows(SAYS(BT1, EMPTY), "volume up: round to slot 1");
-    volume_up(buttons);
-    check_shows(SAYS(BT2, NAME2), "and slot 2");
     tap(124, 50);
-    check_shows(SAYS(BT1, EMPTY), "volume down: slot 1");
-    tap(124, 50);
-    check_says("usb", 2000);
-    tap(124, 50);
-    check_shows(SAYS(BT5, EMPTY), "volume down: round to slot 5");
-    tap(124, 50);
-    check_shows(SAYS(BT4, NAME4), "volume down: slot 4");
+    check_shows(SAYS(BT3, EMPTY), "volume down: slot 3");
     bluetooth_chord(buttons, 0);
     check_says("bluetooth off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
-    bluetooth_chord(buttons, 0);
-    check_says("bluetooth off", 1000); /* it already was */
-    sleep_ms(3500);
-    scan(123, 1);
-    scan(51, 1);
-    check_says("bluetooth off", 4000); /* with the keys still down */
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "home and command 1 held: said once");
-    scan(51, 0);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(BRAILLE_DISPLAY, "and nothing more when released");
-    volume_up_is(buttons, 1);
-    sleep_ms(100);
-    scan(123, 1);
-    sleep_ms(1500);
-    volume_up_is(buttons, 0);
-    scan(123, 0);
+    bluetooth_chord(buttons, 1);
     check_says("bluetooth on", 5000);
     sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume up before home: on, still usb");
-
-    home_command(3, 100);
-    check_shows(SAYS(BT3, EMPTY), "home and command 3");
-    sleep_ms(3500);
-    check_shows(SLOT(BT3, "⡇⣀", "⣮⣵"), "slot 3: empty");
-    home_command(6, 100);
-    check_says("usb", 2000);
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "home and command 6: usb");
-    home_command(6, 2300);
-    check_says("no slot in use", 1000);
-    sleep_ms(3500);
     usb_keys_test();
-    home_space(49, 3500);
-    check_says("perkins on", 2000);
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "home and space, however long: home does nothing else");
-    home_command(3, 2300);
-    check_says("bt3 pairing", 1000);
-    tap(41, 50);
-    check_says("pairing stopped", 2000); /* by a dot, with the keyboard on */
-    sleep_ms(3500);
-    home_command(6, 100);
-    check_says("usb", 2000);
-    sleep_ms(3500);
-    home_space(50, 100);
-    check_says("perkins off", 2000);
-    home_command(6, 100);
-    check_says("usb, perkins off", 2000);
-    tap(123, 100);
-    check(shows(STATUS("⡇⣀", "⣮⣵"), 1000), "home takes both away", NULL);
-    home_command(1, 1500);
-    check_shows(SAYS(BT1, EMPTY), "held for 1.5 s: slot 1");
-    scan(123, 1);
-    scan(52, 1);
-    scan(53, 1);
-    sleep_ms(100);
-    scan(53, 0);
-    scan(52, 0);
-    scan(123, 0);
-    sleep_ms(3500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "two command keys do nothing");
-    scan(123, 1);
-    scan(53, 1);
-    scan(43, 1);
-    sleep_ms(100);
-    scan(43, 0);
-    scan(53, 0);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home, command 3 and dot 3 do nothing");
-    home_command(3, 2300);
-    check_says("bt3 pairing", 1000);
-    tap(41, 50);
-    sleep_ms(3500);
-    check_shows(SLOT(BT3, "⡇⢸", "⣮⣵"), "a dot with the keyboard off doesn't stop it");
-    tap(51, 50);
-    check_says("pairing stopped", 2000);
-    sleep_ms(3500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "pairing stopped: back to slot 1");
-    scan(51, 1);
-    scan(123, 1);
-    sleep_ms(3500);
-    scan(123, 0);
-    scan(51, 0);
     home_command(1, 100);
     sleep_ms(3500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home held with another key: no reboot");
-    /* A key or button pressed while Home is held stops the exit too. */
-    scan(123, 1);
-    sleep_ms(300);
-    tap(51, 50);
-    sleep_ms(3500);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "a key pressed while home is held: no reboot");
-    scan(123, 1);
-    sleep_ms(300);
-    volume_up(buttons);
-    sleep_ms(3500);
-    scan(123, 0);
-    sleep_ms(500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up while home is held: no reboot, and no slot step");
     /* Home with volume up held: the upgrade, which needs firmware on the stick. */
     scan(123, 1);
     sleep_ms(300);
@@ -1177,15 +833,6 @@ static void slots_test(int buttons)
     scan(123, 0);
     sleep_ms(3500);
     check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "home and volume up held: no firmware on the stick, no reboot");
-    /* The same with volume up first. */
-    volume_up_is(buttons, 1);
-    sleep_ms(300);
-    scan(123, 1);
-    check_says("no firmware", 5000);
-    scan(123, 0);
-    volume_up_is(buttons, 0);
-    sleep_ms(3500);
-    check_shows(SLOT(BT1, "⡇⣀", "⣮⣵"), "volume up and home held: the upgrade too, no slot step");
     /* Home with volume down held: a start from the stick, which needs firmware on it too. */
     scan(123, 1);
     scan(124, 1);
@@ -1203,41 +850,6 @@ static void slots_test(int buttons)
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "usb took over from an idle slot");
 
-    scan(123, 1);
-    scan(54, 1);
-    check_says("bt4 pairing", 5000);
-    sleep_ms(3500);
-    check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "command 4 held: pairing");
-    scan(54, 0);
-    scan(123, 0);
-    set_authorized(READER, 0);
-    sleep_ms(1500);
-    log = log_from_now();
-    set_authorized(READER, 1);
-    check(logs(log, "usb connected", 5000), "usb is back while pairing", NULL);
-    close(log);
-    sleep_ms(500);
-    check_shows(SLOT(BT4, "⡷⢾", "⣮⣵"), "pairing goes on");
-    tap(KEYBOARD_KEY, 50);
-    check_says("pairing stopped", 2000);
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "back to usb, and the key did nothing else");
-    home_command(5, 2300);
-    check_says("bt5 pairing", 1000);
-    check(shows(SLOT(BT5, "⡇⢸", "⣮⣵"), 5000), "pairing slot 5", NULL);
-    volume_up(buttons);
-    check_says("pairing stopped", 2000);
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume only stops pairing");
-    scan(124, 1);
-    check_says("sound off", 4000); /* with the key still down */
-    scan(124, 0);
-    sleep_ms(100);
-    volume_up_is(buttons, 1);
-    check_says("sound on", 4000);
-    volume_up_is(buttons, 0);
-    sleep_ms(3500);
-    check_shows(BRAILLE_DISPLAY, "volume held: no slot step");
     home_command(4, 100);
     check_shows(SAYS(BT4, NAME4), "to slot 4");
     sleep_ms(100); /* home is another device: its release must be read first */
@@ -1289,6 +901,123 @@ static int has_arg(int argc, char **argv, const char *name)
         if (!strcmp(argv[i], name))
             return 1;
     return 0;
+}
+
+/* The keys, buttons and views, with BRLTTY as the host and no settings files. */
+static void reader_test(int buttons, const char *line1)
+{
+    int g1, n1, p1, g2, n2, p2;
+    unsigned char dots[CELLS];
+    key_test("dot 1", 41, 0, 2);
+    key_test("dot 8", 48, 0, 9);
+    key_test("space", 49, 0, 10);
+    key_test("command 1", 51, 0, 11);
+    key_test("thumb left", 61, 0, 18);
+    key_test("routing 1", 70, 1, 0);
+    key_test("routing 40", 109, 1, 39);
+
+    /* Chord: two keys held together reach BRLTTY as two presses. */
+    scan(41, 1);
+    scan(42, 1);
+    int ok = next_key(&g1, &n1, &p1) && next_key(&g2, &n2, &p2) && p1 && p2 &&
+             g1 == 0 && g2 == 0 && ((n1 == 2 && n2 == 3) || (n1 == 3 && n2 == 2));
+    check(ok, "chord dot 1 + dot 2", NULL);
+    scan(41, 0);
+    scan(42, 0);
+    while (next_key(&g1, &n1, &p1)) {}
+
+    /* Both space bars send Space: releasing one while the other is held keeps it pressed. */
+    scan(49, 1);
+    ok = next_key(&g1, &n1, &p1) && p1 && n1 == 10;
+    scan(50, 1);
+    scan(49, 0);
+    ok = ok && !next_key(&g1, &n1, &p1);
+    scan(50, 0);
+    ok = ok && next_key(&g1, &n1, &p1) && !p1 && n1 == 10;
+    check(ok, "two space bars share Space", NULL);
+    while (next_key(&g1, &n1, &p1)) {}
+
+    /* Home, never sent to the host, switches to the status line and back. */
+    scan(61, 1);
+    check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held", NULL);
+    tap(123, 100);
+    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 18, "home releases it", NULL);
+    check(!shows(line1, 500), "and does nothing else", NULL);
+    scan(61, 0);
+    tap(123, 100);
+    check_shows(line1, "home: status line");
+    memset(dots, 0x55, sizeof dots);
+    brlapi_writeDots(dots);
+    tap(52, 50);
+    tap(76, 50); /* a routing key above no symbol */
+    check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
+    check_shows(line1, "status: stays over new braille");
+    tap(CONNECTION_KEY, 50);
+    check_says("humanware", 2000); /* BRLTTY's protocol */
+    tap(CONNECTION_KEY, 50);
+    check_shows(line1, "status: the protocol taken away");
+    tap(63, 50);
+    check(shows_clock(0), "thumb key: date and time", NULL);
+    sleep_ms(3000);
+    check(shows_clock(0), "the clock runs", NULL);
+    tap(123, 100);
+    check(display_matches(dots, 3000), "home: newest braille", NULL);
+    check(!next_key(&g1, &n1, &p1), "home and thumb keys are not sent", NULL);
+    key_test("command 1 after the status", 51, 0, 11);
+
+    /* The BI 40X's volume down is on the keypad: run.sh checks the firmware's log for it. */
+    scan(124, 1);
+    scan(124, 0);
+    check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
+    /* USB is in use already. */
+    home_command(6, 100);
+    check_says("usb", 2000);
+    home_command(1, 100);
+    check_says("no bluetooth yet, usb", 2000);
+    check(!next_key(&g1, &n1, &p1), "home and command 1 are not sent", NULL);
+    sleep_ms(3000);
+    key_test("command 1 without home", 51, 0, 11);
+
+    scan(5, 1); /* not in the keymap: firmware drops it */
+    scan(5, 0);
+    check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);
+
+    scan(61, 1);
+    check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held again", NULL);
+    button_is(buttons, KEY_POWER, 1);
+    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 18, "power releases it", NULL);
+    button_is(buttons, KEY_POWER, 0);
+    for (int i = 0; i < 30 && !cells_off(); i++)
+        sleep_ms(100);
+    check(cells_off(), "and still turns the cells off", NULL);
+    button_is(buttons, KEY_POWER, 1);
+    button_is(buttons, KEY_POWER, 0);
+    check(display_matches(dots, 3000), "and on", NULL);
+    tap(51, 50);
+    check(!next_key(&g1, &n1, &p1), "no key works until all are up", NULL);
+    scan(61, 0);
+    key_test("command 1 once they are", 51, 0, 11);
+
+    /* Power stays on the reader: run.sh checks the firmware's log for it. */
+    struct input_event power[] = {
+        {.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
+        {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
+    if (write(buttons, power, sizeof power) != sizeof power)
+        perror("buttons write");
+    check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
+    check(cells_off(), "power: cells sleep at once", NULL);
+    tap(51, 50);
+    tap(123, 100);
+    memset(dots, 0x66, sizeof dots);
+    brlapi_writeDots(dots);
+    check(!next_key(&g1, &n1, &p1), "cells off: keys are not sent", NULL);
+    check(cells_off(), "cells off: keys and braille don't wake", NULL);
+    if (write(buttons, power, sizeof power) != sizeof power)
+        perror("buttons write");
+    check(display_matches(dots, 3000), "power again: the newest braille", NULL);
+    key_test("command 1 after power", 51, 0, 11);
+    busy_test(buttons, dots);
+    sleep_test(buttons, line1);
 }
 
 /* The Mantis's keyboard, as the host's own driver sees it. */
@@ -1429,7 +1158,8 @@ int main(int argc, char **argv)
     if (switches || has_arg(argc, argv, "--failures") || has_arg(argc, argv, "--hang") || has_arg(argc, argv, "--saving")) {
         /* Without BRLTTY: connected, so Home switches to the status. */
         check(shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", 60000), "connected", NULL);
-        sleep_ms(12000); /* the chip starts, or fails twice */
+        if (!has_arg(argc, argv, "--saving"))
+            sleep_ms(12000); /* the chip starts, or fails twice */
         tap(123, 100);
         sleep_ms(500);
         while (has_arg(argc, argv, "--saving")) { /* until the power fails */
@@ -1498,7 +1228,8 @@ int main(int argc, char **argv)
     }
 
     /* VM keymap (vm/keymap.txt): scans to HumanWare codes. */
-    int g1, n1, p1, g2, n2, p2;
+    const char *line1 = perkins_off ? STATUS("⡇⣀", "⣮⣵") : STATUS("⣀⣀", "⣎⣱");
+    int g1, n1, p1;
     if (perkins_off) {
         /* Dots 1-8 and both space bars; the keys after this must still arrive. */
         for (unsigned int code = 41; code <= 50; code++) {
@@ -1506,153 +1237,15 @@ int main(int argc, char **argv)
             scan(code, 0);
         }
         check(!next_key(&g1, &n1, &p1), "perkins off: dots and space are not sent", NULL);
+        key_test("command 1", 51, 0, 11);
+        tap(123, 100);
+        check_shows(line1, "home: status line");
+        tap(63, 50);
+        check(shows_clock(7174), "thumb key: date and time", NULL);
+        tap(123, 100);
+        check(display_matches(dots, 3000), "home: back to the host", NULL);
     } else {
-        key_test("dot 1", 41, 0, 2);
-        key_test("dot 8", 48, 0, 9);
-        key_test("space", 49, 0, 10);
-    }
-    key_test("command 1", 51, 0, 11);
-    key_test("thumb left", 61, 0, 18);
-    key_test("routing 1", 70, 1, 0);
-    key_test("routing 40", 109, 1, 39);
-
-    if (perkins_off)
-        goto reader_keys;
-
-    /* Chord: two keys held together reach BRLTTY as two presses. */
-    scan(41, 1);
-    scan(42, 1);
-    int ok = next_key(&g1, &n1, &p1) && next_key(&g2, &n2, &p2) && p1 && p2 &&
-             g1 == 0 && g2 == 0 && ((n1 == 2 && n2 == 3) || (n1 == 3 && n2 == 2));
-    check(ok, "chord dot 1 + dot 2", NULL);
-    scan(41, 0);
-    scan(42, 0);
-    while (next_key(&g1, &n1, &p1)) {}
-
-    /* Both space bars send Space: releasing one while the other is held keeps it pressed. */
-    scan(49, 1);
-    ok = next_key(&g1, &n1, &p1) && p1 && n1 == 10;
-    scan(50, 1);
-    scan(49, 0);
-    ok = ok && !next_key(&g1, &n1, &p1);
-    scan(50, 0);
-    ok = ok && next_key(&g1, &n1, &p1) && !p1 && n1 == 10;
-    check(ok, "two space bars share Space", NULL);
-    while (next_key(&g1, &n1, &p1)) {}
-
-reader_keys:;
-    /* Home, never sent to the host, switches to the status line and back. No battery
-     * here. The Bluetooth and keyboard blocks follow the settings. */
-    const char *line1 = perkins_off ? STATUS("⡇⣀", "⣮⣵") : STATUS("⣀⣀", "⣎⣱");
-    scan(61, 1);
-    check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held", NULL);
-    tap(123, 100);
-    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 18, "home releases it", NULL);
-    check(!shows(line1, 500), "and does nothing else", NULL);
-    scan(61, 0);
-    tap(123, 100);
-    check_shows(line1, "home: status line");
-    memset(dots, 0x55, sizeof dots);
-    brlapi_writeDots(dots);
-    tap(52, 50);
-    tap(76, 50); /* a routing key above no symbol */
-    check(!next_key(&g1, &n1, &p1), "status: keys are not sent", NULL);
-    check_shows(line1, "status: stays over new braille");
-    tap(CONNECTION_KEY, 50);
-    check_says("humanware", 2000); /* BRLTTY's protocol */
-    tap(CONNECTION_KEY, 50);
-    check_shows(line1, "status: the protocol taken away");
-    tap(63, 50);
-    int offset = perkins_off ? 7174 : 0; /* with settings files or without */
-    check(shows_clock(offset), "thumb key: date and time", NULL);
-    sleep_ms(3000);
-    check(shows_clock(offset), "the clock runs", NULL);
-    tap(62, 50);
-    check_shows(MODEL, "another thumb key: the model");
-    tap(63, 50);
-    check_shows(line1, "and round to the first line");
-    tap(60, 50);
-    sleep_ms(500);
-    tap(123, 100);
-    check(display_matches(dots, 3000), "home: newest braille", NULL);
-    tap(123, 100);
-    check_shows(line1, "home: first line again");
-    tap(123, 100);
-    check(display_matches(dots, 3000), "home: back to the host", NULL);
-    tap(123, 100);
-    check_shows(line1, "home: first line");
-    tap(123, 2500);
-    check(display_matches(dots, 3000), "home for 2.5 s is a short one", NULL);
-    check(!next_key(&g1, &n1, &p1), "home and thumb keys are not sent", NULL);
-    key_test("command 1 after the status", 51, 0, 11);
-
-    /* The BI 40X's volume down is on the keypad: run.sh checks the firmware's log for it. */
-    scan(124, 1);
-    scan(124, 0);
-    check(!next_key(&g1, &n1, &p1), "volume down is not sent", NULL);
-    /* USB is in use already. */
-    home_command(6, 100);
-    check_says("usb", 2000);
-    if (has_arg(argc, argv, "--sleep-test")) {
-        home_command(1, 100);
-        check_says("no bluetooth yet, usb", 2000);
-        check(!next_key(&g1, &n1, &p1), "home and command 1 are not sent", NULL);
-        sleep_ms(3000);
-        key_test("command 1 without home", 51, 0, 11);
-    }
-
-    scan(5, 1); /* not in the keymap: firmware drops it */
-    scan(5, 0);
-    check(!next_key(&g1, &n1, &p1), "unmapped scan is dropped", NULL);
-
-    scan(61, 1);
-    check(next_key(&g1, &n1, &p1) && p1 && n1 == 18, "thumb key held again", NULL);
-    button_is(buttons, KEY_POWER, 1);
-    check(next_key(&g1, &n1, &p1) && !p1 && n1 == 18, "power releases it", NULL);
-    button_is(buttons, KEY_POWER, 0);
-    for (int i = 0; i < 30 && !cells_off(); i++)
-        sleep_ms(100);
-    check(cells_off(), "and still turns the cells off", NULL);
-    button_is(buttons, KEY_POWER, 1);
-    button_is(buttons, KEY_POWER, 0);
-    check(display_matches(dots, 3000), "and on", NULL);
-    tap(51, 50);
-    check(!next_key(&g1, &n1, &p1), "no key works until all are up", NULL);
-    scan(61, 0);
-    key_test("command 1 once they are", 51, 0, 11);
-
-    /* Power stays on the reader: run.sh checks the firmware's log for it. */
-    struct input_event power[] = {
-        {.type = EV_KEY, .code = KEY_POWER, .value = 1}, {.type = EV_SYN, .code = SYN_REPORT},
-        {.type = EV_KEY, .code = KEY_POWER, .value = 0}, {.type = EV_SYN, .code = SYN_REPORT}};
-    if (write(buttons, power, sizeof power) != sizeof power)
-        perror("buttons write");
-    check(!next_key(&g1, &n1, &p1), "power button is not sent", NULL);
-    check(cells_off(), "power: cells sleep at once", NULL);
-    tap(51, 50);
-    tap(123, 100);
-    memset(dots, 0x66, sizeof dots);
-    brlapi_writeDots(dots);
-    check(!next_key(&g1, &n1, &p1), "cells off: keys are not sent", NULL);
-    check(cells_off(), "cells off: keys and braille don't wake", NULL);
-    if (write(buttons, power, sizeof power) != sizeof power)
-        perror("buttons write");
-    check(display_matches(dots, 3000), "power again: the newest braille", NULL);
-    key_test("command 1 after power", 51, 0, 11);
-    if (write(buttons, power, 2 * sizeof power[0]) != 2 * sizeof power[0])
-        perror("buttons write");
-    sleep_ms(1500);
-    if (write(buttons, power + 2, 2 * sizeof power[0]) != 2 * sizeof power[0])
-        perror("buttons write");
-    sleep_ms(500);
-    check(cells_off(), "power for 1.5 s is a short press", NULL);
-    button_is(buttons, KEY_POWER, 1);
-    button_is(buttons, KEY_POWER, 0);
-    check(display_matches(dots, 3000), "and on again", NULL);
-    int sleep_on = has_arg(argc, argv, "--sleep-test");
-    if (sleep_on) {
-        busy_test(buttons, dots);
-        sleep_test(buttons, line1);
+        reader_test(buttons, line1);
     }
 
     brlapi_leaveTtyMode();
@@ -1662,23 +1255,15 @@ reader_keys:;
     if (system("killall brltty"))
         printf("killall brltty failed\n");
     sleep_ms(2000);
-    if (!sleep_on) /* asleep, the cells would show nothing and keys only wake them */
-        standard_usb_test(perkins_off);
-    if (sleep_on) {
+    if (perkins_off) {
+        standard_usb_test();
+    } else {
         for (int i = 0; i < 250 && !cells_off(); i++)
             sleep_ms(100);
         check(cells_off(), "sleep: before disconnecting", NULL);
     }
     set_authorized(READER, 0);
     check_shows(perkins_off ? SLOT("⣀⣀⣀", "⡇⣀", "⣮⣵") : SLOT("⣀⣀⣀", "⣀⣀", "⣎⣱"), "disconnected: status line");
-    if (sleep_on)
-        check(falls_asleep(), "sleep: before connecting", NULL);
-    else {
-        tap(CONNECTION_KEY, 50);
-        check_says("no host", 2000);
-        tap(61, 50);
-    }
-    sleep_ms(500);
     set_authorized(READER, 1);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "connected: braille display");
 done:

@@ -83,7 +83,7 @@ struct Shared {
     line: usize,        // of the status lines
     message: Option<Message>,
     asked: Option<Switch>,          // the main loop has the chips that know the details
-    shown: Option<[u8; 40]>,        // on the cells now
+    shown: Option<[u8; 40]>,
     display_failed: bool,           // the last write
     display_retry: (f64, f64),      // after a failed write: when to try again, and the wait after that
     wrong_role: bool,               // of the USB-C port
@@ -139,7 +139,6 @@ impl Shared {
         woke
     }
 
-    /// The next time the main loop has something to do for this state.
     fn due(&self) -> f64 {
         // Asleep, the cells aren't written, so no retry either.
         let retry = if self.display_failed && !self.sleep.asleep() { self.display_retry.0 } else { f64::INFINITY };
@@ -148,7 +147,6 @@ impl Shared {
         [self.sleep.due_at(now()), self.hosts.look_at(now()), self.hosts.pairing_ends(), echo, self.saving.due_at(), retry, message].into_iter().fold(f64::INFINITY, f64::min)
     }
 
-    /// Whether the cells show this status line.
     fn shows(&self, line: usize) -> bool {
         !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == line
     }
@@ -219,7 +217,6 @@ impl Shared {
         say!("shown: {logged}");
     }
 
-    /// Changes a setting, says so and saves it.
     fn change(&mut self, item: settings::Item, set: impl FnOnce(&mut Settings), text: fn(&Settings) -> Text) {
         set(&mut self.settings);
         self.notice(text(&self.settings));
@@ -255,7 +252,6 @@ impl Shared {
         }
     }
 
-    /// The switch right under a routing key.
     fn switch_at(&self, code: u8) -> Option<Switch> {
         if !ROUTING_KEYS.contains(&code) {
             return None;
@@ -759,8 +755,7 @@ fn main() {
             libc::pollfd { fd: fd(&battery.irq), events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: later_stick.fd(), events: libc::POLLIN, revents: 0 },
         ];
-        // Until the next thing to do; a quarter of a second while timers or USB need
-        // watching.
+        // A quarter of a second while timers or USB need watching.
         let busy = cable.polled() || input.confirming() || settling;
         let (state_due, ticks) = {
             let st = fw().state.lock().unwrap();
@@ -977,7 +972,6 @@ fn main() {
     }
 }
 
-/// The firmware without a reader, for the tests.
 #[cfg(test)]
 mod testing {
     use super::*;
@@ -1014,7 +1008,6 @@ mod testing {
         fw().state.lock().unwrap()
     }
 
-    /// The message on the cells.
     pub fn now_shown() -> String {
         state().message.as_ref().map(|m| m.text().into()).unwrap_or_default()
     }
@@ -1105,6 +1098,38 @@ mod tests {
         assert!(st.bluetooth.key_reports.is_empty());
     }
 
+    /// Or a PC goes on repeating the key.
+    #[test]
+    fn a_host_sees_its_keys_released_when_the_firmware_takes_over() {
+        const A: u8 = KEYBOARD + 4;
+        let firmware = testing::firmware();
+        let (usb, _) = firmware.as_ref().unwrap();
+        testing::pair_two(&mut testing::state());
+        testing::state().hosts.set_connected(Target::Usb, true);
+        let sent = |target| -> Vec<Vec<u8>> {
+            let bluetooth = std::mem::take(&mut testing::state().bluetooth.key_reports).into_iter().map(|r| r.1);
+            let all: Vec<_> = if target == Target::Usb { usb.try_iter().collect() } else { bluetooth.collect() };
+            all.into_iter().filter(|r| r[0] == REP_KEYBOARD).collect()
+        };
+        let up = [hid::keyboard_report(&[0; 256])];
+        let take_over: [fn(); 2] = [|| Real.home(), || Real.release_host_keys(false)];
+        for target in [Target::Usb, Target::Slot(0)] {
+            testing::state().hosts.select(target);
+            for take_over in take_over {
+                testing::state().count_key(A, true);
+                assert_ne!(sent(target), up);
+                take_over();
+                assert_eq!(sent(target), up);
+            }
+        }
+        // With none down only when asked for: events were lost.
+        for (always, reports) in [(false, 0), (true, 1)] {
+            usb.try_iter().for_each(drop);
+            Real.release_host_keys(always);
+            assert_eq!(sent(Target::Usb).len(), reports);
+        }
+    }
+
     #[test]
     fn every_model_in_the_eeprom_is_known() {
         for (name, _) in dumbfw::model::MODELS {
@@ -1176,12 +1201,11 @@ mod tests {
     #[test]
     fn changing_a_setting_shows_it_and_starts_saving() {
         let _firmware = testing::firmware();
-        // Sound, perkins off, daylight saving.
         let changes: [(fn(), _, _); 6] = [
-            (|| Real.set_sound(false), "sound off", [false, false, false]),
-            (|| Real.set_sound(true), "sound on", [true, false, false]),
-            (|| Real.toggle_perkins(), "perkins off", [true, true, false]),
-            (|| Real.toggle_perkins(), "perkins on", [true, false, false]),
+            (|| Real.switch(Switch::Sound), "sound off", [false, false, false]),
+            (|| Real.switch(Switch::Sound), "sound on", [true, false, false]),
+            (|| Real.switch(Switch::Keyboard), "perkins off", [true, true, false]),
+            (|| Real.switch(Switch::Keyboard), "perkins on", [true, false, false]),
             (|| Real.toggle_dst(), "daylight saving on", [true, false, true]),
             (|| Real.toggle_dst(), "daylight saving off", [true, false, false]),
         ];
@@ -1190,6 +1214,7 @@ mod tests {
             let settings = testing::state().settings;
             assert_eq!([settings.sound, settings.disable_perkins, settings.dst], expected);
         }
+        assert!(matches!(testing::state().cues[..], [sound::Cue::SoundOn, sound::Cue::SoundOn]));
     }
 
     #[test]
@@ -1339,6 +1364,73 @@ mod tests {
     }
 
     #[test]
+    fn a_message_shows_at_once_and_keeps_the_cells_on_until_they_are_turned_off() {
+        let _firmware = testing::firmware();
+        testing::state().sleep = Sleep::new(Some(60.0), None, now() - 100.0);
+        notice(messages::SET_SOUND_ON);
+        assert!(!testing::state().sleep.due(now()));
+        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("sound on")));
+        Real.cells_off();
+        assert!(testing::state().sleep.asleep());
+        assert_eq!(testing::now_shown(), "");
+    }
+
+    #[test]
+    fn the_status_line_follows_the_state() {
+        let _firmware = testing::firmware();
+        testing::pair_two(&mut testing::state());
+        let changes: [(fn(&mut Shared), _); 7] = [
+            (|st| (st.info.perkins, st.on_status) = (true, true), "---% bt1 ⣀⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| st.bluetooth.on = Some(true), "---% bt1 ⡇⢸ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| st.hosts.select(Target::Usb), "---% ⣀⣀⣀ ⡇⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| st.wrong_role = true, "---% ⣿⣿⣿ ⡇⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| st.hosts.set_connected(Target::Usb, true), "---% usb ⡇⣀ ⢾⡱ ⣎⣱ ⣀⣀"),
+            (|st| st.settings.sound = false, "---% usb ⡇⣀ ⢾⣀ ⣎⣱ ⣀⣀"),
+            (|st| st.settings.disable_perkins = true, "---% usb ⡇⣀ ⢾⣀ ⣮⣵ ⣀⣀"),
+        ];
+        for (change, line) in changes {
+            let mut st = testing::state();
+            change(&mut st);
+            st.refresh();
+            assert_eq!((st.info.line(0, 20).as_str(), st.shown), (line, Some(dumbfw::text_cells(line))));
+        }
+    }
+
+    #[test]
+    fn emptying_the_slot_in_use() {
+        let _firmware = testing::firmware();
+        testing::pair_two(&mut testing::state());
+        testing::state().bluetooth.on = Some(true);
+        for (target, text, saves) in [(Target::Usb, "no slot in use", false), (Target::Slot(0), "bt1: empty", true), (Target::Slot(0), "bt1 already empty", true)] {
+            testing::state().hosts.select(target);
+            testing::state().on_status = true;
+            Real.key_down();
+            Real.empty_slot();
+            assert_eq!((testing::now_shown().as_str(), testing::state().saving.unsaved()), (text, saves));
+        }
+        assert_eq!(["one", "two"].map(|a| testing::state().hosts.slot_of(a).is_some()), [false, true]);
+    }
+
+    #[test]
+    fn a_pc_takes_over_only_from_an_idle_slot() {
+        let _firmware = testing::firmware();
+        testing::pair_two(&mut testing::state());
+        let mut keys = Keys::default();
+        for (idle, active) in [(false, Target::Slot(0)), (true, Target::Usb)] {
+            testing::state().hosts.set_connected(Target::Slot(0), !idle);
+            testing::state().on_status = true;
+            keys.set_usb(&mut Real, true);
+            let st = testing::state();
+            assert_eq!((st.hosts.active(), st.hosts.connected(Target::Usb), st.on_status), (active, true, !idle));
+        }
+        // One that leaves takes nothing over.
+        testing::state().hosts.select(Target::Slot(0));
+        keys.set_usb(&mut Real, false);
+        let st = testing::state();
+        assert_eq!((st.hosts.active(), st.hosts.connected(Target::Usb)), (Target::Slot(0), false));
+    }
+
+    #[test]
     fn the_main_loop_wakes_for_each_timer_and_no_old_one() {
         let _firmware = testing::firmware();
         let start = now();
@@ -1419,6 +1511,9 @@ mod tests {
         assert_eq!(write(1, 5), (true, None));
         assert_eq!(write(0, 7), (false, Some(7)));
         assert_eq!(write(1, 6), (false, Some(7)));
+        testing::cells_asleep();
+        assert!(write(0, 7).0, "a repeat wakes nothing");
+        testing::state().wake();
         testing::state().hosts.select(Target::Slot(1));
         testing::state().refresh();
         assert_eq!(testing::state().shown.unwrap()[0], 6);

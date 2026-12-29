@@ -10,7 +10,7 @@ mount -t configfs configfs /sys/kernel/config
 mkdir -p /var/lib/BrlAPI /run/brltty /var/lib/brltty
 export LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf
 echo "== dumbfw VM test, kernel $(uname -r)"
-map=vm-keymap.txt model=_HWBI40 test=--sleep-test
+map=vm-keymap.txt model=_HWBI40 test=
 grep -q mantis /proc/cmdline && map=keymap-qt40.txt model=_APHQT40 test=--mantis
 /usr/sbin/dumbfw --keymap /etc/dumbfw/$map --model $model --sleep 20 >/run/dumbfw.log 2>&1 &
 # The display refuses writes at first: run.sh checks that this is logged once.

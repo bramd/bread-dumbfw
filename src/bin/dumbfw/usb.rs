@@ -116,7 +116,6 @@ pub(super) fn serve(ep0: File) -> mpsc::Receiver<Event> {
     events
 }
 
-/// What the main loop needs to know of the bus.
 #[derive(Debug, PartialEq)]
 pub(super) enum Event {
     Connected,
@@ -289,6 +288,12 @@ mod tests {
         link.set(false, 20.0);
         assert!(!link.gone(20.4) && link.gone(20.5));
         assert!(matches!(link.cue(20.5), Some(sound::Cue::UsbDisconnected)));
+        // At once for an unplugged cable, also when the kernel tells it too.
+        link.set(true, 30.0);
+        link.cue(30.5);
+        link.set(false, 0.0);
+        link.set(false, 30.7);
+        assert!(link.gone(30.7) && matches!(link.cue(30.7), Some(sound::Cue::UsbDisconnected)));
     }
 
     #[test]
@@ -303,16 +308,6 @@ mod tests {
         assert!(link.cue(11.3).is_none() && !link.gone(11.3));
         link.set(true, 11.4);
         assert!(!link.waiting() && link.cue(12.0).is_none());
-    }
-
-    #[test]
-    fn an_unplugged_cable_counts_at_once() {
-        let mut link = Link::default();
-        link.set(true, 10.0);
-        link.cue(10.5);
-        link.set(false, 0.0);
-        link.set(false, 10.7); // the kernel tells it too
-        assert!(link.gone(10.7) && matches!(link.cue(10.7), Some(sound::Cue::UsbDisconnected)));
     }
 
     /// What is written of these reports, all there from the start; the first write goes wrong
@@ -458,6 +453,8 @@ mod tests {
         assert_eq!(get(INPUT, hid::REP_KEYS, 3).as_deref(), Some(&dot1[..3]));
         assert_eq!(get(INPUT, 99, 64), None);
         assert_eq!(get(FEATURE, hid::REP_KEYS, 64), None);
+        // SET_IDLE and SET_PROTOCOL: read, not stalled.
+        assert_eq!([0x0a, 0x0b].map(|request| answer([0x21, request, 0, 0, 0, 0, 0, 0])), [None, None]);
         // More than a report of ours can have, 300 bytes: the stall is an empty write.
         assert_eq!(answer([0x21, 0x09, hid::REP_CELLS, 2, 0, 0, 44, 1]), Some(vec![]));
     }

@@ -145,7 +145,6 @@ static inline void set_authorized(const char *vendor, int on)
         printf("set_authorized %s %d failed\n", vendor, on);
 }
 
-/* A button pressed (1) or released (0). */
 static inline void button_is(int buttons, int key, int down)
 {
     struct input_event ev[] = {{.type = EV_KEY, .code = key, .value = down}, {.type = EV_SYN, .code = SYN_REPORT}};
@@ -169,7 +168,6 @@ static inline int logs(int log, const char *text, long timeout_ms)
     return 0;
 }
 
-/* The kernel's log from now on. */
 static inline int log_from_now(void)
 {
     int log = open("/dev/kmsg", O_RDONLY | O_NONBLOCK);

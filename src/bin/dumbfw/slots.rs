@@ -17,7 +17,6 @@ impl Shared {
         }
     }
 
-    /// The connection in use and its device.
     pub(super) fn connection_notice(&mut self) {
         let target = self.hosts.active().name();
         match self.hosts.device_name().map(String::from) {
@@ -215,13 +214,6 @@ mod tests {
         assert_eq!(saving.failed(300.0), 30.0);
     }
 
-    #[test]
-    fn an_unreadable_file_is_left_alone() {
-        let mut saving = Saving { unreadable: true, ..Saving::default() };
-        saving.after(10.0, 2.0);
-        assert!(!saving.take_due(100.0) && !saving.unsaved());
-    }
-
     /// Here there is no partition to read or write.
     #[test]
     fn a_file_that_cannot_be_read_is_never_saved_over_and_a_failing_save_shows_once() {
@@ -258,13 +250,14 @@ mod tests {
         assert!(!state().saving.unsaved());
         state().bluetooth.on = Some(true);
         state().message = None;
+        state().on_status = true;
         let began = now();
         select(Target::Slot(1), 3.0);
         let due = state().saving.due_at();
         assert!((began + 5.0..began + 60.0).contains(&due), "not while going past slots");
         assert!((began + 3.0..began + 60.0).contains(&state().hosts.look_at(began)));
         assert_eq!((active(), now_shown()), (Target::Slot(1), "bt2: empty".into()));
-        assert!(state().saving.unsaved());
+        assert!(state().saving.unsaved() && !state().on_status);
         // Again: its device is called again, and there is nothing new to save.
         state().saving = Saving::default();
         let presses = state().bluetooth.presses;

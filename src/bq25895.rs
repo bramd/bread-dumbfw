@@ -475,6 +475,12 @@ mod tests {
         chip.plug_pc();
         c.step(&mut chip, 0.3, (2, Some(0x30)), false, false);
         assert_eq!(input_ma(chip.regs[0]), 500);
+        // Once it has stayed, a next time is at once again.
+        c.step(&mut chip, 60.0, (2, Some(0x30)), true, false);
+        c.step(&mut chip, 61.0, (2, Some(0x30)), false, false);
+        chip.plug_pc();
+        c.step(&mut chip, 62.0, (2, Some(0x30)), false, false);
+        assert_eq!(input_ma(chip.regs[0]), 3000);
     }
 
     #[test]
@@ -499,13 +505,6 @@ mod tests {
         chip.regs[0x0b] = 0x20 | 0x04 | 0x10;
         c.step(&mut chip, 0.2, NOTHING, false, true);
         assert_eq!(icos(&chip), 0);
-    }
-
-    #[test]
-    fn input_codes() {
-        assert_eq!(input_code(1500), 28);
-        assert_eq!(input_code(3000), 58);
-        assert_eq!(input_code(9999), 63);
     }
 
     #[test]

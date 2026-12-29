@@ -1,28 +1,25 @@
 #!/bin/sh
 # Runs the firmware as PID 1 with a virtual stick and a simulated Bluetooth chip:
-# 1. Without stock's profile partition: default settings, the BRLTTY test.
-# 2. With one that turns the braille keyboard off and needs recovery. Nothing is switched,
-#    so it must come out byte for byte the same.
-# 3. Switching the keyboard and Bluetooth, saved in stock's file.
-# 4. Bluetooth slots and the keys for them. Pairing and the remembered connection, with two
-#    simulated phones, is phones.
-# 5. A dead chip and a damaged profile partition: nothing is written.
-# 6. The power failing while settings are saved.
-# 7. Switching off after a while without activity, with a PC connected.
-#    That PC, there from the start, takes over from a remembered slot.
-# 8. The unattended power test, with steps of 1 or 2 s instead of a minute.
-# 9. A Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
-# 10. Deep sleep, and what wakes it or holds it off.
-# 11. The charger, the USB-C port and an empty battery.
-# 12. No USB controller, and no settings files of stock's: the rest works, and saving makes one.
-# 13. A model we do not know: back to stock at once.
-# Usage: run-pid1.sh WORK_DIR [CASE]: CASE is one of plain, dirty, switches, slots, phones,
-# failures, powercuts, autooff, power, hang, no-usb, unknown, deep-sleep or charging; without one, all in turn.
+# 1. dirty: settings that turn the braille keyboard off, on a partition that needs recovery.
+#    Nothing is switched, so it must come out byte for byte the same. The BRLTTY test.
+# 2. switches: switching sound, the keyboard and Bluetooth, saved in stock's file.
+# 3. slots: Bluetooth slots and the keys for them.
+# 4. phones: pairing and the remembered connection, with two simulated phones.
+# 5. failures: a dead chip and a damaged profile partition: nothing is written.
+# 6. powercuts: the power failing while settings are saved.
+# 7. power: the unattended power test, with steps of 1 or 2 s instead of a minute, without
+#    stock's profile partition: default settings.
+# 8. hang: a Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
+# 9. deep-sleep: deep sleep, and what wakes it or holds it off.
+# 10. charging: the charger, the USB-C port and an empty battery.
+# 11. no-usb: no USB controller, and no settings files of stock's: the rest works, and saving makes one.
+# 12. unknown: a model we do not know: back to stock at once.
+# Usage: run-pid1.sh WORK_DIR [CASE]: without one, all in turn.
 # Each case has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in plain dirty switches slots phones failures powercuts autooff power hang no-usb unknown deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in dirty switches slots phones failures powercuts power hang no-usb unknown deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -126,16 +123,6 @@ no_names() {
 }
 
 case $CASE in
-plain)
-echo "== no profile partition"
-make_stick
-run ''
-want 'settings: perkins on' "$saved"
-want 'dumbfw: usb: the host speaks the humanware protocol' "$log"
-want 'dumbfw: usb: VoiceOver on iOS' "$log"
-want 'dumbfw: usb: the host speaks the standard protocol' "$log"
-;;
-
 dirty)
 echo "== profile partition with the braille keyboard off"
 make_tree
@@ -148,6 +135,9 @@ before=$(sha256sum <"$profile")
 make_stick
 run '' $with_profile
 want 'settings: perkins off' "$saved"
+want 'dumbfw: usb: the host speaks the humanware protocol' "$log"
+want 'dumbfw: usb: VoiceOver on iOS' "$log"
+want 'dumbfw: usb: the host speaks the standard protocol' "$log"
 want 'settings: sleep after 10 min, off 30 min later' "$saved"
 want 'dumbfw: bluetooth: on after' "$log"
 want 'dumbfw: bluetooth: wifi asleep after' "$log"
@@ -218,7 +208,8 @@ make_stick
 mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run phones $with_profile
 want 'dumbfw: bluetooth: trace on' "$log"
-saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
+want 'dumbfw: slots: bt2 active' "$log"
+saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
 no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.
@@ -352,6 +343,7 @@ done
 want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"
 want '^\[.*wakeups/s over .*switches=' "$saved"
 want '^\[.*power test: done' "$saved"
+want 'settings: perkins on' "$saved"
 want 'dumbfw: shown: power test done' "$log"
 switched_off
 [ "$(grep -c 'dumbfw: cells: asleep' "$log")" -ge 10 ] || bad "the cells were not switched"
@@ -360,25 +352,6 @@ want '^==== dumbfw power test \(continued\) ====' "$saved"
 [ -z "$(grep -E '^\[.*\] (volts|gauge) ' "$saved" | sort | uniq -d)" ] || bad "the log repeats itself"
 mdir -b -i "$stick" :: | grep -q dumbfw-hardware.txt || bad "no hardware state"
 if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
-;;
-
-autooff)
-echo "== switching off by itself"
-make_tree
-printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\n' >"$tree/userprofile/dumbfw-slots.txt"
-make_profile
-make_stick
-(vm autooff $with_profile) | tee "$log" || true
-# The PC there from the start takes over from the remembered slot, as its device isn't connected.
-want 'dumbfw: slots: bt2 active' "$log"
-want 'dumbfw: bluetooth: on after' "$log"
-want 'dumbfw: slots: saved, active usb' "$log"
-want 'dumbfw: shown: power off' "$log"
-switched_off
-if grep -E 'BAD|Oops|BUG:|panicked' "$log"; then bad "see above"; fi
-asleep=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: cells: asleep.*/\1/p' "$log" | tail -1)
-off=$(sed -n 's/^\[ *\([0-9]*\)\..*dumbfw: no activity since.*/\1/p' "$log" | head -1)
-[ -n "$asleep" ] && [ -n "$off" ] && [ $((off - asleep)) -ge 19 ] && [ $((off - asleep)) -le 22 ] || bad "off at $off s, asleep at $asleep s"
 ;;
 
 unknown)

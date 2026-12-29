@@ -44,7 +44,6 @@ enum { OFF, BOOT, RUN } state;
 static int port, radio;
 static bool dead;
 
-/* Bluetooth. */
 static unsigned char packet[2048];
 static unsigned packet_len;
 static unsigned char name[248];

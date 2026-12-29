@@ -76,7 +76,6 @@ impl Later {
         self.uevents.as_ref().map_or(-1, |u| u.as_raw_fd())
     }
 
-    /// The kernel said something.
     pub(super) fn event(&mut self) {
         self.check |= self.uevents.as_ref().is_some_and(|u| u.take_block());
     }

@@ -258,7 +258,6 @@ impl Hosts {
         self.active != Target::Usb && !self.connected(self.active) && self.pairing.is_none()
     }
 
-    /// The active host's braille.
     pub fn cells(&self) -> [u8; 40] {
         self.hosts[self.active.index()].cells
     }
@@ -297,7 +296,6 @@ impl Hosts {
         if self.look_from > now { self.look_from } else { f64::INFINITY }
     }
 
-    /// When pairing stops by itself.
     pub fn pairing_ends(&self) -> f64 {
         self.pairing.map_or(f64::INFINITY, |p| p.1)
     }
@@ -834,7 +832,7 @@ mod tests {
         assert_eq!(h.taken_over_by(B, 131.0), Some(Slot(1)));
         h.set_connected(Usb, true);
         assert_eq!(h.taken_over_by(B, 131.0), None);
-        h.start_pairing(3, 200.0);
+        h.start_pairing(2, 200.0); // empty, so only the pairing keeps it out
         assert_eq!(h.taken_over_by(B, 200.0), None);
     }
 
@@ -860,7 +858,6 @@ mod tests {
         assert_eq!((h.active(), h.keys().len()), (Usb, 5));
         assert_eq!(h.keys()[0].1.value, [1; 16]);
         assert_eq!(h.keys()[0].0, address(1));
-        // Saved and read again as our own.
         assert_eq!(Hosts::from_text(&h.to_text()).to_text(), h.to_text());
         std::fs::create_dir_all(format!("{d}/{STOCK_BLUEZ}/00:00:5E:00:53:FE")).unwrap();
         assert!(stock_devices(d).is_err(), "two adapters");

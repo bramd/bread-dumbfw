@@ -28,7 +28,6 @@ pub enum Cue {
     PairingEcho,
     /// Without a device: by time, a key or Bluetooth going off.
     PairingEnded,
-    /// Sounds are switched on again.
     SoundOn,
 }
 
@@ -70,7 +69,6 @@ impl Cue {
     }
 }
 
-/// What a model plays its beeps with.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Route {
     Piezo,
