@@ -301,7 +301,8 @@ compare '' "$profile" || bad "not the right settings file made"
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null >"$WORK/pid1-stat.txt"
 want 'Mode: *0600' "$WORK/pid1-stat.txt"
 want 'User: *0 +Group: *0 ' "$WORK/pid1-stat.txt"
-if debugfs -R 'ls -p /userprofile' "$profile" 2>/dev/null | grep userTime; then bad "a time file nobody asked for"; fi
+printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<UserTime>' '    <Offset>3600</Offset>' '    <DST>off</DST>' '</UserTime>' >"$WORK/pid1-time.xml"
+debugfs -R 'cat /userprofile/userTime.xml' "$profile" 2>/dev/null | cmp - "$WORK/pid1-time.xml" || bad "not the right time file made"
 ;;
 
 powercuts)

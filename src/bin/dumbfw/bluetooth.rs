@@ -444,7 +444,7 @@ mod tests {
     use super::*;
     use bthid::Reader;
     use sound::Cue;
-    use testing::{firmware, now_shown, state};
+    use testing::{firmware, now_shown, state, wait_until_not_saved};
 
     /// Bluetooth is on, with the devices "one" and "two" in bt1 and bt2; bt1 is in use.
     fn with_two_devices() {
@@ -680,6 +680,7 @@ mod tests {
             drop(chip);
             wait_for_chip();
         }
+        wait_until_not_saved(); // off
     }
 
     #[test]
@@ -701,6 +702,7 @@ mod tests {
         state().settings.bluetooth = true;
         set(false); // there is no chip
         wait_for_chip();
+        wait_until_not_saved();
         let st = state();
         assert_eq!((st.bluetooth.on, st.settings.bluetooth, st.hosts.active()), (Some(false), false, Target::Usb));
         drop(st);
@@ -716,7 +718,7 @@ mod tests {
         set(false);
         wait_for_chip();
         assert!(matches!(cues()[..], [Cue::BluetoothOff]), "no failure this time");
-        assert_eq!(now_shown(), "setting not saved,"); // there is no partition
+        wait_until_not_saved();
         Real.press(20); // thumb right
         assert_eq!(now_shown(), "bluetooth off, usb");
         let st = state();

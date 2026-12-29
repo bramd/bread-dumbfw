@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
@@ -101,7 +101,7 @@ everything in CI, without privileges or KVM.
   - A dead chip changes no setting, and a partition marked as damaged is not written to.
   - With an unknown model, it goes back to stock before USB and Bluetooth start.
   - Without a USB controller, the cells show `usb failed` and the rest works.
-  - Without stock's settings files, saving a setting makes one.
+  - Without stock's settings files, saving a setting makes them.
   - With a chip that hangs during its firmware load, the USB connection, the keys, saving a
     setting and rebooting still work.
   - The VM is killed five times while settings are being saved. Each time the partition is
@@ -196,7 +196,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
        connected, those two in turn while pairing. At start it is ⣀⣀ until the chip is ready.
      - Power: ⢎⡱ charging, ⣿⣿ plugged in but not charging, mostly because the battery is
        full, ⣀⣀ not plugged in.
-   - `2026-09-29   14:51:43`: local date and time, dashes when unknown.
+   - `2026-09-29   14:51:43`: local date and time, dashes when unknown. You can set it, see below.
    - `Brailliant BI 40X`: the model's full name.
 
    **Home, volume and power** never reach the PC.
@@ -250,6 +250,17 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      - If switching it on ends in `bluetooth failed`, that is not saved.
      - Stock's airplane mode keeps it off at the start. Switching it on here also ends that
        in stock's settings.
+
+   **Set the date and time** on the second line, unless it shows dashes.
+   - Press a routing key above the year, month, day, hours, minutes or seconds: dots 7 and 8
+     show under it.
+   - The right and next thumb keys add 1, the left and previous ones take 1 off. A field goes
+     round at its end, the years from 2026 to 2037, and the clock runs on.
+     A day the month lacks becomes its last day.
+   - A routing key above the same field saves it and stops; above another field it saves and
+     goes on with that one.
+   - A routing key anywhere else, or Home, cancels: `canceled`. When a host connects or leaves,
+     you choose another connection or the cells go off, nothing is saved either.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
@@ -499,8 +510,8 @@ the same stick.
   time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock
   is never set and keeps UTC.
   - Local time comes from stock's `userTime.xml`: an offset, plus an hour if the user switched
-    daylight saving on. The offset is the time the user once chose, with the seconds as 00, minus
-    the clock's, so it differs per reader (3574 s instead of an hour, say).
+    daylight saving on. The offset is the time the user once chose minus the clock's, so it
+    differs per reader. Stock takes the seconds as 00: 3574 s instead of an hour, say.
   - Without usable values there, as before the user first sets the time, the clock's own time is
     shown.
 - **Stock's settings:** `src/settings.rs` reads `globalConfig.xml` and `userTime.xml` from

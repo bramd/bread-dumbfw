@@ -72,6 +72,8 @@ pub enum Switch {
     Charger,
     Keyboard,
     DaylightSaving,
+    /// To set it, from 0 for the year to 5 for the seconds; None beside them.
+    ClockField(Option<usize>),
 }
 
 impl Info {
@@ -128,9 +130,16 @@ impl Info {
                 }
                 None
             }
+            CLOCK_LINE => (cell < self.line(line, cells).len()).then(|| Switch::ClockField(self.clock_field(cell, cells))),
             MODEL_LINE => (cell < self.model.len()).then_some(Switch::Model),
             _ => None,
         }
+    }
+
+    fn clock_field(&self, cell: usize, cells: usize) -> Option<usize> {
+        let line = self.line(CLOCK_LINE, cells);
+        let until = line.get(..=cell).filter(|s| s.ends_with(|c: char| c.is_ascii_digit()))?;
+        Some(until.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).count() - 1)
     }
 
     pub fn line(&self, line: usize, cells: usize) -> String {
@@ -220,7 +229,7 @@ mod tests {
             }
             assert_eq!(under(2, Switch::Model), i.model);
             assert_eq!((0..cells).filter(|&c| i.switch_at(0, c, cells).is_some()).count(), 15 + short.len());
-            assert!((0..cells).all(|c| i.switch_at(CLOCK_LINE, c, cells).is_none()));
+            assert_eq!(under(CLOCK_LINE, Switch::ClockField(None)), i.line(CLOCK_LINE, cells), "unknown time");
         }
     }
 
@@ -251,6 +260,11 @@ mod tests {
         let mut i = Info { clock: Some(1_790_167_870), ..Info::default() };
         assert_eq!(i.line(1, 40), "2026-09-23   12:51:10");
         assert_eq!(i.line(1, 20), "2026-09-23 12:51:10");
+        for (cells, fields) in [(40, "0000-11-22   33-44-55-------------------"), (20, "0000-11-22 33-44-55-")] {
+            let under = (0..cells).map(|c| i.switch_at(CLOCK_LINE, c, cells));
+            let line = i.line(CLOCK_LINE, cells).len();
+            assert!(under.eq(fields.chars().enumerate().map(|(c, f)| (c < line).then(|| Switch::ClockField(f.to_digit(10).map(|d| d as usize))))));
+        }
         i.clock = None;
         assert_eq!(i.line(1, 20), "---------- --:--:--");
     }

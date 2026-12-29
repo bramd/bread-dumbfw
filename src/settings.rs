@@ -23,7 +23,6 @@ const AIRPLANE: &str = "AirplaneMode";
 pub struct Item {
     pub name: &'static str,
     field: Field,
-    access: Access,
 }
 
 #[derive(Clone, Copy)]
@@ -75,24 +74,17 @@ impl Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Access {
-    ReadOnly,
-    ReadWrite,
-}
-
-use Access::{ReadOnly, ReadWrite};
 use Field::{Bool, Minutes, OnOff, Seconds};
 
-pub const SOUND: Item = Item { name: "Beep", field: Bool(|s| &mut s.sound), access: ReadWrite };
-pub const DISABLE_PERKINS: Item = Item { name: "DisablePerkinsInTerminal", field: Bool(|s| &mut s.disable_perkins), access: ReadWrite };
+pub const SOUND: Item = Item { name: "Beep", field: Bool(|s| &mut s.sound) };
+pub const DISABLE_PERKINS: Item = Item { name: "DisablePerkinsInTerminal", field: Bool(|s| &mut s.disable_perkins) };
 /// Only on with `AIRPLANE` off, so switching it on ends that too.
-pub const BLUETOOTH: Item = Item { name: "BluetoothEnabled", field: Bool(|s| &mut s.bluetooth), access: ReadWrite };
+pub const BLUETOOTH: Item = Item { name: "BluetoothEnabled", field: Bool(|s| &mut s.bluetooth) };
 
-pub const SLEEP: Item = Item { name: "SleepTimeout", field: Minutes(|s| &mut s.sleep_minutes), access: ReadWrite };
-pub const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|s| &mut s.off_minutes), access: ReadWrite };
-const CLOCK_OFFSET: Item = Item { name: "Offset", field: Seconds(|s| &mut s.clock_offset), access: ReadOnly };
-pub const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst), access: ReadWrite };
+pub const SLEEP: Item = Item { name: "SleepTimeout", field: Minutes(|s| &mut s.sleep_minutes) };
+pub const POWER_OFF: Item = Item { name: "AutoPowerOffTimeout", field: Minutes(|s| &mut s.off_minutes) };
+pub const CLOCK_OFFSET: Item = Item { name: "Offset", field: Seconds(|s| &mut s.clock_offset) };
+pub const DST: Item = Item { name: "DST", field: OnOff(|s| &mut s.dst) };
 
 /// What stock takes: 0 to 60 minutes, and 0 to 4 whole hours.
 pub const MAX_SLEEP_MINUTES: u32 = 60;
@@ -112,7 +104,7 @@ pub struct Settings {
     /// Seconds from the hardware clock to local time without daylight saving. Stock takes the
     /// seconds of the time the user chose as 00, so it is usually up to a minute below the
     /// time zone's: 3574 for UTC+1, say.
-    clock_offset: i64,
+    pub clock_offset: i64,
     /// Daylight saving: an hour more.
     pub dst: bool,
     /// Minutes without activity until the cells go off; 0 is never.
@@ -183,12 +175,19 @@ fn changed(xml: &str, Item { name, field, .. }: Item, text: &str) -> Result<Opti
     Ok((new != xml).then_some(new))
 }
 
-/// Saves one setting in stock's file. `settings` is asked for when it is our turn, so with two
-/// saves at once the last one writes the newest value. Only on the reader.
-pub fn save(item: Item, settings: impl FnOnce() -> Settings) -> Result<(), String> {
-    if item.access == ReadOnly {
-        return Err("only read".into());
-    }
+/// Saves one setting in stock's file, in a thread. `settings` is asked for when it is our turn,
+/// so with two saves at once the last one writes the newest value.
+pub fn save(item: Item, settings: fn() -> Settings, failed: fn()) {
+    std::thread::spawn(move || {
+        if let Err(e) = write(item, settings) {
+            say!("settings: {} not saved: {e}", item.name);
+            failed();
+        }
+    });
+}
+
+/// Only on the reader.
+fn write(item: Item, settings: fn() -> Settings) -> Result<(), String> {
     if std::process::id() != 1 {
         return Err("not on a reader".into());
     }
@@ -263,10 +262,9 @@ mod tests {
     }
 
     #[test]
-    fn saves_only_what_is_read_write() {
+    fn saves_only_on_a_reader() {
         for item in ITEMS {
-            let expected = if item.name == "Offset" { "only read" } else { "not on a reader" };
-            assert_eq!(save(item, || unreachable!()).unwrap_err(), expected);
+            assert_eq!(write(item, || unreachable!()).unwrap_err(), "not on a reader");
         }
     }
 

@@ -39,8 +39,9 @@ static void check_shows(const char *text, const char *what)
     check(shows(text, 3000), what, NULL);
 }
 
-/* The clock line for the VM's hardware clock and this offset, give or take a second. */
-static int shows_clock(int offset)
+/* The clock line for the VM's hardware clock and this offset, give or take a second. `mark`:
+ * the first of two cells with dots 7 and 8, or -1. */
+static int shows_clock_marked(int offset, int mark)
 {
     static const char *digit[] = {"⠴", "⠂", "⠆", "⠒", "⠲", "⠢", "⠖", "⠶", "⠦", "⠔"};
     for (int try = 0; try < 30; try++) {
@@ -59,12 +60,19 @@ static int shows_clock(int offset)
                 strcat(text, *c == ' ' ? " " : *c == '-' ? "⠤" : *c == ':' ? "⠱" : digit[*c - '0']);
             unsigned char want[CELLS];
             braille(want, text);
+            if (mark >= 0)
+                want[mark] |= 0xc0, want[mark + 1] |= 0xc0;
             if (display_matches(want, 0))
                 return 1;
         }
         sleep_ms(50);
     }
     return 0;
+}
+
+static int shows_clock(int offset)
+{
+    return shows_clock_marked(offset, -1);
 }
 
 /* Next driver key event from BRLTTY: group, number and press/release. */
@@ -189,7 +197,8 @@ static void sleep_test(int buttons, const char *line1)
 #define STATUS(bluetooth, keyboard) LINE("⠥⠎⠃", bluetooth, "⢾⡱", keyboard)
 #define SLOT(name, bluetooth, keyboard) LINE(name, bluetooth, "⢾⡱", keyboard)
 /* Routing keys above the first cell of each block. */
-#define MODEL_KEY 70
+#define FIRST_ROUTING_KEY 70
+#define MODEL_KEY FIRST_ROUTING_KEY
 #define BATTERY_KEY 79
 #define CONNECTION_KEY 86
 #define BLUETOOTH_KEY 92
@@ -893,6 +902,16 @@ static void no_usb_test(int buttons)
     check_says("perkins off", 5000);
     bluetooth_chord(buttons, 1);
     check_says("bluetooth on", 20000);
+    sleep_ms(4000);
+    tap(63, 50); /* the clock */
+    check(shows_clock(0), "the clock", NULL);
+    tap(FIRST_ROUTING_KEY + 13, 50); /* the hours */
+    tap(63, 50);
+    sleep_ms(3000);
+    check(shows_clock_marked(3600, 13), "an hour more, and the clock runs", NULL);
+    tap(FIRST_ROUTING_KEY + 13, 50);
+    check(shows_clock(3600), "saved", NULL);
+    sleep_ms(3000); /* saved */
 }
 
 static int has_arg(int argc, char **argv, const char *name)

@@ -97,6 +97,7 @@ messages! { Group::Set;
     SET_PERKINS_OFF = "perkins off";
     SET_DST_ON = "daylight saving on";
     SET_DST_OFF = "daylight saving off";
+    SET_CANCELED = "canceled";
     SET_SLEEP = "sleep: {number} min";
     SET_SLEEP_NEVER = "sleep: never";
     SET_POWER_OFF = "power off: {number} h";

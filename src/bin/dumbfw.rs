@@ -33,6 +33,8 @@ mod battery;
 mod bluetooth;
 #[path = "dumbfw/cable.rs"]
 mod cable;
+#[path = "dumbfw/clock_edit.rs"]
+mod clock_edit;
 #[path = "dumbfw/input.rs"]
 mod input;
 #[path = "dumbfw/install.rs"]
@@ -81,6 +83,7 @@ struct Shared {
     pressed_on: Target, // what was active at the last key press
     on_status: bool,    // Home: the status line, though connected
     line: usize,        // of the status lines
+    clock_edit: Option<clock_edit::ClockEdit>, // only on the clock line
     message: Option<Message>,
     asked: Option<Switch>,          // the main loop has the chips that know the details
     shown: Option<[u8; 40]>,
@@ -104,6 +107,7 @@ impl Shared {
             pressed_on: Target::Usb,
             on_status: false,
             line: 0,
+            clock_edit: None,
             message: None,
             asked: None,
             shown: None,
@@ -148,7 +152,7 @@ impl Shared {
     }
 
     fn shows(&self, line: usize) -> bool {
-        !self.sleep.asleep() && self.message.is_none() && !self.host_view() && self.line == line
+        !self.sleep.asleep() && self.message.as_ref().is_none_or(|m| m.over(now())) && !self.host_view() && self.line == line
     }
 
     /// Whether they need a refresh each second: for the running clock, or the symbol while pairing.
@@ -158,7 +162,7 @@ impl Shared {
 
     /// After `Sleep` said so.
     fn cells_off(&mut self) {
-        self.message = None;
+        (self.message, self.clock_edit) = (None, None);
         say("cells: asleep");
         if let Err(e) = cells_power_off() {
             // At least the pins down.
@@ -178,7 +182,7 @@ impl Shared {
     /// Every host sees all keys released: what is pressed on the status stays here.
     fn show(&mut self, on_status: bool) {
         self.activity();
-        (self.on_status, self.line) = (on_status, 0);
+        (self.on_status, self.line, self.clock_edit) = (on_status, 0, None);
         self.pressed = [0; 256];
         self.send_usb_keys();
         self.send_bluetooth_keys();
@@ -220,7 +224,7 @@ impl Shared {
     fn change(&mut self, item: settings::Item, set: impl FnOnce(&mut Settings), text: fn(&Settings) -> Text) {
         set(&mut self.settings);
         self.notice(text(&self.settings));
-        std::thread::spawn(move || save(item));
+        save(item);
     }
 
     /// 0 is never, here and below.
@@ -253,12 +257,17 @@ impl Shared {
     }
 
     fn switch_at(&self, code: u8) -> Option<Switch> {
-        self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells())
+        let switch = self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells());
+        switch.or(self.clock_edit.as_ref().map(|_| Switch::ClockField(None)))
     }
 
     /// Any other key pressed on the status; returns whether that changed what it shows.
     fn status_key(&mut self, code: u8) -> bool {
         let Some(forward) = thumb_forward(code) else { return false };
+        if self.clock_edit.is_some() {
+            self.step_clock(forward);
+            return true;
+        }
         self.line = (self.line + if forward { 1 } else { status::LINES - 1 }) % status::LINES;
         true
     }
@@ -276,11 +285,14 @@ impl Shared {
         };
         self.info.bluetooth = self.hosts.bluetooth(self.bluetooth.on == Some(true));
         (self.info.sound, self.info.perkins_off) = (self.settings.sound, self.settings.disable_perkins);
-        let cells = match &self.message {
+        let mut cells = match &self.message {
             Some(message) => dumbfw::text_cells(message.text()),
             None if self.host_view() => self.hosts.cells(),
             None => dumbfw::text_cells(&self.info.line(self.line, cells())),
         };
+        if self.message.is_none() {
+            self.mark_clock_field(&mut cells);
+        }
         if self.shown == Some(cells) || (self.display_failed && now() < self.display_retry.0) {
             return;
         }
@@ -325,13 +337,9 @@ fn notice(text: Text) {
     fw().state.lock().unwrap().notice(text);
 }
 
-/// Saves a setting as it is by then, and says so when that fails: it still holds then. Takes a
-/// while, so not in the main loop.
+/// Saves a setting as it is by then, and says so when that fails: it still holds then.
 fn save(item: settings::Item) {
-    if let Err(e) = settings::save(item, || fw().state.lock().unwrap().settings) {
-        say!("settings: {} not saved: {e}", item.name);
-        notice(messages::SAVE_SETTING_FAILED);
-    }
+    settings::save(item, || fw().state.lock().unwrap().settings, || notice(messages::SAVE_SETTING_FAILED));
 }
 
 /// Fed every main loop pass: if the loop hangs, the reader resets (to stock) 30 s later.
@@ -432,6 +440,7 @@ impl Real {
             Switch::Sound => self.set_sound(!sound_on()),
             Switch::Keyboard => self.toggle_perkins(),
             Switch::DaylightSaving => fw().state.lock().unwrap().change(settings::DST, |s| s.dst ^= true, Settings::dst_text),
+            Switch::ClockField(field) => fw().state.lock().unwrap().set_clock_field(field),
         }
     }
 }
@@ -468,6 +477,9 @@ impl Firmware for Real {
     fn home(&mut self) {
         let mut st = fw().state.lock().unwrap();
         st.message = None;
+        if st.clock_edit.is_some() {
+            return st.set_clock_field(None);
+        }
         let on_status = st.host_view();
         st.show(on_status);
     }
@@ -968,7 +980,8 @@ fn main() {
             st.info.joined ^= now() >= next_tick;
             next_tick = now() + clock::until_next_second();
             st.wrong_role = cable.attached == 1 && !dumbfw::any_usb_disk(); // right for a stick
-            st.info.clock = clock::local(st.settings.utc_offset());
+            let unsaved = st.clock_edit.as_ref().map_or(0, |e| e.offset);
+            st.info.clock = clock::local(st.settings.utc_offset() + unsaved);
             st.refresh();
         }
     }
@@ -1012,6 +1025,15 @@ mod testing {
 
     pub fn now_shown() -> String {
         state().message.as_ref().map(|m| m.text().into()).unwrap_or_default()
+    }
+
+    /// Saving can't work here: waits for the message that starts with that.
+    pub fn wait_until_not_saved() {
+        let end = now() + 5.0;
+        while !now_shown().starts_with("setting not saved") {
+            assert!(now() < end, "not saved");
+            msleep(1);
+        }
     }
 
     /// The devices "one" and "two" in bt1 and bt2, with bt1 in use.
@@ -1186,15 +1208,11 @@ mod tests {
         assert_eq!(testing::state().pressed, [0; 256]);
     }
 
-    /// What a change says. Saving can't work here: that message comes first.
+    /// What a change says.
     fn tries_to_save(change: impl Fn()) -> String {
         testing::state().message = None;
         change();
-        let end = now() + 5.0;
-        while testing::now_shown() != "setting not saved," {
-            assert!(now() < end, "not saved");
-            msleep(1);
-        }
+        testing::wait_until_not_saved();
         testing::state().message.as_mut().unwrap().turn_page(true, now());
         testing::now_shown()
     }
@@ -1487,7 +1505,7 @@ mod tests {
                 change(st);
             })
         };
-        assert!(!over_clock(&|st| st.message = Message::notice(None, Group::Set, "".into(), 0.0)));
+        assert!(!over_clock(&|st| st.message = Message::notice(None, Group::Set, "".into(), now())));
         assert!(!over_clock(&|st| st.hosts.set_connected(Target::Usb, true)));
         assert!(!over_clock(&|st| {
             st.sleep.turn_off(0.0);
