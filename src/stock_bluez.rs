@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! The Bluetooth pairings of stock's own firmware, as BlueZ keeps them.
 
-use crate::hosts::{is_address, LinkKey};
+use crate::bluez::{is_address, LinkKey};
 use crate::partition;
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::fs::{self, DirBuilder, File};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
 /// One folder per adapter, in it one per device with an `info` file.
 const BLUEZ: &str = "wirelessprofile/lib/bluetooth";
@@ -12,36 +16,92 @@ const BLUEZ: &str = "wirelessprofile/lib/bluetooth";
 const LIST: &str = "wirelessprofile/known_hid_devices.json";
 const MAX: u64 = 64 * 1024;
 
-pub(crate) struct Pairing {
+pub struct Pairing {
     pub address: String,
     pub name: String,
+    /// Class of device: what kind it is. 0 if it doesn't tell.
+    pub class: u32,
     pub key: LinkKey,
 }
 
-/// The hosts paired in stock, most recently connected first. `dir`: where the partition is.
-pub(crate) fn pairings(dir: &str) -> Result<Vec<Pairing>, String> {
-    let list = |path: &str| -> Result<Vec<String>, String> {
-        let mut names: Vec<String> = std::fs::read_dir(path)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| is_address(n))
-            .collect();
-        names.sort();
-        Ok(names)
-    };
+impl Pairing {
+    /// From a device's `info` file. None if there is no key in it.
+    fn from_info(address: &str, info: &str) -> Option<Pairing> {
+        let value = |section, name| ini_value(info, section, name);
+        // The key's bytes are in the order the kernel gives them, as `LinkKey` has them.
+        let key = LinkKey::from_text(&format!("{} {}", value("LinkKey", "Key")?, value("LinkKey", "Type")?))?;
+        // BlueZ leaves out a class of 0.
+        let class = value("General", "Class").and_then(|c| u32::from_str_radix(c.strip_prefix("0x")?, 16).ok()).unwrap_or(0);
+        let name = value("General", "Name").unwrap_or("").replace("\\\\", "\\");
+        Some(Pairing { address: address.to_ascii_uppercase(), name, class, key })
+    }
+
+    /// The `info` file with this in it. The rest stays; from an empty one it makes the least that
+    /// BlueZ needs.
+    fn put_in(&self, info: &str) -> String {
+        let key = self.key.to_text();
+        let (key, kind) = key.split_once(' ').unwrap();
+        let name = self.name.replace('\\', "\\\\");
+        let class = format!("{:#08x}", self.class);
+        // Without BR/EDR in it BlueZ takes the device for one it can't reach.
+        let mut technologies = ini_value(info, "General", "SupportedTechnologies").unwrap_or("").to_string();
+        if !technologies.contains("BR/EDR") {
+            technologies.insert_str(0, "BR/EDR;");
+        }
+        [
+            ("General", "Name", &*name, !name.is_empty()),
+            ("General", "Class", &class, self.class != 0),
+            ("General", "SupportedTechnologies", &technologies, true),
+            ("LinkKey", "Key", key, true),
+            ("LinkKey", "Type", kind, true),
+            ("LinkKey", "PINLength", "0", true),
+        ]
+        .into_iter()
+        .filter(|&(_, _, _, known)| known)
+        .fold(info.into(), |info: String, (section, name, value, _)| ini_with(&info, section, name, value))
+    }
+
+    /// Whether it may send braille: a computer, phone, tablet or watch, or one without a
+    /// class.
+    pub fn is_host(&self) -> bool {
+        const MISCELLANEOUS: u32 = 0;
+        const COMPUTER: u32 = 1;
+        const PHONE: u32 = 2;
+        const WEARABLE: u32 = 7;
+        let major = (self.class >> 8) & 0x1f;
+        matches!(major, MISCELLANEOUS | COMPUTER | PHONE | WEARABLE)
+    }
+}
+
+/// The folders in one that are named after an address.
+fn addresses(folder: &str) -> Result<Vec<String>, String> {
+    let entries = fs::read_dir(folder).map_err(|e| e.to_string())?;
+    let mut names: Vec<_> = entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| is_address(n)).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The folder of the chip, named after its address: the same in stock and here. None if Bluetooth
+/// was never used in stock.
+fn adapter(dir: &str) -> Result<Option<String>, String> {
     let bluez = format!("{dir}/{BLUEZ}");
-    let adapters = match list(&bluez) {
-        Err(_) if !std::path::Path::new(&bluez).exists() => return Ok(Vec::new()),
-        a => a?,
-    };
-    // The chip's own address, the same in stock and here. Which one it is isn't known yet.
-    let [adapter] = &adapters[..] else {
-        return if adapters.is_empty() { Ok(Vec::new()) } else { Err(format!("{} adapters", adapters.len())) };
-    };
+    if !Path::new(&bluez).exists() {
+        return Ok(None);
+    }
+    match &addresses(&bluez)?[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(format!("{bluez}/{one}"))),
+        more => Err(format!("{} adapters", more.len())),
+    }
+}
+
+/// All that is paired in stock, most recently connected first. `dir`: where the partition is.
+pub fn pairings(dir: &str) -> Result<Vec<Pairing>, String> {
+    let Some(adapter) = adapter(dir)? else { return Ok(Vec::new()) };
     let mut found = Vec::new();
-    for address in list(&format!("{bluez}/{adapter}"))? {
-        let Ok(Some(info)) = partition::read_text_if_there(&format!("{bluez}/{adapter}/{address}/info"), MAX) else { continue };
-        found.extend(pairing(&address, &info));
+    for address in addresses(&adapter)? {
+        let Ok(Some(info)) = partition::read_text_if_there(&format!("{adapter}/{address}/info"), MAX) else { continue };
+        found.extend(Pairing::from_info(&address, &info));
     }
     let known = partition::read_text_if_there(&format!("{dir}/{LIST}"), MAX).ok().flatten().unwrap_or_default();
     let last = last_connections(&known);
@@ -49,27 +109,27 @@ pub(crate) fn pairings(dir: &str) -> Result<Vec<Pairing>, String> {
     Ok(found)
 }
 
-/// Address, name and key from a device's `info` file. None if it has no key or isn't a host.
-fn pairing(address: &str, info: &str) -> Option<Pairing> {
-    let value = |section, name| ini_value(info, section, name);
-    if !is_host(value("General", "Class").unwrap_or("0")) {
-        return None;
-    }
-    // The key's bytes are in the order the kernel gives them, as `LinkKey` has them.
-    let key = LinkKey::from_text(&format!("{} {}", value("LinkKey", "Key")?, value("LinkKey", "Type")?))?;
-    Some(Pairing { address: address.to_ascii_uppercase(), name: value("General", "Name").unwrap_or("").into(), key })
+/// Pairs the device in stock, or updates it there. `chip`: our own address, for the first one ever.
+/// Returns the path of the file and its new text, or None if nothing changed.
+pub fn store(dir: &str, chip: &str, pairing: &Pairing) -> Result<Option<(String, String)>, String> {
+    let adapter = adapter(dir)?.unwrap_or(format!("{dir}/{BLUEZ}/{chip}"));
+    let folder = format!("{adapter}/{}", pairing.address);
+    DirBuilder::new().recursive(true).mode(0o700).create(&folder).map_err(|e| format!("folder: {e}"))?;
+    let path = format!("{folder}/info");
+    let text = partition::replace(&path, MAX, |old| {
+        let new = pairing.put_in(old);
+        Ok((new != old).then_some(new))
+    })?;
+    Ok(text.map(|t| (path, t)))
 }
 
-/// By its class of device: a computer, phone, tablet or watch. BlueZ leaves out a class of 0, as
-/// of a computer that doesn't set one.
-fn is_host(class: &str) -> bool {
-    const UNSPECIFIED: u32 = 0;
-    const COMPUTER: u32 = 1;
-    const PHONE: u32 = 2;
-    const WEARABLE: u32 = 7;
-    let Ok(class) = u32::from_str_radix(class.trim_start_matches("0x"), 16) else { return false };
-    let major = (class >> 8) & 0x1f;
-    matches!(major, UNSPECIFIED | COMPUTER | PHONE | WEARABLE)
+/// Unpairs the device in stock. Its own list of hosts follows by itself when it starts.
+pub fn remove(dir: &str, address: &str) -> Result<(), String> {
+    let Some(adapter) = adapter(dir)?.filter(|_| is_address(address)) else { return Ok(()) };
+    match fs::remove_dir_all(format!("{adapter}/{address}")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r.and_then(|_| File::open(&adapter)?.sync_all()).map_err(|e| format!("removing: {e}")),
+    }
 }
 
 /// `name=value` in `[section]` of a BlueZ info file.
@@ -89,6 +149,22 @@ fn ini_value<'a>(ini: &'a str, section: &str, name: &str) -> Option<&'a str> {
     None
 }
 
+/// `ini` with `name=value` in `[section]`, in place of what it was.
+fn ini_with(ini: &str, section: &str, name: &str, value: &str) -> String {
+    let (header, line) = (format!("[{section}]"), format!("{name}={value}"));
+    let mut lines: Vec<&str> = ini.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.trim() == header).map(|i| i + 1) else {
+        let gap = if ini.is_empty() { "" } else { "\n" };
+        return format!("{ini}{gap}{header}\n{line}\n");
+    };
+    let end = (start..lines.len()).find(|&i| lines[i].trim_start().starts_with('[')).unwrap_or(lines.len());
+    match (start..end).find(|&i| lines[i].split_once('=').is_some_and(|(n, _)| n.trim() == name)) {
+        Some(i) => lines[i] = &line,
+        None => lines.insert(start, &line),
+    }
+    lines.join("\n") + "\n"
+}
+
 /// When each address in stock's list last connected, in seconds.
 fn last_connections(json: &str) -> HashMap<String, u64> {
     let field = |entry: &str, name: &str| {
@@ -101,7 +177,7 @@ fn last_connections(json: &str) -> HashMap<String, u64> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     const LAPTOP: &str = "0x2e410c";
 
@@ -136,17 +212,24 @@ pub(crate) mod tests {
         connected(dir, &(1..=count).map(|i| (i, i.into())).collect::<Vec<_>>());
     }
 
+    pub(crate) fn headset(dir: &str, i: u8) {
+        add(dir, i, &info("Headset", "0x240404", i));
+    }
+
+    fn temp(name: &str) -> String {
+        std::env::temp_dir().join(format!("dumbfw-stock-{name}-{}", std::process::id())).to_str().unwrap().into()
+    }
+
     #[test]
-    fn hosts_by_last_connection() {
-        let dir = std::env::temp_dir().join(format!("dumbfw-stock-{}", std::process::id()));
-        let d = dir.to_str().unwrap();
+    fn by_last_connection() {
+        let d = &temp("read");
         assert!(pairings(d).is_ok_and(|p| p.is_empty()), "Bluetooth never used");
         make(d, 4);
-        add(d, 5, &info("Headset", "0x240404", 5));
+        add(d, 5, &"x".repeat(MAX as usize + 1));
         add(d, 6, "[General]\nName=No key\nClass=0x2e410c\n");
         fs::create_dir_all(format!("{d}/{BLUEZ}/00:00:5E:00:53:FF/cache")).unwrap(); // not a device
         let order = || pairings(d).unwrap().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        connected(d, &[(1, 1000), (2, 200), (4, 999), (5, 5000), (6, 6000)]);
+        connected(d, &[(1, 1000), (2, 200), (4, 999), (6, 6000)]);
         assert_eq!(order(), ["Device 1", "Device 4", "Device 2", "Device 3"]);
         for list in ["{\"devices\" : []}\n", "damaged"] {
             fs::write(format!("{d}/{LIST}"), list).unwrap();
@@ -154,7 +237,7 @@ pub(crate) mod tests {
         }
         fs::create_dir_all(format!("{d}/{BLUEZ}/00:00:5E:00:53:FE")).unwrap();
         assert!(pairings(d).is_err(), "two adapters");
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
@@ -167,27 +250,74 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_pairing() {
-        let p = pairing("00:00:5e:00:53:01", &info("A=B", LAPTOP, 0xab)).unwrap();
-        assert_eq!((&*p.address, &*p.name, p.key.kind, p.key.value), ("00:00:5E:00:53:01", "A=B", 4, [0xab; 16]));
+    fn from_an_info_file() {
+        let p = Pairing::from_info("00:00:5e:00:53:01", &info("A=B\\\\C", LAPTOP, 0xab)).unwrap();
+        assert_eq!((&*p.address, &*p.name, p.class, p.key.kind, p.key.value), ("00:00:5E:00:53:01", "A=B\\C", 0x2e410c, 4, [0xab; 16]));
         let good = info("PC", LAPTOP, 1);
-        let bare = good.replace("Name=PC\n", "").replace("Class=0x2e410c\n", "");
-        assert_eq!(pairing("", &bare).unwrap().name, "");
+        let bare = Pairing::from_info("", &good.replace("Name=PC\n", "").replace("Class=0x2e410c\n", "")).unwrap();
+        assert_eq!((&*bare.name, bare.class), ("", 0));
         for missing in ["[LinkKey]\n", "Type=4\n"] {
-            assert!(pairing("", &good.replace(missing, "")).is_none(), "{missing}");
+            assert!(Pairing::from_info("", &good.replace(missing, "")).is_none(), "{missing}");
         }
-        assert!(pairing("", "").is_none());
+        assert!(Pairing::from_info("", "").is_none());
+    }
+
+    fn laptop(i: u8, name: &str, key: u8) -> Pairing {
+        Pairing { address: address(i), name: name.into(), class: 0x2e410c, key: LinkKey { kind: 4, value: [key; 16] } }
+    }
+
+    #[test]
+    fn into_an_info_file() {
+        let least = laptop(1, "PC", 0xab).put_in("");
+        assert_eq!(least, format!("[General]\nSupportedTechnologies=BR/EDR;\nClass=0x2e410c\nName=PC\n\n[LinkKey]\nPINLength=0\nType=4\nKey={}\n", "AB".repeat(16)));
+        // Only what is new changes: not the other keys, nor what stock added.
+        let old = info("Old", "0x5a020c", 1);
+        assert_eq!(laptop(1, "New", 2).put_in(&old), info("New", LAPTOP, 2));
+        let same = laptop(1, "New", 2).put_in(&info("New", LAPTOP, 2));
+        assert_eq!(same, info("New", LAPTOP, 2));
+        // What isn't known stays as it was.
+        assert_eq!(Pairing { class: 0, ..laptop(1, "", 1) }.put_in(&old), old);
+        let le = laptop(1, "PC", 1).put_in("[General]\nSupportedTechnologies=LE;\n");
+        assert_eq!(ini_value(&le, "General", "SupportedTechnologies"), Some("BR/EDR;LE;"));
+        // There and back.
+        let odd = laptop(1, "A=B [C] \\ Zo\u{eb}", 3);
+        assert_eq!(Pairing::from_info(&odd.address, &odd.put_in(&old)).unwrap().name, odd.name);
+    }
+
+    #[test]
+    fn stored_and_removed() {
+        let d = &temp("write");
+        let chip = "00:00:5E:00:53:FF";
+        let names = || pairings(d).unwrap().iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let mode = |path: &str| fs::metadata(format!("{d}/{path}")).unwrap().permissions().mode() & 0o777;
+        remove(d, &address(1)).unwrap(); // Bluetooth never used
+        let (path, text) = store(d, chip, &laptop(1, "PC", 1)).unwrap().unwrap();
+        assert_eq!((fs::read_to_string(&path).unwrap(), names()), (text, vec!["PC".to_string()]));
+        let folder = format!("{BLUEZ}/{chip}/{}", address(1));
+        assert_eq!((mode(BLUEZ), mode(&folder), mode(&format!("{folder}/info"))), (0o700, 0o700, 0o600));
+        assert!(store(d, chip, &laptop(1, "PC", 1)).unwrap().is_none(), "nothing new");
+        store(d, "00:00:5E:00:53:EE", &laptop(2, "Phone", 2)).unwrap(); // the folder that is there
+        assert_eq!(names(), ["PC", "Phone"]);
+        fs::write(format!("{d}/{folder}/attributes"), "").unwrap();
+        for _ in 0..2 {
+            remove(d, &address(1)).unwrap();
+            assert_eq!(names(), ["Phone"]);
+        }
+        remove(d, "").unwrap();
+        assert_eq!(names(), ["Phone"]);
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
     fn what_may_send_braille() {
-        // A phone, a tablet, a watch, and nothing told.
-        for class in [LAPTOP, "0x5a020c", "0x000118", "0x000704", "0x000000", "0"] {
-            assert!(is_host(class), "{class}");
+        let is_host = |class| Pairing { class, ..laptop(1, "", 1) }.is_host();
+        // A laptop, a phone, a tablet, a watch, and nothing told.
+        for class in [0x2e410c, 0x5a020c, 0x000118, 0x000704, 0] {
+            assert!(is_host(class), "{class:x}");
         }
-        // A router, a headset, a keyboard, a printer, a toy, a scale, uncategorized, and no number.
-        for class in ["0x000300", "0x240404", "0x002540", "0x000680", "0x000804", "0x00090c", "0x001f00", "0x", "PC"] {
-            assert!(!is_host(class), "{class}");
+        // A router, a headset, a keyboard, a printer, a toy, a scale and uncategorized.
+        for class in [0x000300, 0x240404, 0x002540, 0x000680, 0x000804, 0x00090c, 0x001f00] {
+            assert!(!is_host(class), "{class:x}");
         }
     }
 }

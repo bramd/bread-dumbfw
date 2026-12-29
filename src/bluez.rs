@@ -65,6 +65,34 @@ pub fn address_bytes(text: &str) -> [u8; 6] {
     bytes
 }
 
+pub(crate) fn is_address(s: &str) -> bool {
+    s.len() == 17 && s.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
+}
+
+/// What both sides know after pairing, as the kernel gives it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LinkKey {
+    pub kind: u8,
+    pub value: [u8; 16],
+}
+
+impl LinkKey {
+    pub(crate) fn to_text(self) -> String {
+        let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
+        format!("{hex} {}", self.kind)
+    }
+
+    pub(crate) fn from_text(text: &str) -> Option<LinkKey> {
+        let mut words = text.split(' ');
+        let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let mut value = [0; 16];
+        for (i, b) in value.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(LinkKey { value, kind: words.next()?.parse().ok()? })
+    }
+}
+
 /// The device's name in the data that comes with CONNECTED.
 pub fn name_in(mut data: &[u8]) -> Option<String> {
     const SHORT: u8 = 8;
@@ -660,5 +688,14 @@ pub(crate) mod tests {
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
+    }
+
+    #[test]
+    fn link_key_as_text() {
+        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8) };
+        let text = "000102030405060708090A0B0C0D0E0F 4";
+        assert_eq!(key.to_text(), text);
+        assert!(LinkKey::from_text(text) == Some(key));
+        assert!(LinkKey::from_text(&format!("{text} 0")) == Some(key)); // with a PIN length, as before
     }
 }

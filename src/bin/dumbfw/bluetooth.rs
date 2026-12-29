@@ -6,7 +6,7 @@ use super::*;
 use dumbfw::bluez;
 use dumbfw::btchip::Chip;
 use dumbfw::bthid::{Service, Wanted};
-use dumbfw::hosts::LinkKey;
+use dumbfw::bluez::LinkKey;
 
 /// Seconds between the sounds while pairing.
 pub(super) const PAIRING_ECHO: f64 = 10.0;

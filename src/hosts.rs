@@ -2,10 +2,12 @@
 //! What the display can belong to: five Bluetooth slots and USB. Each keeps its own braille,
 //! so that switching shows it at once. Times are in seconds, as from `now()`.
 
+use crate::bluez::{is_address, LinkKey};
 use crate::hid::Protocol;
 use crate::sleep::HostOutput;
 use crate::status::Bluetooth;
-use crate::{messages, partition, stock_bluez, text_cells};
+use crate::stock_bluez::{self, Pairing};
+use crate::{messages, partition, text_cells};
 
 pub const SLOTS: usize = 5;
 /// Bluetooth devices connected at a time: the active one, and two more that stay connected
@@ -105,30 +107,6 @@ fn shown_name(name: &str) -> String {
     let plain: String = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|&c| !hidden(c)).collect();
     let joined = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     joined.chars().take(80).collect::<String>().trim_end().into()
-}
-
-/// What both sides know after pairing, as the kernel gives it.
-#[derive(Clone, Copy, PartialEq)]
-pub struct LinkKey {
-    pub kind: u8,
-    pub value: [u8; 16],
-}
-
-impl LinkKey {
-    fn to_text(self) -> String {
-        let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
-        format!("{hex} {}", self.kind)
-    }
-
-    pub(crate) fn from_text(text: &str) -> Option<LinkKey> {
-        let mut words = text.split(' ');
-        let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-        let mut value = [0; 16];
-        for (i, b) in value.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(LinkKey { value, kind: words.next()?.parse().ok()? })
-    }
 }
 
 pub struct Hosts {
@@ -425,12 +403,12 @@ impl Hosts {
         })?
     }
 
-    /// The devices paired in stock, the most recently connected in bt1. USB stays the active
+    /// The hosts paired in stock, the most recently connected in bt1. USB stays the active
     /// target, as nothing has been chosen here yet. Stock's files are only read.
     fn from_stock(dir: &str) -> Hosts {
         let mut hosts = Hosts::default();
         let devices = match stock_bluez::pairings(dir) {
-            Ok(d) => d,
+            Ok(all) => all.into_iter().filter(Pairing::is_host).collect::<Vec<_>>(),
             Err(e) => {
                 crate::say!("slots: stock's pairings not read: {e}");
                 return hosts;
@@ -452,10 +430,6 @@ pub fn save(part: &str, text: impl FnOnce() -> String) -> Result<(), String> {
         let new = text();
         Ok((new != old).then_some(new))
     })
-}
-
-pub(crate) fn is_address(s: &str) -> bool {
-    s.len() == 17 && s.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
 }
 
 #[cfg(test)]
@@ -754,7 +728,8 @@ mod tests {
     fn from_stock_the_latest_first() {
         let dir = std::env::temp_dir().join(format!("dumbfw-from-stock-{}", std::process::id()));
         let d = dir.to_str().unwrap();
-        stock_bluez::tests::make(d, 6);
+        stock_bluez::tests::make(d, 7);
+        stock_bluez::tests::headset(d, 7);
         let h = Hosts::from_stock(d);
         std::fs::remove_dir_all(&dir).unwrap();
         let in_slots = h.devices.iter().flatten().map(|d| &*d.name).collect::<Vec<_>>();
@@ -792,13 +767,5 @@ mod tests {
         // A device is in one slot.
         let twice = Hosts::from_text(&format!("bt1 {A} PC\nbt2 {A} PC"));
         assert!(twice.devices[0].is_some() && twice.devices[1].is_none());
-    }
-
-    #[test]
-    fn link_key_as_text() {
-        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8) };
-        let text = "000102030405060708090A0B0C0D0E0F 4";
-        assert_eq!(key.to_text(), text);
-        assert!(LinkKey::from_text(text) == Some(key));
     }
 }

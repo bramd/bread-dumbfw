@@ -5,9 +5,9 @@
 //! One thread does all of it while the radio is on. It looks at what the firmware wants
 //! (`Reader::wanted`) and brings the kernel there.
 
-use crate::bluez::{self, ev, op, Listener, Mgmt, PSM_SDP};
+use crate::bluez::{self, ev, op, LinkKey, Listener, Mgmt, PSM_SDP};
 use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
-use crate::hosts::{LinkKey, CONNECTIONS};
+use crate::hosts::CONNECTIONS;
 use crate::sdp::{self, Services};
 use crate::{btsnoop, linklog, say, say_seldom, sys};
 #[cfg(not(test))]
@@ -379,7 +379,7 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
         v.extend(peer(address));
         v.push(key.kind);
         v.extend(key.value);
-        v.push(0); // length of the PIN, always there
+        v.push(0); // PIN length: the kernel wants the field, but reports 0 itself
     }
     v
 }

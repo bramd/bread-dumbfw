@@ -1071,7 +1071,7 @@ mod testing {
     pub fn pair_two(st: &mut Shared) {
         for (slot, address) in ["one", "two"].into_iter().enumerate() {
             st.hosts.start_pairing(slot, 0.0);
-            st.hosts.paired(address, address, hosts::LinkKey { value: [0; 16], kind: 0 });
+            st.hosts.paired(address, address, dumbfw::bluez::LinkKey { value: [0; 16], kind: 0 });
         }
         st.hosts.select(Target::Slot(0));
     }
