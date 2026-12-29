@@ -93,20 +93,32 @@ impl LinkKey {
     }
 }
 
-/// The device's name in the data that comes with CONNECTED.
-pub fn name_in(mut data: &[u8]) -> Option<String> {
-    const SHORT: u8 = 8;
-    const COMPLETE: u8 = 9;
+/// A field in the data that comes with CONNECTED. Each field is a length, a kind and a value.
+fn field(mut data: &[u8], wanted: u8) -> Option<&[u8]> {
     while let [len, kind, rest @ ..] = data {
         let len = (*len as usize).checked_sub(1)?;
         let value = rest.get(..len)?;
-        if matches!(*kind, SHORT | COMPLETE) {
-            let name = String::from_utf8_lossy(value);
-            return Some(name.trim_end_matches('\0').to_string()).filter(|n| !n.is_empty());
+        if *kind == wanted {
+            return Some(value);
         }
         data = &rest[len..];
     }
     None
+}
+
+pub fn name_in(data: &[u8]) -> Option<String> {
+    const NAME: u8 = 9;
+    let name = String::from_utf8_lossy(field(data, NAME)?);
+    Some(name.trim_end_matches('\0').to_string()).filter(|n| !n.is_empty())
+}
+
+/// Class of device; 0 if it isn't there.
+pub fn class_in(data: &[u8]) -> u32 {
+    const CLASS: u8 = 0x0d;
+    match field(data, CLASS) {
+        Some(&[a, b, c]) => u32::from_le_bytes([a, b, c, 0]),
+        _ => 0,
+    }
 }
 
 fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
@@ -687,6 +699,7 @@ pub(crate) mod tests {
         assert_eq!(address_bytes("A0:00:5E:00:53:01"), [1, 0x53, 0, 0x5e, 0, 0xa0]);
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
+        assert_eq!([&[3, 9, b'P', b'C', 4, 0x0d, 0x0c, 0x41, 0x2e][..], &[3, 0x0d, 1, 2], &[]].map(class_in), [0x2e410c, 0, 0]);
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
     }
 

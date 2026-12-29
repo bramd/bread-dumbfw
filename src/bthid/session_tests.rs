@@ -97,6 +97,7 @@ impl Fake {
 }
 
 impl Reader for Fake {
+    fn chip(&self, _: &str) {}
     fn wanted(&self) -> Wanted {
         let w = self.wanted.lock().unwrap();
         Wanted { pairing: w.pairing, keys: w.keys.clone(), connect: w.connect.clone(), presses: w.presses }
@@ -117,12 +118,12 @@ impl Reader for Fake {
     fn connected(&self, address: &str, connected: bool) {
         self.tell(format!("{address} connected {connected}"));
     }
-    fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool {
+    fn paired(&self, address: &str, name: &str, class: u32, key: LinkKey) -> bool {
         if !*self.pairs.lock().unwrap() {
             return false;
         }
         if self.slots.lock().unwrap().is_some() {
-            if !self.slots(|s| s.paired(address, name, key)) {
+            if !self.slots(|s| s.paired(address, name, class, key)) {
                 return false;
             }
         } else {
@@ -131,7 +132,7 @@ impl Reader for Fake {
                 w.keys.push((address.into(), key));
             });
         }
-        self.tell(format!("{address} paired {name}").trim_end().into());
+        self.tell(format!("{address} paired {name}{}", if class == 0 { String::new() } else { format!(" {class:x}") }).trim_end().into());
         true
     }
     fn named(&self, address: &str, name: &str) {
@@ -206,6 +207,8 @@ impl Door {
     }
 }
 
+const LAPTOP: [u8; 5] = [4, 0x0d, 0x0c, 0x41, 0x2e];
+
 impl World {
     fn new(devices: &[&str]) -> World {
         PHONE.take();
@@ -240,7 +243,7 @@ impl World {
             shunned: Vec::new(),
             mgmt_errors: 0,
             clients: Vec::new(),
-            names: Vec::new(),
+            told: Vec::new(),
             known_links: Vec::new(),
             accept_pause: now,
             keys,
@@ -294,10 +297,13 @@ impl World {
         self.session.event(ev::NEW_LINK_KEY, &[&[lasts], &peer(address)[..], &[key.kind], &key.value, &[0]].concat());
     }
 
-    /// A link is made, and the device has told its name.
+    /// A link is made, and the device has told its name and class.
     fn has_name(&mut self, address: &str, name: &str) {
-        let name = [&[name.len() as u8 + 1, 9], name.as_bytes()].concat();
-        self.session.event(ev::CONNECTED, &[&peer(address)[..], &[0; 6], &name].concat());
+        self.tells(address, &[&[name.len() as u8 + 1, 9], name.as_bytes(), &LAPTOP].concat());
+    }
+
+    fn tells(&mut self, address: &str, what: &[u8]) {
+        self.session.event(ev::CONNECTED, &[&peer(address)[..], &[0; 6], what].concat());
     }
 
     /// The device connects by itself: its two channels.
@@ -543,13 +549,26 @@ fn a_key_nobody_asked_for_is_refused_and_ours_go_back() {
 }
 
 #[test]
+fn a_name_counts_once_the_device_has_shown_its_key() {
+    for (what, named) in [(&[&[3, 9, b'P', b'C'][..], &LAPTOP].concat()[..], true), (&LAPTOP, false), (&[], false)] {
+        let mut w = World::new(&[A]);
+        w.tells(A, what);
+        assert!(w.firmware.told().is_empty());
+        let _channels = w.connects(A);
+        w.serve();
+        let told = w.firmware.told();
+        assert_eq!((told.contains(&format!("{A} named PC")), told.len()), (named, 1 + named as usize), "{told:?}");
+    }
+}
+
+#[test]
 fn a_device_that_pairs_is_called_a_little_later() {
     let mut w = World::new(&[]);
     w.session.pairing = Some(true);
     w.session.shun(B, SENT_AWAY);
     w.has_name(B, "Phone");
     w.new_key(B, KEY);
-    assert_eq!(w.firmware.told(), [format!("{B} paired Phone")]);
+    assert_eq!(w.firmware.told(), [format!("{B} paired Phone 2e410c")]);
     assert!(w.commands().is_empty() && w.session.admits(B));
     assert_eq!(w.session.target.as_deref(), Some(B));
     // Not while it may still be looking at our services.
@@ -576,7 +595,7 @@ fn a_pairing_changes_only_its_own_slot() {
         let mut w = World::new(&[address]);
         w.firmware.slots(|s| {
             s.start_pairing(0, 0.0);
-            s.paired(address, "", KEY)
+            s.paired(address, "", 0, KEY)
         });
         w.session.follow();
         w.called();
@@ -846,7 +865,7 @@ fn the_log_names_no_device() {
     w.has_name(KNOWN, "Zebedee");
     w.session.pairing = Some(true);
     w.new_key(KNOWN, KEY);
-    assert!(w.firmware.told().contains(&format!("{KNOWN} paired Zebedee")));
+    assert!(w.firmware.told().contains(&format!("{KNOWN} paired Zebedee 2e410c")));
     let log = crate::log_text();
     assert!(log.contains("a device paired"));
     assert!(!log.contains("00:53:E") && !log.contains("Zebedee"));

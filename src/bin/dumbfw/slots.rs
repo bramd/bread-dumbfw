@@ -264,7 +264,7 @@ mod tests {
         assert!(!state().saving.unsaved());
         // Not when only stock's files are to change.
         state().hosts.start_pairing(2, 0.0);
-        assert!(state().hosts.paired("00:00:5E:00:53:01", "PC", dumbfw::bluez::LinkKey { kind: 7, value: [0; 16] }));
+        assert!(state().hosts.paired("00:00:5E:00:53:01", "PC", 0, dumbfw::bluez::LinkKey { kind: 7, value: [0; 16] }));
         let text = state().hosts.to_text();
         state().saving.on_disk = Some(text);
         save();

@@ -255,7 +255,7 @@ impl Hosts {
 
     /// A device has paired; returns whether we were still waiting for one. A device in
     /// another slot moves: one slot per device.
-    pub fn paired(&mut self, address: &str, name: &str, key: LinkKey) -> bool {
+    pub fn paired(&mut self, address: &str, name: &str, class: u32, key: LinkKey) -> bool {
         let (Target::Slot(slot), Some(_)) = (self.active, self.pairing.take()) else { return false };
         match self.slot_of(address) {
             // Its connection and braille move along.
@@ -268,7 +268,7 @@ impl Hosts {
         }
         // The new one first: that is the order on the disk too.
         self.changed.push(address.into());
-        let before = self.devices[slot].replace(Pairing::new(address, name, 0, key));
+        let before = self.devices[slot].replace(Pairing::new(address, name, class, key));
         self.changed.extend(before.map(|d| d.address));
         true
     }
@@ -428,10 +428,11 @@ mod tests {
 
     const A: &str = "00:00:5E:00:53:01";
     const B: &str = "00:00:5E:00:53:02";
+    const LAPTOP: u32 = 0x2e410c;
     const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16] };
 
     fn paired(address: &str, name: &str) -> Pairing {
-        Pairing::new(address, name, 0x2e410c, KEY)
+        Pairing::new(address, name, LAPTOP, KEY)
     }
 
     fn with_device(slot: usize) -> Hosts {
@@ -521,10 +522,10 @@ mod tests {
         assert!(h.stop_pairing() && !h.stop_pairing() && !h.pairing_due(190.0));
         assert_eq!(h.pairing_ends(), f64::INFINITY);
         assert_eq!(h.bluetooth(true), Bluetooth::Connected); // still the old device
-        assert!(!h.paired(B, "PC", KEY)); // too late
+        assert!(!h.paired(B, "PC", LAPTOP, KEY)); // too late
         assert_eq!(h.slot_of(B), None);
         h.start_pairing(3, 200.0);
-        assert!(h.paired(B, " Zoë's\nphone ", KEY));
+        assert!(h.paired(B, " Zoë's\nphone ", LAPTOP, KEY));
         assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
     }
@@ -550,7 +551,7 @@ mod tests {
         let mut h = Hosts::default();
         for (slot, address) in [(0, A), (1, B)] {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(address, "PC", KEY));
+            assert!(h.paired(address, "PC", LAPTOP, KEY));
         }
         h.set_device_connected(B, true, 1.0);
         assert!(h.empty(1) && !h.empty(1));
@@ -563,7 +564,7 @@ mod tests {
         let mut h = Hosts::default();
         for (slot, address) in [(0, A), (1, B), (2, A)] {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(address, "PC", KEY));
+            assert!(h.paired(address, "PC", LAPTOP, KEY));
         }
         let known = |h: &Hosts| h.keys().iter().map(|k| k.0.clone()).collect::<Vec<_>>();
         assert_eq!((known(&h), h.active_address()), (vec![B.into(), A.into()], Some(A)));
@@ -573,7 +574,7 @@ mod tests {
         assert_eq!((known(&h).len(), h.active_address()), (2, None));
         h.set_device_connected(A, true, 50.0);
         h.write(Slot(2), 0, &[1]);
-        assert!(h.paired(A, "PC", KEY) && h.connected(Slot(0))); // it already was
+        assert!(h.paired(A, "PC", LAPTOP, KEY) && h.connected(Slot(0))); // it already was
         assert_eq!((h.slot_of(A), h.connected(Slot(2))), (Some(Slot(0)), false));
         // Its braille and time move along: with another slot active it is in use, not the
         // first to go.
@@ -592,7 +593,7 @@ mod tests {
         assert_eq!((known(&h), h.wanted_address(60.0)), (vec![B.to_string()], None));
         assert!(h.stop_pairing() && h.wanted_address(60.0) == Some(B));
         h.start_pairing(1, 0.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         assert_eq!((known(&h), h.slot_of(B), h.connected(Slot(1))), (vec![A.to_string()], None, false));
     }
 
@@ -602,14 +603,14 @@ mod tests {
         let new = LinkKey { value: [0xcd; 16], ..KEY };
         for key in [KEY, new] {
             h.start_pairing(0, 0.0);
-            assert!(h.paired(A, "PC", key));
+            assert!(h.paired(A, "PC", LAPTOP, key));
             h.set_device_connected(A, true, 50.0);
             h.write(Slot(0), 0, &[1]);
         }
         assert!(h.keys() == [(A.to_string(), new)]);
         // The connection it pairs over stays, with its braille.
         h.start_pairing(0, 60.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         assert_eq!((h.slot_of(A), h.connected(Slot(0)), h.cells()[0]), (Some(Slot(0)), true, 1));
     }
 
@@ -617,7 +618,7 @@ mod tests {
     fn pairing_goes_on_when_the_old_device_leaves_or_unpairs() {
         let mut h = Hosts::default();
         h.start_pairing(3, 0.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         h.select(Usb);
         h.set_device_connected(A, true, 5.0);
         h.start_pairing(3, 10.0);
@@ -625,7 +626,7 @@ mod tests {
         h.remove_device(A);
         assert_eq!((h.active(), h.pairing_ends()), (Slot(3), 190.0));
         assert!(h.to_text().contains("active usb") && !h.to_text().contains(A));
-        assert!(h.paired(A, "PC", KEY) && h.active_address() == Some(A));
+        assert!(h.paired(A, "PC", LAPTOP, KEY) && h.active_address() == Some(A));
     }
 
     #[test]
@@ -635,7 +636,7 @@ mod tests {
         const D: &str = "00:00:5E:00:53:0D";
         for (slot, address) in [(0, A), (1, B), (3, C), (4, D)] {
             h.start_pairing(slot, 0.0);
-            h.paired(address, "PC", KEY);
+            h.paired(address, "PC", LAPTOP, KEY);
         }
         h.select(Usb); // not connected: nobody in use
         assert!(h.may_connect(A, 100.0) && h.may_connect(B, 100.0));
@@ -747,7 +748,7 @@ mod tests {
         let mut h = Hosts { chip: "00:00:5E:00:53:FF".into(), ..Hosts::default() };
         let pair = |h: &mut Hosts, slot, address, name| {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(address, name, KEY) && h.devices_changed());
+            assert!(h.paired(address, name, LAPTOP, KEY) && h.devices_changed());
         };
         pair(&mut h, 1, A, "PC\n");
         pair(&mut h, 3, B, "phone");
