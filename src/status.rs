@@ -71,6 +71,7 @@ pub enum Switch {
     Battery,
     Charger,
     Keyboard,
+    DaylightSaving,
 }
 
 impl Info {

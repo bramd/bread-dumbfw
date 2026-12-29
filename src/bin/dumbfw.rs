@@ -253,9 +253,6 @@ impl Shared {
     }
 
     fn switch_at(&self, code: u8) -> Option<Switch> {
-        if !ROUTING_KEYS.contains(&code) {
-            return None;
-        }
         self.info.switch_at(self.line, (code - ROUTING_KEYS.start()) as usize, cells())
     }
 
@@ -422,6 +419,23 @@ fn handle_output(from: Target, feature: bool, r: &[u8]) {
 /// The keys' way into the firmware.
 struct Real;
 
+impl Real {
+    /// Not with the firmware's lock held.
+    fn switch(&mut self, switch: Switch) {
+        match switch {
+            Switch::Connection => drop(std::thread::spawn(bluetooth::show_connection)), // the chip may take a while
+            Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
+            Switch::Bluetooth => {
+                let on = fw().state.lock().unwrap().bluetooth.on == Some(true);
+                self.set_bluetooth(!on);
+            }
+            Switch::Sound => self.set_sound(!sound_on()),
+            Switch::Keyboard => self.toggle_perkins(),
+            Switch::DaylightSaving => fw().state.lock().unwrap().change(settings::DST, |s| s.dst ^= true, Settings::dst_text),
+        }
+    }
+}
+
 impl Firmware for Real {
     fn key_down(&mut self) -> (bool, bool) {
         let mut st = fw().state.lock().unwrap();
@@ -511,23 +525,6 @@ impl Firmware for Real {
         fw().state.lock().unwrap().change(settings::DISABLE_PERKINS, |s| s.disable_perkins ^= true, Settings::perkins_text);
     }
 
-    fn toggle_dst(&mut self) {
-        fw().state.lock().unwrap().change(settings::DST, |s| s.dst ^= true, Settings::dst_text);
-    }
-
-    fn switch(&mut self, switch: Switch) {
-        match switch {
-            Switch::Connection => drop(std::thread::spawn(bluetooth::show_connection)), // the chip may take a while
-            Switch::Model | Switch::Battery | Switch::Charger => fw().state.lock().unwrap().asked = Some(switch),
-            Switch::Bluetooth => {
-                let on = fw().state.lock().unwrap().bluetooth.on == Some(true);
-                self.set_bluetooth(!on);
-            }
-            Switch::Sound => self.set_sound(!sound_on()),
-            Switch::Keyboard => self.toggle_perkins(),
-        }
-    }
-
     fn cells_off(&mut self) {
         let mut st = fw().state.lock().unwrap();
         if st.sleep.turn_off(now()) {
@@ -551,10 +548,15 @@ impl Firmware for Real {
             return Press::Taken(thumb_forward(code).is_some_and(|forward| message.turn_page(forward, now())));
         }
         if !st.host_view() {
-            return match st.switch_at(code) {
-                Some(switch) => Press::Switch(switch),
-                None => Press::Taken(st.status_key(code)),
-            };
+            if !ROUTING_KEYS.contains(&code) {
+                return Press::Taken(st.status_key(code));
+            }
+            let switch = st.switch_at(code);
+            drop(st);
+            if let Some(switch) = switch {
+                self.switch(switch);
+            }
+            return Press::Taken(false);
         }
         st.count_key(code, true);
         Press::ToHost
@@ -1170,8 +1172,6 @@ mod tests {
         let press = |code| match Real.press(code) {
             Press::Taken(true) => "changed",
             Press::Taken(false) => "taken",
-            Press::Switch(Switch::Battery) => "battery",
-            Press::Switch(_) => "another switch",
             Press::ToHost => "host",
         };
         notice(messages::STAY_NO_KEYS);
@@ -1180,7 +1180,8 @@ mod tests {
         assert_eq!([press(COMMAND1), press(first), press(COMMAND1)], ["taken", "changed", "host"]);
         Real.release(COMMAND1);
         Real.home();
-        assert_eq!([press(first), press(first + 4)], ["battery", "taken"], "4 is a gap");
+        let asked = |cell| (press(first + cell), testing::state().asked.take());
+        assert_eq!((asked(0), asked(4)), (("taken", Some(Switch::Battery)), ("taken", None)), "4 is a gap");
         assert_eq!((press(NEXT), testing::state().line), ("changed", 1));
         assert_eq!(testing::state().pressed, [0; 256]);
     }
@@ -1206,8 +1207,8 @@ mod tests {
             (|| Real.switch(Switch::Sound), "sound on", [true, false, false]),
             (|| Real.switch(Switch::Keyboard), "perkins off", [true, true, false]),
             (|| Real.switch(Switch::Keyboard), "perkins on", [true, false, false]),
-            (|| Real.toggle_dst(), "daylight saving on", [true, false, true]),
-            (|| Real.toggle_dst(), "daylight saving off", [true, false, false]),
+            (|| Real.switch(Switch::DaylightSaving), "daylight saving on", [true, false, true]),
+            (|| Real.switch(Switch::DaylightSaving), "daylight saving off", [true, false, false]),
         ];
         for (change, text, expected) in changes {
             assert_eq!(tries_to_save(change), text);

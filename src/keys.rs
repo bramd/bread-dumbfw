@@ -4,7 +4,6 @@
 //! `Firmware`, so the tests can follow it without the firmware.
 
 use crate::hosts::Target;
-use crate::status::Switch;
 use crate::say;
 
 /// Not a HumanWare key: Home switches to the status and back, or held, is our exit.
@@ -144,8 +143,6 @@ pub enum Press {
     ToHost,
     /// The firmware used it; whether the cells need updating.
     Taken(bool),
-    /// A switch on the status line: done outside the firmware's lock.
-    Switch(Switch),
 }
 
 /// What the keys ask of the firmware. Each call is one step it takes at once.
@@ -179,8 +176,6 @@ pub trait Firmware {
     fn set_bluetooth(&mut self, on: bool);
     fn set_sound(&mut self, on: bool);
     fn toggle_perkins(&mut self);
-    fn toggle_dst(&mut self);
-    fn switch(&mut self, switch: Switch);
     /// A key that isn't part of a chord went down.
     fn press(&mut self, code: u8) -> Press;
     /// A key the host has seen go down came up.
@@ -426,7 +421,6 @@ impl Keys {
                 return;
             }
             Press::Taken(view_changed) => self.view_changed |= view_changed,
-            Press::Switch(switch) => fw.switch(switch),
         }
         // The firmware used it: what comes along with it isn't for the host either.
         self.block(fw);
@@ -531,8 +525,6 @@ mod tests {
         fn toggle_perkins(&mut self) {
             self.did.push("perkins".into());
         }
-        fn toggle_dst(&mut self) {}
-        fn switch(&mut self, _: Switch) {}
         fn keyboard_off(&mut self, code: u8) -> bool {
             self.keyboard_off && (DOTS.contains(&code) || code == SPACE_CODE)
         }
@@ -984,8 +976,8 @@ mod tests {
     #[test]
     fn keys_that_wake_or_stop_pairing_start_no_hold_but_the_exit() {
         for (asleep, pairing) in [(true, false), (false, true)] {
-            for scans in [&[VOLUME_UP][..], &[VOLUME_DOWN], &[HOME, COMMAND1], &[HOME, COMMAND6], &[HOME, VOLUME_UP], &[HOME, VOLUME_DOWN], &[FN, DIGIT1], &[FN, BACKSPACE], &[FN, ENTER]] {
-                let (mut k, mut fw) = (keys(), Fake { asleep, pairing, ..Fake::default() });
+            for scans in [&[ROUTING][..], &[VOLUME_UP], &[VOLUME_DOWN], &[HOME, COMMAND1], &[HOME, COMMAND6], &[HOME, VOLUME_UP], &[HOME, VOLUME_DOWN], &[FN, DIGIT1], &[FN, BACKSPACE], &[FN, ENTER]] {
+                let (mut k, mut fw) = (keys(), Fake { asleep, pairing, takes: true, ..Fake::default() });
                 scans.iter().for_each(|&s| key(&mut k, &mut fw, s, true, 1.0));
                 assert_eq!((k.held(&mut fw, 60.0), k.view_changed), (None, asleep), "{scans:?}");
                 scans.iter().for_each(|&s| key(&mut k, &mut fw, s, false, 61.0));
