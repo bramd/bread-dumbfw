@@ -266,7 +266,7 @@ impl Hosts {
             }
             None => self.set_connected(Target::Slot(slot), false),
         }
-        // The new one first: that is the order on the disk too.
+        // Saved before the old one goes: a power cut leaves both paired, not neither.
         self.changed.push(address.into());
         let before = self.devices[slot].replace(Pairing::new(address, name, class, key));
         self.changed.extend(before.map(|d| d.address));
@@ -378,11 +378,11 @@ impl Hosts {
         self.changed.extend(unsaved.devices.into_iter().map(|d| d.0));
     }
 
-    /// Also returns the text of our file. A file that is there but can't be read is an error:
-    /// saving over it would lose the slots.
+    /// Also returns the text of our file. If that or stock's pairings can't be read it is an
+    /// error: saving would lose the slots.
     pub fn load(part: &str) -> Result<(Hosts, String), String> {
         partition::read(part, |dir| {
-            let file = partition::read_text_if_there(&format!("{dir}/{FILE}"), FILE_MAX)?.unwrap_or_default();
+            let file = partition::read_text_if_there(&format!("{dir}/{FILE}"), FILE_MAX)?.unwrap_or_else(|| Hosts::default().to_text());
             Ok((Hosts::new(&file, stock_bluez::pairings(dir)?), file))
         })?
     }
@@ -711,6 +711,7 @@ mod tests {
     fn what_is_no_longer_paired_leaves_its_slot() {
         let h = Hosts::new(&format!("active bt2\nbt2 {B}\nbt4 {A}\n"), vec![paired(A, "PC")]);
         assert_eq!((h.active(), h.device_name(), in_slots(&h)), (Slot(1), Some("empty"), ["", "", "", "PC", ""]));
+        assert!(!h.devices_changed(), "nothing to remove in stock");
     }
 
     #[test]
@@ -771,12 +772,10 @@ mod tests {
         h.empty(3);
         h.take_unsaved().write(dir).unwrap();
         assert!(stock_bluez::pairings(dir).unwrap().is_empty() && in_slots(&start()) == [""; SLOTS]);
+        // When stock's files can't be written, ours stays as it was.
+        std::fs::write(format!("{dir}/wirelessprofile/lib/bluetooth/{}/{A}", h.chip), "").unwrap();
+        pair(&mut h, 2, A, "PC");
+        assert!(h.take_unsaved().write(dir).is_err() && start().active() == Slot(0));
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn what_left_stock_is_not_removed_there_again() {
-        let h = Hosts::new(&format!("bt1 {A}\nbt2 {B}\n"), vec![paired(A, "PC")]);
-        assert!(!h.devices_changed());
     }
 }

@@ -8,7 +8,6 @@ use super::*;
 const SAVE_WAIT: f64 = 2.0;
 
 impl Shared {
-    /// Soon.
     pub(super) fn save_hosts(&mut self) {
         self.save_hosts_after(SAVE_WAIT);
     }

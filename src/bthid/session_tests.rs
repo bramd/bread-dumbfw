@@ -562,6 +562,16 @@ fn a_name_counts_once_the_device_has_shown_its_key() {
 }
 
 #[test]
+fn a_device_pairs_with_its_own_name_or_none() {
+    let mut w = World::new(&[]);
+    w.session.pairing = Some(true);
+    w.has_name(A, "PC");
+    w.tells(B, &[]);
+    w.new_key(B, KEY);
+    assert_eq!(w.firmware.told(), [format!("{B} paired")]);
+}
+
+#[test]
 fn a_device_that_pairs_is_called_a_little_later() {
     let mut w = World::new(&[]);
     w.session.pairing = Some(true);
