@@ -14,6 +14,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+#include <linux/wait.h>
 #ifdef RADIO_FAKE
 #include "fake_sdio.h"
 #else
@@ -39,8 +40,9 @@ struct radio_block {
 #define BLOCK_SIZE_SDIO	256
 #define MAX_SEND	4096
 
-/* The device node stays; without a card, every ioctl gives ENODEV. */
+/* The device node stays; without a card, every ioctl gives ENODEV after 2 s. */
 static DEFINE_MUTEX(radio_lock);
+static DECLARE_WAIT_QUEUE_HEAD(radio_found);
 static struct sdio_func *radio_func;
 
 static long radio_do(struct sdio_func *func, unsigned int cmd, void __user *arg)
@@ -100,6 +102,7 @@ static long radio_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	long ret = -ENODEV;
 
+	wait_event_timeout(radio_found, READ_ONCE(radio_func), 2 * HZ);
 	mutex_lock(&radio_lock);
 	if (radio_func)
 		ret = radio_do(radio_func, cmd, (void __user *)arg);
@@ -148,6 +151,7 @@ static int radio_sdio_probe(struct sdio_func *func, const struct sdio_device_id 
 	mutex_lock(&radio_lock);
 	radio_func = func;
 	mutex_unlock(&radio_lock);
+	wake_up(&radio_found);
 	return 0;
 }
 

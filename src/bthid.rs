@@ -403,7 +403,7 @@ fn visible_name(product: &str) -> String {
 
 impl Session {
     fn new(number: u16, product: &str, keyboard: bool, reader: &'static dyn Reader) -> Result<Session, String> {
-        let mut mgmt = Mgmt::open_ready(number, Duration::from_secs(5))?;
+        let mut mgmt = Mgmt::open(number)?;
         let listen = |psm, secure| Listener::with(psm, secure).map_err(|e| format!("channel {psm}: {e}"));
         let (sdp, control, interrupt) = (listen(PSM_SDP, false)?, listen(PSM_CONTROL, true)?, listen(PSM_INTERRUPT, true)?);
         let wanted = reader.wanted();

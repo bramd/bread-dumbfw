@@ -263,20 +263,18 @@ pub fn i2c_read_word(f: &File, reg: u8) -> Option<u16> {
 
 // The kernel's Bluetooth stack on a serial port (drivers/bluetooth/hci_uart.h).
 const HCIUARTSETPROTO: u32 = ioc(1, b'U' as u32, 200, 4);
-const HCIUARTGETDEVICE: u32 = ioc(2, b'U' as u32, 202, 4);
 
 fn set_line_discipline(tty: &File, mut number: libc::c_int) -> io::Result<()> {
     ioctl(tty, libc::TIOCSETD as u32, &mut number)
 }
 
-/// Gives the port to the Bluetooth stack and returns the number of the new hci device.
+/// Gives the port to the Bluetooth stack.
 /// Undo with `bluetooth_detach`, also after an error.
-pub(crate) fn bluetooth_attach(tty: &File) -> io::Result<i32> {
+pub(crate) fn bluetooth_attach(tty: &File) -> io::Result<()> {
     const N_HCI: libc::c_int = 15;
     const H4: usize = 0;
     set_line_discipline(tty, N_HCI)?;
-    ioctl(tty, HCIUARTSETPROTO, H4 as *mut u8)?;
-    check(unsafe { libc::ioctl(tty.as_raw_fd(), HCIUARTGETDEVICE as _, 0) })
+    ioctl(tty, HCIUARTSETPROTO, H4 as *mut u8)
 }
 
 pub(crate) fn bluetooth_detach(tty: &File) -> io::Result<()> {
@@ -463,7 +461,7 @@ mod tests {
         assert_eq!(super::GPIO_V2_LINE_SET_VALUES_IOCTL, 0xc010_b40f);
         assert_eq!(super::WDIOC_SETTIMEOUT, 0xc004_5706);
         assert_eq!(super::BLKROSET, 0x125d);
-        assert_eq!([super::HCIUARTSETPROTO, super::HCIUARTGETDEVICE], [0x4004_55c8, 0x8004_55ca]);
+        assert_eq!(super::HCIUARTSETPROTO, 0x4004_55c8);
     }
 
     #[test]

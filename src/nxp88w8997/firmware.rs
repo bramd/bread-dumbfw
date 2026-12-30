@@ -6,7 +6,7 @@
 //! chip's boot loader asks for the pieces by length; with bit 0 set it wants the last piece
 //! again, because the checksum was wrong.
 
-use super::sdio::{poll, reg, Sdio, DATA_PORT};
+use super::sdio::{poll, reg, Sdio, BUSY, DATA_PORT};
 use std::io;
 use std::time::{Duration, Instant};
 
@@ -113,10 +113,10 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image) -> Result<Loaded, String> {
             return Err(format!("too slow, {at}: {stats:?}"));
         }
         let waiting = Instant::now();
-        poll(&format!("ready for data {at}"), second, || {
+        poll(&format!("ready for data {at}"), second, BUSY, || {
             Ok((sdio.read(reg::CARD_STATUS)? & 0x09 == 0x09).then_some(()))
         })?;
-        let wanted = poll(&format!("length wanted {at}"), second, || {
+        let wanted = poll(&format!("length wanted {at}"), second, BUSY, || {
             let len = u16::from_le_bytes([sdio.read(reg::WANTED_0)?, sdio.read(reg::WANTED_1)?]) as usize;
             Ok((len > 0).then_some(len))
         })?;
@@ -153,7 +153,7 @@ pub fn load(sdio: &mut dyn Sdio, image: &Image) -> Result<Loaded, String> {
     stats.bytes = next;
     let starting = Instant::now();
     let mut last_status = 0;
-    poll("firmware start", Duration::from_secs(10), || {
+    poll("firmware start", Duration::from_secs(10), Duration::ZERO, || {
         last_status = status(sdio)?;
         Ok((last_status == FIRMWARE_READY).then_some(()))
     })

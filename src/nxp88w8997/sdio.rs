@@ -89,9 +89,11 @@ pub(super) const DATA_PORT: u32 = 0x10000;
 /// Commands and their answers, once the firmware runs (Laird's lrdmwl driver, sdio.c).
 pub(super) const CMD_PORT: u32 = DATA_PORT | 0x8000;
 
-/// Polls until `check` gives a value. The chip is mostly ready at once, so this only sleeps
-/// once it is slow.
-pub(super) fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
+/// How long to ask without sleeping where the chip is mostly ready at once.
+pub(super) const BUSY: Duration = Duration::from_millis(5);
+
+/// Polls until `check` gives a value, and only sleeps in between after `busy`.
+pub(super) fn poll<T>(what: &str, limit: Duration, busy: Duration, mut check: impl FnMut() -> io::Result<Option<T>>) -> Result<T, String> {
     let begin = Instant::now();
     loop {
         // Taken before the check: the last check always starts after the deadline.
@@ -102,7 +104,7 @@ pub(super) fn poll<T>(what: &str, limit: Duration, mut check: impl FnMut() -> io
         if waited > limit {
             return Err(format!("{what}: timeout"));
         }
-        if waited > Duration::from_millis(5) {
+        if waited > busy {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -192,21 +194,27 @@ mod tests {
     #[test]
     fn polls_until_a_value_an_error_or_the_deadline() {
         let mut tries = 0;
-        let third = poll("it", Duration::from_secs(10), || {
+        let third = poll("it", Duration::from_secs(10), BUSY, || {
             tries += 1;
             Ok((tries == 3).then_some(tries))
         });
         assert_eq!(third, Ok(3));
         let limit = Duration::from_millis(20);
-        assert_eq!(poll::<()>("it", limit, || Ok(None)), Err("it: timeout".into()));
-        assert_eq!(poll::<()>("it", limit, || Err(io::ErrorKind::NotFound.into())), Err("it: entity not found".into()));
+        assert_eq!(poll::<()>("it", limit, BUSY, || Ok(None)), Err("it: timeout".into()));
+        assert_eq!(poll::<()>("it", limit, BUSY, || Err(io::ErrorKind::NotFound.into())), Err("it: entity not found".into()));
         // A check that outlasts the deadline gets another one.
         let mut tries = 0;
-        let second = poll("it", limit, || {
+        let second = poll("it", limit, BUSY, || {
             tries += 1;
             std::thread::sleep(limit * 2);
             Ok((tries == 2).then_some(()))
         });
         assert_eq!(second, Ok(()));
+        let mut tries = 0;
+        let never = poll::<()>("it", limit, Duration::ZERO, || {
+            tries += 1;
+            Ok(None)
+        });
+        assert!(never.is_err() && tries <= 5, "sleeps from the start: {tries}");
     }
 }

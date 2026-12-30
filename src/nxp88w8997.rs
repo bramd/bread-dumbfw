@@ -8,7 +8,7 @@ use crate::hci;
 use crate::uart::{self, Tty, Uart as _};
 use crate::{msleep, say, sys};
 use firmware::Image;
-use sdio::{poll, reg, Radio, Sdio as _};
+use sdio::{reg, Radio, Sdio as _};
 use std::time::{Duration, Instant};
 
 pub mod firmware;
@@ -48,17 +48,16 @@ impl Nxp88w8997 {
 }
 
 impl Module for Nxp88w8997 {
-    fn start(&mut self) -> Result<u16, String> {
-        let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
+    fn start(&mut self) -> Result<(), String> {
         self.uart.set_up(true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
         set_power(true)?;
         let mut sdio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         bind_sdio(true);
-        poll("no chip on sdio", Duration::from_secs(2), || match sdio.read(reg::CARD_STATUS) {
-            Err(e) if e.raw_os_error() == Some(libc::ENODEV) => Ok(None),
-            r => r.map(Some),
-        })?;
+        // Meanwhile the kernel looks for the chip, which takes longer.
+        let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
+        // Waits until the kernel has found the chip.
+        sdio.read(reg::CARD_STATUS).map_err(|e| format!("no chip on sdio: {e}"))?;
         let loaded = firmware::load(&mut sdio, &image)?;
         say!("bluetooth: firmware runs, {loaded:?}");
         let late = hci::reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
@@ -80,7 +79,7 @@ impl Module for Nxp88w8997 {
         }
         self.uart.discard_input();
         self.attached = true;
-        Ok(sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))? as u16)
+        sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))
     }
 
     fn release(&mut self) {
