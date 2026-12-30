@@ -423,6 +423,18 @@ pub fn save(part: &str, unsaved: impl FnOnce() -> Unsaved) -> Result<(), String>
     partition::change_files(part, |dir| unsaved().write(dir))
 }
 
+/// For an uninstall.
+pub fn delete(part: &str) -> Result<(), String> {
+    partition::change_files(part, |dir| delete_in(dir).map(|_| Vec::new()))
+}
+
+fn delete_in(dir: &str) -> Result<(), String> {
+    match std::fs::remove_file(format!("{dir}/{FILE}")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,6 +447,25 @@ mod tests {
 
     fn paired(address: &str, name: &str) -> Pairing {
         Pairing::new(address, name, LAPTOP, KEY)
+    }
+
+    #[test]
+    fn an_uninstall_deletes_only_our_file() {
+        let dir = std::env::temp_dir().join(format!("dumbfw-delete-{}", std::process::id()));
+        let (ours, stocks) = (dir.join(FILE), dir.join("userprofile/settings"));
+        std::fs::create_dir_all(dir.join("userprofile")).unwrap();
+        for file in [&ours, &stocks] {
+            std::fs::write(file, "x").unwrap();
+        }
+        // The second time it isn't there any more.
+        for _ in 0..2 {
+            assert_eq!(delete_in(dir.to_str().unwrap()), Ok(()));
+            assert!(!ours.exists() && stocks.exists());
+        }
+        std::fs::remove_file(&stocks).unwrap();
+        std::fs::create_dir(&ours).unwrap();
+        assert!(delete_in(dir.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn with_device(slot: usize) -> Hosts {

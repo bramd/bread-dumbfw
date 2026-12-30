@@ -7,7 +7,7 @@
 //! environment. U-Boot keeps that twice (`fw_env.config`), so a cut-off write leaves the old
 //! image in use. The old folder stays as a fallback until the next upgrade.
 use crate::messages::{self, Text};
-use crate::{image, run, say, sys};
+use crate::{hosts, image, run, say, settings, sys};
 use std::fs;
 
 const PART: &str = "/dev/mmcblk0p2";
@@ -242,6 +242,9 @@ pub fn uninstall() -> Result<(), String> {
         Ok(())
     })?;
     sys::sync();
+    if let Err(e) = hosts::delete(settings::PART) {
+        say!("slots: not deleted: {e}");
+    }
     Ok(())
 }
 

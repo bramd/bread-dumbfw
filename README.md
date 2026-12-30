@@ -872,7 +872,7 @@ then on:
   counts the failed tries. `boot setup failed`: the count was not reset, so later starts
   can fall back too.
 - **Uninstalling:** `dumbfw-emmc-uninstall` on the stick restores `testRecoveryButton`,
-  removes the variables and deletes the image folders.
+  removes the variables and deletes the image folders and the file with the Bluetooth slots.
 
 Installing and upgrading go the same way:
 
