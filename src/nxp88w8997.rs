@@ -49,12 +49,13 @@ impl Nxp88w8997 {
 
 impl Module for Nxp88w8997 {
     fn start(&mut self) -> Result<u16, String> {
-        let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         self.uart.set_up(true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
         set_power(true)?;
         let mut sdio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         bind_sdio(true);
+        // Meanwhile the kernel looks for the chip, which takes longer.
+        let image = std::fs::read(FIRMWARE).map_err(|e| e.to_string()).and_then(Image::parse).map_err(|e| format!("{FIRMWARE}: {e}"))?;
         // Waits until the kernel has found the chip.
         sdio.read(reg::CARD_STATUS).map_err(|e| format!("no chip on sdio: {e}"))?;
         let loaded = firmware::load(&mut sdio, &image)?;
