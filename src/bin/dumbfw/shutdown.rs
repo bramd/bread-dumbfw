@@ -110,11 +110,6 @@ fn enter() -> Result<f64, String> {
     Ok((now() - with_sleep - without.elapsed().as_secs_f64()).round())
 }
 
-/// Voltage and charge as the gauge has them, to measure what the sleep took.
-fn gauge_words(gauge: Option<&Rt9428>) -> String {
-    format!("{:04x?}", gauge.map(|g| [g.voltage(), g.charge()].map(|w| w.unwrap_or(0))).unwrap_or_default())
-}
-
 /// Until power, a cable or the clock wakes the reader. The keypad must be closed.
 pub(super) fn deep_sleep(gauge: Option<&Rt9428>) {
     feed_watchdog();
@@ -126,11 +121,12 @@ pub(super) fn deep_sleep(gauge: Option<&Rt9428>) {
         say!("cells_off failed: {e}");
     }
     let seconds = sleep_for(fw().state.lock().unwrap().sleep.off_in(now()));
-    say!("deep sleep: gauge {}, up to {seconds} s", gauge_words(gauge));
+    let words = || gauge.map(Rt9428::to_string).unwrap_or_default();
+    say!("deep sleep: gauge {}, up to {seconds} s", words());
     feed_watchdog();
     let slept = suspend(seconds);
     feed_watchdog();
-    say!("deep sleep: gauge {}, slept {slept:?}", gauge_words(gauge));
+    say!("deep sleep: gauge {}, slept {slept:?}", words());
     if slept.is_err() {
         return no_sleep();
     }

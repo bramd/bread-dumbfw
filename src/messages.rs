@@ -17,7 +17,7 @@ pub enum Group {
     Power,
     /// What is written: log, settings, slots.
     Save,
-    /// What came of a job: installing, a test.
+    /// What came of a job: installing, upgrading.
     Job,
     /// Alone, until another of these or what came of the job.
     Stay,
@@ -141,9 +141,6 @@ messages! { Group::Job;
     JOB_NOT_ON_THIS_MODEL = "not on this model";
     JOB_OLD_VERSION = "old version started";
     JOB_BOOT_SETUP_FAILED = "boot setup failed";
-    JOB_POWER_TEST_STARTED = "power test started";
-    JOB_POWER_TEST_DONE = "power test done";
-    JOB_UNPLUG_CHARGER = "unplug charger first";
 }
 
 messages! { Group::Stay;
@@ -159,7 +156,6 @@ messages! { Group::Stay;
     STAY_CHECKING = "checking";
     STAY_UPGRADING = "upgrading";
     STAY_UPGRADED = "upgraded: power off";
-    STAY_POWER_TEST_DONE = "power test done";
 }
 
 // Not messages: in place of a device's name, and of braille until the host sends any.

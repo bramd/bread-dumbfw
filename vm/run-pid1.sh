@@ -7,19 +7,18 @@
 # 4. phones: pairing and the remembered connection, with two simulated phones.
 # 5. failures: a dead chip and a damaged profile partition: nothing is written.
 # 6. powercuts: the power failing while settings are saved.
-# 7. power: the unattended power test, with steps of 1 or 2 s instead of a minute, without
-#    stock's profile partition: default settings.
-# 8. hang: a Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
-# 9. deep-sleep: deep sleep, and what wakes it or holds it off.
-# 10. charging: the charger, the USB-C port and an empty battery.
-# 11. no-usb: no USB controller, and no settings files of stock's: the rest works, and saving makes one.
-# 12. unknown: a model we do not know: back to stock at once.
+# 7. hang: a Bluetooth chip that hangs while its firmware is loaded: the rest works, and it reboots.
+# 8. deep-sleep: deep sleep, and what wakes it or holds it off.
+# 9. charging: the charger, the USB-C port and an empty battery, without stock's profile
+#    partition: default settings.
+# 10. no-usb: no USB controller, and no settings files of stock's: the rest works, and saving makes one.
+# 11. unknown: a model we do not know: back to stock at once.
 # Usage: run-pid1.sh WORK_DIR [CASE]: without one, all in turn.
 # Each case has a folder of its own, so they can run side by side.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 case ${2:-} in
-'') for c in dirty switches slots phones failures powercuts power hang no-usb unknown deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
+'') for c in dirty switches slots phones failures powercuts hang no-usb unknown deep-sleep charging; do sh "$0" "$1" $c || exit 1; done; exit 0 ;;
 esac
 CASE=$2
 WORK=$1/pid1-$CASE
@@ -333,27 +332,6 @@ for round in 1 2 3 4 5; do
     echo "round $round: $(grep -c 'dumbfw: settings: saved' "$log") saved, partition $state"
 done
 ;;
-power)
-echo "== unattended power test"
-make_stick
-(vm '-- --power-test 1') | tee "$log" || true
-mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
-for load in cpu cells bluetooth; do
-    [ "$(grep -cE "^\[.*\] volts load=$load on=true" "$saved" | tr -d '\r')" -ge 10 ] || bad "$load: not 10 times on"
-done
-want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"
-want '^\[.*wakeups/s over .*switches=' "$saved"
-want '^\[.*power test: done' "$saved"
-want 'settings: perkins on' "$saved"
-want 'dumbfw: shown: power test done' "$log"
-switched_off
-[ "$(grep -c 'dumbfw: cells: asleep' "$log")" -ge 10 ] || bad "the cells were not switched"
-[ "$(grep -c 'fakechip: power on' "$log")" -ge 5 ] || bad "bluetooth was not switched"
-want '^==== dumbfw power test \(continued\) ====' "$saved"
-[ -z "$(grep -E '^\[.*\] (volts|gauge) ' "$saved" | sort | uniq -d)" ] || bad "the log repeats itself"
-mdir -b -i "$stick" :: | grep -q dumbfw-hardware.txt || bad "no hardware state"
-if grep -E 'Oops|BUG:|panicked' "$log"; then bad "see above"; fi
-;;
 
 unknown)
 echo "== an unknown model"
@@ -369,6 +347,7 @@ echo "== $CASE"
 make_tree
 make_profile
 make_stick
+[ $CASE = deep-sleep ] || with_profile=
 (vm "$CASE fake_power.on=1" $with_profile) | tee "$log" || true
 mcopy -o -i "$stick" ::dumbfw-log.txt "$saved" || : >"$saved"
 want 'DUMBFW-TEST RESULT: PASS' "$log"
@@ -378,12 +357,17 @@ want 'dumbfw: USB-C: back to its PORT pin: Ok' "$log"
 switched_off
 if [ $CASE = deep-sleep ]; then
     want 'deep sleep: gauge .*slept Ok' "$saved"
+    want '^\[.*wakeups/s over .*switches=' "$saved"
+    want '^==== dumbfw session \(continued\) ====' "$saved"
+    [ -z "$(grep -E '^\[.*\] gauge ' "$saved" | sort | uniq -d)" ] || bad "the log repeats itself"
     # The kernel sleeps only without the cells and the Bluetooth chip, which stays off between
     # the first two.
     tr -d '\r' <"$log" | awk '/^\[.*cells: asleep/ {cells = 0} /^\[.*cells: awake/ {cells = 1}
         /^fakechip: power on/ {chip = 1; starts++} /^fakechip: power off/ {chip = 0}
         /^\[.*fake-power: deep sleep/ {n++; if (cells || chip || n == 2 && starts) wrong++; starts = 0}
         END {exit !(n == 4 && !wrong)}' || bad "not four times asleep with all off"
+else
+    want 'settings: perkins on' "$log"
 fi
 ;;
 *) echo "unknown case $CASE"; exit 2 ;;

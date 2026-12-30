@@ -84,16 +84,15 @@ impl Later {
         self.check |= self.on_beat;
     }
 
-    /// Saves the log on a stick that doesn't have it, and does `work` while it is mounted.
-    /// Returns whether the log was saved too.
-    pub(super) fn save_log<T>(&mut self, work: impl FnOnce() -> T) -> Option<(bool, T)> {
+    /// Saves the log on a stick that doesn't have it. Returns whether that worked.
+    pub(super) fn save_log(&mut self) -> Option<bool> {
         if !self.wants(dumbfw::any_usb_disk) {
             return None;
         }
         let done = mounted(|| {
             let saved = save_log("session");
             trace_if_asked();
-            (saved, work())
+            saved
         });
         self.saved = done.is_some();
         done

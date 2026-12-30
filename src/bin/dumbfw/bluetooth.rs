@@ -43,7 +43,7 @@ pub(super) fn stop() {
 }
 
 /// Starts or stops the chip itself; returns whether that worked.
-pub(super) fn switch(on: bool) -> bool {
+fn switch(on: bool) -> bool {
     stop();
     let mut chip = CHIP.lock().unwrap();
     let result = match chip.as_mut() {
@@ -84,7 +84,7 @@ pub(super) enum By {
     User,
     /// In the settings, which show what the chip does and stay open.
     Menu,
-    /// For itself: deep sleep, coming back from it, a failure, a test.
+    /// For itself: deep sleep, coming back from it, a failure.
     Firmware,
 }
 
@@ -184,8 +184,8 @@ pub(super) fn show_connection() {
 }
 
 impl Shared {
-    /// Runs `work` with the chip. The caller checks that it is not busy; the power test does not.
-    pub(super) fn with_chip(&mut self, busy: Text, by: By, work: impl FnOnce() + Send + 'static) {
+    /// Runs `work` with the chip. The caller checks that it is not busy.
+    fn with_chip(&mut self, busy: Text, by: By, work: impl FnOnce() + Send + 'static) {
         self.bluetooth.busy = Some(ChipWork { text: busy, by });
         std::thread::spawn(move || {
             work();

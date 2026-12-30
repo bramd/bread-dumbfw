@@ -39,8 +39,6 @@ mod clock_edit;
 mod input;
 #[path = "dumbfw/install.rs"]
 mod install;
-#[path = "dumbfw/measure.rs"]
-mod measure;
 #[path = "dumbfw/menu.rs"]
 mod menu;
 #[path = "dumbfw/shutdown.rs"]
@@ -741,8 +739,6 @@ fn main() {
         notice(text);
     }
     say!("boot: {}", dumbfw::boot_stats());
-    // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
-    let mut test = measure::Test::new(now(), arg("--power-test").and_then(|s| s.parse().ok()));
     if is_reader {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
@@ -806,7 +802,7 @@ fn main() {
         };
         let battery_due = battery.due();
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
-        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, test.due()].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due].into_iter().fold(f64::INFINITY, f64::min);
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait_ms(next - now(), busy)) };
         let timed = now() >= next;
         let woken = p[0].revents & libc::POLLIN != 0;
@@ -931,8 +927,8 @@ fn main() {
             idle.step(now());
             later_stick.beat();
         }
-        if let Some((saved, asked)) = later_stick.save_log(|| measure::power_asked(STICK, || battery.has_power())) {
-            notice(asked.map_or(stick::log_message(saved), |a| test.start_power(a)));
+        if let Some(saved) = later_stick.save_log() {
+            notice(stick::log_message(saved));
         }
         // Battery and charger: each minute, when the status line that has them appears, on the
         // interrupts, for the charger's report, and again soon when the battery seems empty.
@@ -949,34 +945,21 @@ fn main() {
             beep(cue);
         }
         settling = (connected && !usb_link.up) || usb_link.waiting() || charger_cue.waiting();
-        let step_over = test.sample(|| battery.voltage());
-        // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
-        // voltage. Each minute and when the state changes, or one per step while the power test
-        // switches a load.
-        let switching = test.switching();
+        // For measuring drain without a meter: each minute and when the state changes.
         let state = {
             let st = fw().state.lock().unwrap();
             let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
             (st.sleep.asleep(), st.bluetooth.on, bt_host, st.hosts.pairing(), cable.attached, battery.last_power)
         };
         let state_changed = last_state.replace(state) != Some(state);
-        if let Some(gauge) = battery.gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
+        if let Some(gauge) = battery.gauge.as_ref().filter(|_| minute || state_changed) {
             let (asleep, bt, bt_host, pairing, attach, power) = state;
-            let label = test.label();
-            // scripts/drain.py reads these lines: keep the words first and the state as key=value.
-            let word = |w: Option<u16>| w.map_or("----".into(), |v| format!("{v:04x}"));
-            say!(
-                "gauge 02={} 04={} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={attach} power={power:?} test={label}",
-                word(gauge.voltage()), word(gauge.charge())
-            );
+            // scripts/drain.py reads these lines: keep all of it as key=value.
+            say!("gauge {gauge} asleep={asleep} bt={bt:?} bt_host={bt_host} pairing={pairing} attach={attach} power={power:?}");
         }
-        if is_reader && (step_over || minute && !switching) {
+        if is_reader && minute {
             say(&wakeups.report(now()));
         }
-        if step_over {
-            test.next(battery.last_power, model.sound);
-        }
-        test.keep_awake();
         {
             let mut st = fw().state.lock().unwrap();
             if !st.sleep.asleep() {
