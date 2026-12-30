@@ -144,17 +144,18 @@ impl Mgmt {
         self.device
     }
 
-    /// Waits until the kernel has asked the chip what it is. Before that it refuses commands.
-    /// It tells this once, so open this before the chip starts.
-    pub fn wait_added(&mut self, device: u16, limit: Duration) -> Result<(), String> {
-        self.device = device;
+    /// Waits until the kernel has asked the chip what it is, and returns its number for it.
+    /// Before that it refuses commands. It tells this once, so open this before the chip starts.
+    pub fn wait_added(&mut self, limit: Duration) -> Result<u16, String> {
         let end = Instant::now() + limit;
         while let Some(left) = end.checked_duration_since(Instant::now()) {
-            if matches!(self.read(left)?, Some((ev::INDEX_ADDED, _))) {
-                return Ok(());
+            let packet = receive(&self.socket, left).map_err(|e| format!("management socket: {e}"))?;
+            if let Some(p) = packet.filter(|p| p.len() >= 6 && half(p, 0) == ev::INDEX_ADDED) {
+                self.device = half(&p, 2);
+                return Ok(self.device);
             }
         }
-        Err(format!("hci{device}: not ready in time"))
+        Err("the chip isn't ready in time".into())
     }
 
     /// Only what is about our controller, or about all of them.
@@ -602,15 +603,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn waits_for_its_own_chip() {
+    fn waits_for_the_chip() {
         let (socket, theirs) = pair();
         let mut mgmt = Mgmt { socket, device: 0xffff, events: VecDeque::new() };
-        let mut wait = || mgmt.wait_added(1, Duration::from_millis(50));
-        tell(&theirs, ev::INDEX_ADDED, 0, &[]);
+        let limit = Duration::from_millis(50);
         tell(&theirs, ev::CONNECTED, 1, &[7]);
-        assert_eq!(wait(), Err("hci1: not ready in time".into()));
+        assert_eq!(mgmt.wait_added(limit), Err("the chip isn't ready in time".into()));
         tell(&theirs, ev::INDEX_ADDED, 1, &[]);
-        assert_eq!(wait(), Ok(()));
+        assert_eq!((mgmt.wait_added(limit), mgmt.device()), (Ok(1), 1));
         assert!(theirs.recv(&mut [0; 64]).is_err(), "asks nothing");
     }
 

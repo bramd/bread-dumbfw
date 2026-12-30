@@ -67,8 +67,8 @@ fn twice<T>(it: &mut T, start: impl Fn(&mut T) -> Result<(), String>, undo: impl
 
 /// What each kind of chip does its own way.
 pub(crate) trait Module: Send {
-    /// Switches the chip on, and returns the kernel's number for it.
-    fn start(&mut self) -> Result<u16, String>;
+    /// Switches the chip on and gives it to the kernel.
+    fn start(&mut self) -> Result<(), String>;
     /// Takes the chip back from the kernel, before its power goes off.
     fn release(&mut self);
 }
@@ -101,9 +101,9 @@ impl Chip {
 
     fn try_start(&mut self) -> Result<(), String> {
         let mut mgmt = Mgmt::open(0xffff)?; // no chip yet
-        let number = self.chip.start()?;
+        self.chip.start()?;
+        let number = mgmt.wait_added(Duration::from_secs(10))?;
         self.hci = Some(number);
-        mgmt.wait_added(number, Duration::from_secs(10))?;
         // The kernel writes these itself whenever it sets page scan, at each power-on too,
         // so they need no setting again.
         match mgmt.command(op::SET_DEF_SYSTEM_CONFIG, &bluez::page_scan_config()) {
@@ -156,7 +156,7 @@ mod tests {
     fn a_failed_start_gives_the_chip_back() {
         struct Fake(std::sync::Arc<AtomicU8>);
         impl Module for Fake {
-            fn start(&mut self) -> Result<u16, String> {
+            fn start(&mut self) -> Result<(), String> {
                 Err("no answer".into())
             }
             fn release(&mut self) {

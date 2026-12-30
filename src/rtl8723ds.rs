@@ -4,8 +4,7 @@
 //! gets the port only when Bluetooth goes on: at boot it would hold up the kernel.
 
 use crate::btchip::{set_power, Module};
-use crate::{msleep, say, sys, write_file};
-use std::time::{Duration, Instant};
+use crate::{say, sys, write_file};
 
 const PORT: &str = "f001c000.serial";
 const PORT_DRIVER: &str = "at91_usart_mode";
@@ -26,45 +25,14 @@ impl Rtl8723ds {
 }
 
 impl Module for Rtl8723ds {
-    fn start(&mut self) -> Result<u16, String> {
+    fn start(&mut self) -> Result<(), String> {
         set_power(true)?;
-        sys::bind(PORT_DRIVER, PORT, true).map_err(|e| format!("{PORT}: {e}"))?;
-        // The kernel has a device once the chip answers. The driver waits 0.25 s before it asks.
-        let begin = Instant::now();
-        while begin.elapsed() < Duration::from_secs(2) {
-            if let Some(number) = device() {
-                say!("bluetooth: the chip answered {} ms after the driver's start", begin.elapsed().as_millis());
-                return Ok(number);
-            }
-            msleep(10);
-        }
-        Err("the chip doesn't answer".into())
+        sys::bind(PORT_DRIVER, PORT, true).map_err(|e| format!("{PORT}: {e}"))
     }
 
     fn release(&mut self) {
         if let Err(e) = sys::bind(PORT_DRIVER, PORT, false) {
             say!("bluetooth: {PORT}: {e}");
         }
-    }
-}
-
-/// The kernel's number for the only Bluetooth chip.
-fn device() -> Option<u16> {
-    let names = std::fs::read_dir("/sys/class/bluetooth").ok()?;
-    names.flatten().find_map(|entry| number(entry.file_name().to_str()?))
-}
-
-/// From `hci0`. A connection has a name there too, such as `hci0:11`.
-fn number(name: &str) -> Option<u16> {
-    name.strip_prefix("hci")?.parse().ok()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn device_numbers() {
-        assert_eq!(["hci0", "hci12", "hci0:11", "hci", "rfkill0"].map(number), [Some(0), Some(12), None, None, None]);
     }
 }

@@ -48,7 +48,7 @@ impl Nxp88w8997 {
 }
 
 impl Module for Nxp88w8997 {
-    fn start(&mut self) -> Result<u16, String> {
+    fn start(&mut self) -> Result<(), String> {
         self.uart.set_up(true).map_err(|e| format!("serial port: {e}"))?;
         self.uart.discard_input();
         set_power(true)?;
@@ -79,7 +79,7 @@ impl Module for Nxp88w8997 {
         }
         self.uart.discard_input();
         self.attached = true;
-        Ok(sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))? as u16)
+        sys::bluetooth_attach(self.uart.file()).map_err(|e| format!("attach: {e}"))
     }
 
     fn release(&mut self) {
