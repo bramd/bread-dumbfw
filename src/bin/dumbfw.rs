@@ -1227,12 +1227,12 @@ mod tests {
     fn changing_a_setting_shows_it_and_starts_saving() {
         let _firmware = testing::firmware();
         let changes: [(fn(), _, _); 6] = [
-            (|| Real.switch(Switch::Sound), "sound off", [false, false]),
-            (|| Real.switch(Switch::Sound), "sound on", [true, false]),
-            (|| Real.set_sound(false), "sound off", [false, false]),
-            (|| Real.set_sound(true), "sound on", [true, false]),
-            (|| Real.switch(Switch::Keyboard), "perkins off", [true, true]),
-            (|| Real.switch(Switch::Keyboard), "perkins on", [true, false]),
+            (|| Real.switch(Switch::Sound), "sound: off", [false, false]),
+            (|| Real.switch(Switch::Sound), "sound: on", [true, false]),
+            (|| Real.set_sound(false), "sound: off", [false, false]),
+            (|| Real.set_sound(true), "sound: on", [true, false]),
+            (|| Real.switch(Switch::Keyboard), "perkins: off", [true, true]),
+            (|| Real.switch(Switch::Keyboard), "perkins: on", [true, false]),
         ];
         for (change, text, expected) in changes {
             assert_eq!(tries_to_save(change), text);
@@ -1241,7 +1241,7 @@ mod tests {
         }
         testing::state().message = None;
         Real.set_sound(true);
-        assert_eq!(testing::now_shown(), "sound on");
+        assert_eq!(testing::now_shown(), "sound: on");
         assert!(matches!(testing::state().cues[..], [sound::Cue::SoundOn, sound::Cue::SoundOn]), "none when it was on already");
     }
 
@@ -1255,12 +1255,12 @@ mod tests {
         let typing = [2, 9, 10, KEYBOARD + 4, *MODIFIERS.start(), 248];
         for on_status in [false, true] {
             testing::state().on_status = on_status;
-            notice(messages::SET_SOUND_ON);
+            notice(messages::SET_SOUND.on(true));
             for code in typing.into_iter().chain([1, COMMAND1, NEXT]) {
                 let to_host = matches!(Real.press(code), Press::ToHost);
                 assert_eq!(to_host, typing.contains(&code) && !on_status, "{code}");
             }
-            assert_eq!(testing::now_shown(), "sound on");
+            assert_eq!(testing::now_shown(), "sound: on");
         }
     }
 
@@ -1374,9 +1374,9 @@ mod tests {
     fn a_message_shows_at_once_and_keeps_the_cells_on_until_they_are_turned_off() {
         let _firmware = testing::firmware();
         testing::state().sleep = Sleep::new(Some(60.0), None, now() - 100.0);
-        notice(messages::SET_SOUND_ON);
+        notice(messages::SET_SOUND.on(true));
         assert!(!testing::state().sleep.due(now()));
-        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("sound on")));
+        assert_eq!(testing::state().shown, Some(dumbfw::text_cells("sound: on")));
         Real.cells_off();
         assert!(testing::state().sleep.asleep());
         assert_eq!(testing::now_shown(), "");

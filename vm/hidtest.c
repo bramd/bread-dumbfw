@@ -249,29 +249,29 @@ static void switch_test(void)
     tap(CHARGER_KEY, 50);
 
     tap(SOUND_KEY, 50);
-    check_says("sound off", 2000);
+    check_says("sound: off", 2000);
     sleep_ms(3500); /* saved */
     tap(SOUND_KEY + 1, 50);
-    check_says("sound on", 2000);
+    check_says("sound: on", 2000);
     tap(SOUND_KEY, 50);
 
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins on", 2000);
+    check_says("perkins: on", 2000);
     tap(KEYBOARD_KEY, 50);
     tap(KEYBOARD_KEY + 1, 50);
-    check_says("perkins off", 2000);
+    check_says("perkins: off", 2000);
     tap(BLUETOOTH_KEY, 50);
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth: off", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣮⣵"), "bluetooth off after the message");
     tap(BLUETOOTH_KEY, 50); /* the firmware is loaded again */
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(3000);
     check_shows(STATUS("⡇⣀", "⣮⣵"), "bluetooth on after the message");
 
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth: off", 5000);
     int taken = take_channel();
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
@@ -280,7 +280,7 @@ static void switch_test(void)
     check_shows(STATUS("⣀⣀", "⣮⣵"), "no service: bluetooth stays off");
     close(taken);
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(3500);
 
     rlim_t files = allow_files(0);
@@ -290,34 +290,34 @@ static void switch_test(void)
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣮⣵"), "the service gave up: bluetooth is off");
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(3500);
 
     if (system("touch /tmp/fakechip-crash"))
         printf("touch failed\n");
     sleep_ms(1000);
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 30000);
+    check_says("bluetooth: off", 30000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣮⣵"), "the chip died while on: it still goes off");
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(3500);
 
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth: off", 5000);
     if (system("touch /tmp/fakechip-crash"))
         printf("touch failed\n");
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
     check_says("bluetooth starting", 20000);
-    check_says("bluetooth on", 20000); /* after a crash the firmware is loaded again */
+    check_says("bluetooth: on", 20000); /* after a crash the firmware is loaded again */
     sleep_ms(3500);
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth: off", 5000);
     sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins on", 2000);
+    check_says("perkins: on", 2000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣎⣱"), "both switched");
 }
@@ -544,11 +544,11 @@ static void phone_test(int buttons)
     tap(123, 100);
     check_shows(SLOT(BT1, "⡷⢾", "⣮⣵"), "status line again");
     tap(BLUETOOTH_KEY, 50);
-    check_says("bluetooth off, usb", 5000);
+    check_says("bluetooth: off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "bluetooth off: disconnected, usb in use");
     bluetooth_chord(buttons, 1);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(3500);
     home_command(1, 100);
     check(shows(PC, 20000), "bluetooth on, slot 1: connects by itself", NULL);
@@ -557,7 +557,7 @@ static void phone_test(int buttons)
     tap(61, 50);
     check_says("open settings", 2000);
     tap(FIRST_ROUTING_KEY, 50);
-    check_says("perkins off", 2000);
+    check_says("perkins: off", 2000);
     tap(61, 50);
     check_says("bluetooth trace off", 2000);
     lseek(log, 0, SEEK_END);
@@ -569,17 +569,17 @@ static void phone_test(int buttons)
     tap(FIRST_ROUTING_KEY, 50);
     check_says("bluetooth trace on", 2000);
     tap(63, 50);
-    check_says("perkins off", 2000);
+    check_says("perkins: off", 2000);
     tap(63, 50);
-    check_says("bluetooth on", 2000);
+    check_says("bluetooth: on", 2000);
     tap(FIRST_ROUTING_KEY, 50);
     check_says("bluetooth stopping", 2000);
-    check_says("bluetooth off", 5000);
+    check_says("bluetooth: off", 5000);
     sleep_ms(3500);
-    check_says("bluetooth off", 0); /* the settings stay open */
+    check_says("bluetooth: off", 0); /* the settings stay open */
     tap(FIRST_ROUTING_KEY, 50);
     check_says("bluetooth starting", 2000);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     tap(63, 50);
     check_says("slot: usb", 2000);
     lseek(log, 0, SEEK_END);
@@ -844,8 +844,8 @@ static void slots_test(int buttons)
     check_shows(SLOT(BT4, "⡇⢸", "⣮⣵"), "slot 4: a device, not connected");
 
     /* Quickly: the kernel used to lose a command now and then. */
-    braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠝");
-    braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓ ⠕⠋⠋");
+    braille(on, "⠃⠇⠥⠑⠞⠕⠕⠞⠓⠱ ⠕⠝");
+    braille(off, "⠃⠇⠥⠑⠞⠕⠕⠞⠓⠱ ⠕⠋⠋");
     int switched = 0;
     int log = log_from_now();
     home_command(6, 100);
@@ -864,11 +864,11 @@ static void slots_test(int buttons)
     tap(124, 50);
     check_shows(SAYS(BT3, EMPTY), "volume down: slot 3");
     bluetooth_chord(buttons, 0);
-    check_says("bluetooth off, usb", 5000);
+    check_says("bluetooth: off, usb", 5000);
     sleep_ms(3500);
     check_shows(BRAILLE_DISPLAY, "home and volume down: bluetooth off, usb");
     bluetooth_chord(buttons, 1);
-    check_says("bluetooth on", 5000);
+    check_says("bluetooth: on", 5000);
     sleep_ms(3500);
     usb_keys_test();
     home_command(1, 100);
@@ -915,7 +915,7 @@ static void failure_test(void)
     check_says("bluetooth failed", 30000);
     sleep_ms(3500);
     tap(KEYBOARD_KEY, 50);
-    check_says("setting not saved, perkins on", 5000);
+    check_says("setting not saved, perkins: on", 5000);
     sleep_ms(3500);
     check_shows(STATUS("⣀⣀", "⣎⣱"), "not saved, but switched");
     home_command(2, 100);
@@ -927,7 +927,7 @@ static void failure_test(void)
 static void hang_test(void)
 {
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins on", 5000);
+    check_says("perkins: on", 5000);
     sleep_ms(3500);
     tap(123, 100);
     check_shows("⠃⠗⠁⠊⠇⠇⠑ ⠙⠊⠎⠏⠇⠁⠽", "hanging chip: back to the braille display");
@@ -939,9 +939,9 @@ static void no_usb_test(int buttons)
     check_says("usb failed, log saved", 60000);
     sleep_ms(6000); /* the chip is looked for */
     tap(KEYBOARD_KEY, 50);
-    check_says("perkins off", 5000);
+    check_says("perkins: off", 5000);
     bluetooth_chord(buttons, 1);
-    check_says("bluetooth on", 20000);
+    check_says("bluetooth: on", 20000);
     sleep_ms(4000);
     tap(63, 50); /* the clock */
     check(shows_clock(0), "the clock", NULL);

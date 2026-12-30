@@ -133,7 +133,7 @@ features "$profile" | grep -q needs_recovery || bad "test partition is not dirty
 before=$(sha256sum <"$profile")
 make_stick
 run '' $with_profile
-want 'settings: perkins off' "$saved"
+want 'settings: perkins: off' "$saved"
 want 'dumbfw: usb: the host speaks the humanware protocol' "$log"
 want 'dumbfw: usb: VoiceOver on iOS' "$log"
 want 'dumbfw: usb: the host speaks the standard protocol' "$log"
@@ -367,7 +367,7 @@ if [ $CASE = deep-sleep ]; then
         /^\[.*fake-power: deep sleep/ {n++; if (cells || chip || n == 2 && starts) wrong++; starts = 0}
         END {exit !(n == 4 && !wrong)}' || bad "not four times asleep with all off"
 else
-    want 'settings: perkins on' "$log"
+    want 'settings: perkins: on' "$log"
 fi
 ;;
 *) echo "unknown case $CASE"; exit 2 ;;

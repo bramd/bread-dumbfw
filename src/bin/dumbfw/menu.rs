@@ -79,12 +79,12 @@ mod tests {
         route(13); // beside the text
         assert_shown("open settings");
         route(0);
-        assert_shown("perkins on");
+        assert_shown("perkins: on");
         // Whether perkins is off, sound on and daylight saving on.
         let settings = [
-            [("perkins off", [true, true, false]), ("perkins on", [false, true, false])],
-            [("sound off", [false, false, false]), ("sound on", [false, true, false])],
-            [("daylight saving on", [false, true, true]), ("daylight saving off", [false, true, false])],
+            [("perkins: off", [true, true, false]), ("perkins: on", [false, true, false])],
+            [("sound: off", [false, false, false]), ("sound: on", [false, true, false])],
+            [("daylight saving: on", [false, true, true]), ("daylight saving: off", [false, true, false])],
         ];
         for (thumbs, changes) in [0, 3, 1].into_iter().zip(settings) {
             (0..thumbs).for_each(|_| thumb(true)); // past bluetooth and the slot
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn thumb_keys_go_round_the_settings_of_this_model() {
         let _firmware = testing::firmware();
-        let all = ["perkins on", "no bluetooth yet", "slot: usb", "sound on", "daylight saving off", "sleep: 5 min", "power off: 3 h", "bluetooth trace off", "perkins on"];
+        let all = ["perkins: on", "no bluetooth yet", "slot: usb", "sound: on", "daylight saving: off", "sleep: 5 min", "power off: 3 h", "bluetooth trace off", "perkins: on"];
         for (has_perkins, mut texts) in [(true, all.to_vec()), (false, [&all[1..8], &all[1..2]].concat())] {
             for forward in [true, false] {
                 on_the_line(has_perkins);
@@ -191,7 +191,7 @@ mod tests {
             on_the_line(true);
             route(0);
             testing::state().hosts.set_connected(Target::Usb, true);
-            assert_shown("perkins on");
+            assert_shown("perkins: on");
             close();
             assert_shown("---% usb ⣀⣀ ⢾⡱ ⣎⣱ ⣀⣀");
         }
