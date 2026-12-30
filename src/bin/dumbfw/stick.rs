@@ -29,18 +29,10 @@ pub(super) fn mounted<T>(work: impl FnOnce() -> T) -> Option<T> {
     })
 }
 
-/// The Bluetooth trace, if the stick asks for it. The marker stays: it asks again each time.
-pub(super) fn trace_if_asked() {
-    if !dumbfw::btsnoop::tracing() && Path::new(&format!("{STICK}/{}", dumbfw::btsnoop::MARKER)).exists() {
-        dumbfw::btsnoop::start();
-        say("bluetooth: trace asked for by usb");
-    }
-}
-
 /// Appends the log to the mounted stick's; returns whether that worked.
 pub(super) fn save_log(title: &str) -> bool {
     let saved = dumbfw::save_log(&format!("{STICK}/dumbfw-log.txt"), title);
-    // Every Bluetooth packet of the session, for Wireshark; a new one each time.
+    // The Bluetooth trace so far, for Wireshark; a new one each time.
     let _ = dumbfw::btsnoop::write(&format!("{STICK}/dumbfw-hci.btsnoop"));
     saved
 }
@@ -89,11 +81,7 @@ impl Later {
         if !self.wants(dumbfw::any_usb_disk) {
             return None;
         }
-        let done = mounted(|| {
-            let saved = save_log("session");
-            trace_if_asked();
-            saved
-        });
+        let done = mounted(|| save_log("session"));
         self.saved = done.is_some();
         done
     }

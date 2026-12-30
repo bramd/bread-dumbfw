@@ -143,7 +143,7 @@ want 'dumbfw: bluetooth: wifi asleep after' "$log"
 want 'dumbfw: bluetooth: page scan standard, every 1280 ms' "$log"
 want 'dumbfw: bluetooth: ble off' "$log"
 want 'dumbfw: bluetooth: links: role switch and sniff allowed, lead not asked for, calls for 5120 ms' "$log"
-if grep -q 'bluetooth: trace on' "$log"; then bad "a trace without the marker"; fi
+if grep -q 'bluetooth: trace on' "$log"; then bad "a trace that nobody asked for"; fi
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
 ;;
 
@@ -204,9 +204,9 @@ make_tree
 make_slots
 make_profile
 make_stick
-mcopy -i "$stick" "$WORK/marker" ::dumbfw-hci-trace
 run phones $with_profile
-want 'dumbfw: bluetooth: trace on' "$log"
+# On, off and on, and on again after bluetooth was off.
+[ "$(grep -c 'dumbfw: bluetooth: trace on' "$log")" = 3 ] || bad "the trace did not come back"
 want 'dumbfw: slots: bt2 active' "$log"
 saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
 no_names

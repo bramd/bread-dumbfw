@@ -722,7 +722,6 @@ fn main() {
     let mut input = input::Input::open(home_known);
     let (mut log_saved, mut installed) = (false, None);
     if have_stick {
-        stick::trace_if_asked();
         installed = install::emmc_job(model);
         log_saved = stick::save_log("boot");
         stick::unmount();

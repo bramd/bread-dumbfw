@@ -1,9 +1,10 @@
-//! Every HCI packet of the session, in btsnoop form (Linux monitor), for the stick. What is
+//! Every HCI packet while the trace is on, in btsnoop form (Linux monitor), for the stick. What is
 //! typed or read stays out: data keeps only its headers, except channel signalling. Events not
 //! known to be safe, and commands known to be unsafe, keep only their headers. Keys, PINs, passkeys and
 //! names are blanked; device addresses become 01:00:00:00:00:00, 02:….
 
 use crate::bluez::{half as h16, READ_ADDRESS};
+use crate::say;
 use std::fs::File;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,17 +13,15 @@ use std::sync::Mutex;
 struct Trace {
     data: Vec<u8>,
     addresses: Vec<[u8; 6]>,
-    full: bool,
 }
 
 static TRACE: Mutex<Trace> = Mutex::new(Trace::new());
-/// `MARKER` was on the stick: the monitor socket is opened and every packet traced.
+/// As the settings have it, until full. Never saved, so off after each start.
 static TRACING: AtomicBool = AtomicBool::new(false);
-/// On the stick at boot, or when it goes in later: the trace from then on, until switched off.
-pub const MARKER: &str = "dumbfw-hci-trace";
 
-pub fn start() {
-    TRACING.store(true, Ordering::Relaxed);
+/// On again, the trace goes on where it stopped.
+pub fn toggle() {
+    TRACING.fetch_not(Ordering::Relaxed);
 }
 
 pub fn tracing() -> bool {
@@ -36,7 +35,10 @@ const BTSNOOP_EPOCH: u64 = 0x00dc_ddb3_0f2f_8000;
 const ADDRESSES_MAX: usize = 200;
 
 pub(crate) fn record(opcode: u16, device: u16, p: &[u8], at: u64) {
-    TRACE.lock().unwrap_or_else(|e| e.into_inner()).add(opcode, device, p, at);
+    let fits = TRACE.lock().unwrap_or_else(|e| e.into_inner()).add(opcode, device, p, at);
+    if !fits && TRACING.swap(false, Ordering::Relaxed) {
+        say("bluetooth: trace full");
+    }
 }
 
 /// Writes the trace so far to `path`, if there is one.
@@ -83,7 +85,7 @@ const SAFE_EVENTS: [u8; 20] = [0x05, 0x06, 0x08, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0
 
 impl Trace {
     const fn new() -> Trace {
-        Trace { data: Vec::new(), addresses: Vec::new(), full: false }
+        Trace { data: Vec::new(), addresses: Vec::new() }
     }
 
     /// How much of a packet may be kept, with its secrets blanked.
@@ -150,16 +152,16 @@ impl Trace {
         keep
     }
 
-    fn add(&mut self, opcode: u16, device: u16, packet: &[u8], at: u64) {
-        if !(2..=5).contains(&opcode) || packet.is_empty() || self.full {
-            return;
+    /// Returns false when it is full.
+    fn add(&mut self, opcode: u16, device: u16, packet: &[u8], at: u64) -> bool {
+        if !(2..=5).contains(&opcode) || packet.is_empty() {
+            return true;
         }
         let mut p = packet.to_vec();
         let keep = self.scrub(opcode, &mut p);
         p.truncate(keep);
         if self.data.len() + p.len() + 24 > TRACE_MAX {
-            self.full = true;
-            return;
+            return false;
         }
         let flags = (((device as u32) << 16) | opcode as u32).to_be_bytes();
         let time = (BTSNOOP_EPOCH + at).to_be_bytes();
@@ -167,6 +169,7 @@ impl Trace {
         for part in [&whole[..], &kept[..], &flags[..], &[0; 4][..], &time[..], &p[..]] {
             self.data.extend_from_slice(part);
         }
+        true
     }
 }
 
@@ -312,20 +315,6 @@ mod tests {
     }
 
     #[test]
-    fn the_trace_stops_when_full() {
-        let mut t = Trace::new();
-        let signal = acl(1, &vec![0; 1000]);
-        while !t.full {
-            t.add(5, 0, &signal, 0);
-        }
-        assert!(t.data.len() <= TRACE_MAX);
-        // Nor one that would still fit: no gap in the trace.
-        let len = t.data.len();
-        t.add(3, 0, &[0x05, 4, 0, 1, 0, 0x13], 0);
-        assert_eq!(t.data.len(), len);
-    }
-
-    #[test]
     fn a_crowd_of_devices_leaves_no_address() {
         let mut t = Trace::new();
         let asks = |n: u16| [&[0x04, 10, n as u8, (n >> 8) as u8][..], &[0x77; 4], &[0, 0, 0, 1]].concat();
@@ -340,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn written_with_its_header_once_there_is_something() {
+    fn written_with_its_header_once_there_is_something_and_off_when_full() {
         let path = std::env::temp_dir().join(format!("dumbfw-btsnoop-{}", std::process::id()));
         let path = path.to_str().unwrap();
         write(path).unwrap();
@@ -351,5 +340,11 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(file.starts_with(HEADER));
         assert!(file.ends_with(&[0x05, 4, 0, 1, 0, 0x13]));
+        toggle();
+        let signal = acl(1, &[0; 1000]);
+        for _ in 0..TRACE_MAX / signal.len() {
+            record(5, 0, &signal, 0);
+        }
+        assert!(!tracing() && TRACE.lock().unwrap().data.len() <= TRACE_MAX);
     }
 }

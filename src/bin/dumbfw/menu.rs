@@ -10,7 +10,7 @@ struct Entry {
 }
 
 /// Perkins first, as not all models have it.
-static ENTRIES: [Entry; 7] = [
+static ENTRIES: [Entry; 8] = [
     Entry { change: Shared::toggle_perkins, text: |st| st.settings.perkins_text() },
     Entry { change: Shared::toggle_bluetooth, text: Shared::bluetooth_text },
     Entry { change: Shared::next_slot, text: Shared::slot_text },
@@ -18,6 +18,7 @@ static ENTRIES: [Entry; 7] = [
     Entry { change: Shared::toggle_dst, text: |st| st.settings.dst_text() },
     Entry { change: Shared::next_sleep_time, text: |st| st.settings.sleep_text() },
     Entry { change: Shared::next_off_time, text: |st| st.settings.off_text() },
+    Entry { change: Shared::toggle_trace, text: |_| if dumbfw::btsnoop::tracing() { messages::SET_TRACE_ON } else { messages::SET_TRACE_OFF } },
 ];
 
 impl Shared {
@@ -105,6 +106,13 @@ mod tests {
         on_the_line(true);
         route(0);
         thumb(false);
+        assert_shown("bluetooth trace off");
+        for on in [true, false] {
+            route(0);
+            assert_eq!(dumbfw::btsnoop::tracing(), on);
+            assert_shown(if on { "bluetooth trace on" } else { "bluetooth trace off" });
+        }
+        thumb(false);
         assert_shown("power off: 3 h");
         for hours in [4, 0, 1, 2, 3] {
             route(0);
@@ -127,8 +135,8 @@ mod tests {
     #[test]
     fn thumb_keys_go_round_the_settings_of_this_model() {
         let _firmware = testing::firmware();
-        let all = ["perkins on", "no bluetooth yet", "slot: usb", "sound on", "daylight saving off", "sleep: 5 min", "power off: 3 h", "perkins on"];
-        for (has_perkins, mut texts) in [(true, all.to_vec()), (false, [&all[1..7], &all[1..2]].concat())] {
+        let all = ["perkins on", "no bluetooth yet", "slot: usb", "sound on", "daylight saving off", "sleep: 5 min", "power off: 3 h", "bluetooth trace off", "perkins on"];
+        for (has_perkins, mut texts) in [(true, all.to_vec()), (false, [&all[1..8], &all[1..2]].concat())] {
             for forward in [true, false] {
                 on_the_line(has_perkins);
                 route(0);

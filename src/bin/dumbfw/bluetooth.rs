@@ -195,6 +195,11 @@ impl Shared {
         });
     }
 
+    pub(super) fn toggle_trace(&mut self) {
+        dumbfw::btsnoop::toggle();
+        bthid::wake();
+    }
+
     /// As the user asks, and that is saved. USB is in use when it goes off.
     pub(super) fn set_bluetooth(&mut self, on: bool, by: By) {
         let (busy, done, cue) = if on {

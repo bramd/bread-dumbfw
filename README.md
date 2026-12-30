@@ -171,7 +171,6 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 | `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
 | `dumbfw-emmc-install` | at boot from the stick | installs the eMMC boot (below) | deleted once done |
 | `dumbfw-emmc-uninstall` | at boot from the stick | removes it | deleted once done |
-| `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
 1. **Start.** The cells show `starting`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
@@ -275,6 +274,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      45 and 60 minutes and `sleep: never`.
    - `power off: 3 h`: how long after that the reader switches off, 1 to 4 hours or
      `power off: never`.
+   - `bluetooth trace on` or `bluetooth trace off`: records the Bluetooth packets, to look into
+     problems. Then plug in a stick for the file, before the reader goes off. It stops at 8 MB, and
+     is off after each start.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
@@ -603,7 +605,7 @@ interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is qui
     The battery showed no gain either. With only one link sniff would likely work.
   - **The log** says per connection who leads and who called, and what the chip reports of
     the link (mode, packets, QoS, quality, channels), soon after it comes and then hourly.
-  - **The trace**, only with `dumbfw-hci-trace` on the stick: the kernel then copies every
+  - **The trace**, only when it is on in the settings: the kernel then copies every
     packet to a socket that wakes the Bluetooth thread each time, and the chip's report of
     each packet sent wakes it too. The log then also has every channel request and how much
     went in and out per service, and `dumbfw-hci.btsnoop`, written with the log, has every

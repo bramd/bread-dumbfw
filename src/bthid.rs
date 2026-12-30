@@ -318,7 +318,7 @@ struct Session {
     /// Links tuned.
     tuned: Vec<u16>,
     monitor: Option<linklog::Monitor>,
-    monitor_tried: bool,
+    tracing: bool,
     diagnosis: Diagnosis,
     /// Devices whose channels we refuse for a while, from when until when: one we just sent
     /// away, which would come back at once, and one whose key we refused.
@@ -448,7 +448,7 @@ impl Session {
             tuning: bluez::LinkTuning::open(number).map_err(|e| say!("bluetooth: links not tuned: {e}")).ok(),
             tuned: Vec::new(),
             monitor: None,
-            monitor_tried: false,
+            tracing: false,
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
             mgmt_errors: 0,
@@ -473,7 +473,7 @@ impl Session {
     fn run(&mut self, stop: &AtomicBool) -> bool {
         let mut looked = Instant::now();
         while !stop.load(Ordering::Relaxed) {
-            self.trace();
+            self.trace(btsnoop::tracing());
             self.follow();
             self.wait(looked);
             looked = Instant::now();
@@ -847,14 +847,14 @@ impl Session {
 
     /// The monitor socket, and counting the packets sent, wake this thread for every packet:
     /// only for a trace.
-    fn trace(&mut self) {
-        if !self.monitor_tried && btsnoop::tracing() {
-            self.monitor_tried = true;
-            self.monitor = linklog::Monitor::open(self.mgmt.device()).map_err(|e| say!("bluetooth: no monitor: {e}")).ok();
-            say!("bluetooth: trace {}", if self.monitor.is_some() { "on" } else { "failed" });
-            if let Some(Err(e)) = self.links.as_ref().map(|l| l.filter(true)) {
-                say!("bluetooth: packets sent not counted: {e}");
-            }
+    fn trace(&mut self, on: bool) {
+        if std::mem::replace(&mut self.tracing, on) == on {
+            return;
+        }
+        say!("bluetooth: trace {}", if on { "on" } else { "off" });
+        self.monitor = on.then(|| linklog::Monitor::open(self.mgmt.device())).and_then(|m| m.map_err(|e| say!("bluetooth: no monitor: {e}")).ok());
+        if let Some(Err(e)) = self.links.as_ref().map(|l| l.filter(on)) {
+            say!("bluetooth: packets sent not counted: {e}");
         }
     }
 
@@ -980,8 +980,7 @@ impl Session {
         for (handle, label) in up {
             links.ask_link(handle, self.diagnosis.first(handle));
             let sent = self.diagnosis.sent(handle);
-            let data = self.monitor.as_mut().map_or(String::new(), |m| m.counts(handle));
-            let counts = if btsnoop::tracing() { format!(", {sent} packets sent, {data}") } else { String::new() };
+            let counts = self.monitor.as_mut().map_or(String::new(), |m| format!(", {sent} packets sent, {}", m.counts(handle)));
             self.diagnosis.add(label, format!("link {handle}{counts}"));
         }
         links.ask_chip();
