@@ -34,8 +34,8 @@ download() {
 fetch_source() {
     case $1 in
     linux) # From https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc.
-        url=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.164.tar.xz
-        sha=ec336ffa3bea57563b6ef880f7b2c4fa34b1ecb3e99a0fa5c70e2f5091111aa9 ;;
+        url=https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.167.tar.xz
+        sha=94a2885bbe3b5d7aa70936b3682bca0bb8d0012426d88a93bc517ab9cb431c29 ;;
     uboot) # From https://lists.buildroot.org/pipermail/buildroot/2025-January/770299.html.
         url=https://sources.buildroot.net/uboot/u-boot-2025.01.tar.bz2
         sha=cdef7d507c93f1bbd9f015ea9bc21fa074268481405501945abc6f854d5b686f ;;
