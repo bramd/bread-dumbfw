@@ -146,15 +146,15 @@ impl Settings {
     }
 
     pub fn perkins_text(&self) -> Text {
-        if self.disable_perkins { messages::SET_PERKINS_OFF } else { messages::SET_PERKINS_ON }
+        messages::SET_PERKINS.on(!self.disable_perkins)
     }
 
     pub fn sound_text(&self) -> Text {
-        if self.sound { messages::SET_SOUND_ON } else { messages::SET_SOUND_OFF }
+        messages::SET_SOUND.on(self.sound)
     }
 
     pub fn dst_text(&self) -> Text {
-        if self.dst { messages::SET_DST_ON } else { messages::SET_DST_OFF }
+        messages::SET_DST.on(self.dst)
     }
 
     pub fn next_sleep_minutes(&self) -> u32 {
@@ -235,9 +235,9 @@ pub fn load() -> Settings {
             Settings::default()
         }
     };
-    say!("settings: {}", settings.perkins_text().text);
-    say!("settings: bluetooth {}", if settings.bluetooth { "on" } else { "off" });
-    say!("settings: {}", settings.sound_text().text);
+    for text in [settings.perkins_text(), messages::SET_BLUETOOTH.on(settings.bluetooth), settings.sound_text()] {
+        say!("settings: {}", text.plain());
+    }
     say!("settings: sleep after {} min, off {} min later (0 is never)", settings.sleep_minutes, settings.off_minutes);
     say!("settings: local time is the clock {:+} s", settings.utc_offset());
     settings

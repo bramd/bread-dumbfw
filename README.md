@@ -239,11 +239,11 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    **Switch something** with the routing key right above its symbol on the first line.
    A message confirms it, and it is saved in stock's settings; `setting not saved`
    means that it works until the reader restarts.
-   - Sound: `sound on` or `sound off`. Off, the reader makes no sound at all. Volume up held for
+   - Sound: `sound: on` or `sound: off`. Off, the reader makes no sound at all. Volume up held for
      2 s switches it on, volume down off, in both views. The Mantis has no volume buttons.
-   - The keyboard: `perkins on` or `perkins off`. Home with one
+   - The keyboard: `perkins: on` or `perkins: off`. Home with one
      space bar does the same in both views.
-   - Bluetooth: `bluetooth on` or `bluetooth off`. Home with volume up
+   - Bluetooth: `bluetooth: on` or `bluetooth: off`. Home with volume up
      switches it on, Home with volume down off, in both views; on the Mantis Fn + Backspace and Fn + Enter.
      - Off cuts the chip's power, and a Bluetooth slot in use goes to `usb`.
      - On takes 3 s on the BI 40X, with `bluetooth starting` meanwhile. Until it is ready, switching again
@@ -266,13 +266,13 @@ too. The map on a stick goes before the built-in one, so don't start another mod
    **Change the settings** with any routing key once they are open: the cells show the new value
    at once, and it is saved. The thumb keys go through the settings as through the lines, and
    Home goes back to the first line.
-   - `perkins on` or `perkins off`: the braille keyboard. Not on the Mantis.
-   - `bluetooth on` or `bluetooth off`, with `bluetooth starting` or `bluetooth stopping`
+   - `perkins: on` or `perkins: off`: the braille keyboard. Not on the Mantis.
+   - `bluetooth: on` or `bluetooth: off`, with `bluetooth starting` or `bluetooth stopping`
      meanwhile. Off, a slot in use goes to `usb`, and the settings stay open.
    - `slot: bt1` to `slot: bt5` or `slot: usb`: the connection in use. Each press takes the next,
      as volume up does. The settings stay open when it connects.
-   - `sound on` or `sound off`.
-   - `daylight saving on` or `daylight saving off`: on, the clock is an hour later.
+   - `sound: on` or `sound: off`.
+   - `daylight saving: on` or `daylight saving: off`: on, the clock is an hour later.
    - `sleep: 5 min`: when the cells go off. Each press takes the next of 1, 2, 3, 5, 10, 15, 30,
      45 and 60 minutes and `sleep: never`.
    - `power off: 3 h`: how long after that the reader switches off, 1 to 4 hours or
@@ -295,7 +295,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      `pairing stopped`, and the connection from before is back. A long low note says pairing
      has started, and comes back softly every 10 s while it lasts; three falling notes say
      it stopped without a device, also when Bluetooth goes off. With Bluetooth off it only
-     says `bluetooth off`.
+     says `bluetooth: off`.
    - **To empty the active slot, hold Home with command 6 for 2 s**: `bt1: empty`. Its device
      can't connect until it is paired again. Otherwise `bt1 already empty`, or on USB
      `no slot in use`.
