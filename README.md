@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, the settings, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, the settings, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power test | `cargo test`; in QEMU |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
@@ -171,7 +171,6 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 | `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
 | `dumbfw-emmc-install` | at boot from the stick | installs the eMMC boot (below) | deleted once done |
 | `dumbfw-emmc-uninstall` | at boot from the stick | removes it | deleted once done |
-| `dumbfw-sleep-test` | at boot from the stick | tests deep sleep (Design decisions) | deleted |
 | `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
 | `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
@@ -515,12 +514,8 @@ the same stick.
     least every hour, to check the battery and the time to switch off. That clock needn't
     have the right time. Tried on the BI 40X and a BI 20X.
   - The log has the fuel gauge's values before and after. If the kernel doesn't sleep, the
-    firmware tries again an hour later.
-  - **Testing it:** put an empty file `dumbfw-sleep-test` on the stick, start dumbfw with
-    nothing else plugged in and leave the stick in. After 20 s the kernel tries each part of
-    going to sleep, and then sleeps for a minute. The cells show `sleep test ok` or
-    `sleep test failed`. The log is saved before each part, so after a hang it ends with the
-    one that hung. The watchdog doesn't run in deep sleep, so it can't reset the reader then.
+    firmware tries again an hour later. The watchdog doesn't run in deep sleep, so it can't
+    reset a reader that hangs then.
 - **Clock:** the BI 40X keeps the time in a DS1337 on I2C, the other models in the SoC's clock
   (right after a restart on a BI 20X), both as in their stock DTs. The kernel sets its own
   time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock

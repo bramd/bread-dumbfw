@@ -141,8 +141,6 @@ messages! { Group::Job;
     JOB_NOT_ON_THIS_MODEL = "not on this model";
     JOB_OLD_VERSION = "old version started";
     JOB_BOOT_SETUP_FAILED = "boot setup failed";
-    JOB_SLEEP_TEST_OK = "sleep test ok";
-    JOB_SLEEP_TEST_FAILED = "sleep test failed";
     JOB_POWER_TEST_STARTED = "power test started";
     JOB_POWER_TEST_DONE = "power test done";
     JOB_UNPLUG_CHARGER = "unplug charger first";
@@ -161,11 +159,6 @@ messages! { Group::Stay;
     STAY_CHECKING = "checking";
     STAY_UPGRADING = "upgrading";
     STAY_UPGRADED = "upgraded: power off";
-    STAY_TEST_FREEZER = "sleep test: freezer";
-    STAY_TEST_DEVICES = "sleep test: devices";
-    STAY_TEST_PLATFORM = "sleep test: platform";
-    STAY_TEST_CORE = "sleep test: core";
-    STAY_SLEEPING = "sleeping a minute";
     STAY_POWER_TEST_DONE = "power test done";
 }
 

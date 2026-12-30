@@ -1,25 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! The tests that a file on the stick asks for: the power test (its plan is
-//! `dumbfw::power_test`) and that of deep sleep.
+//! The power test, that a file on the stick asks for. Its plan is `dumbfw::power_test`.
 
 use super::*;
 use dumbfw::power_test::{self, PowerTest, Wanted};
-use dumbfw::write_file;
-use shutdown::{enter, gauge_words, suspend};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const POWER: &str = "dumbfw-power-test";
-const DEEP_SLEEP: &str = "dumbfw-sleep-test";
-/// Seconds from being ready to the deep sleep test.
-const DEEP_SLEEP_AFTER: f64 = 20.0;
 
 #[derive(Default)]
-pub(super) struct Tests {
+pub(super) struct Test {
     power: Option<PowerTest>,
     cpu_load: Option<Arc<AtomicBool>>,
-    /// When to try deep sleep, once: infinite until the reader is ready.
-    deep_sleep: Option<f64>,
 }
 
 /// What came of the file that asks for the power test.
@@ -42,25 +34,14 @@ pub(super) fn power_asked(stick: &str, has_power: impl FnOnce() -> bool) -> Opti
     fs::remove_file(&file).map_err(|e| say!("{POWER}: {e}")).ok().map(|()| Asked::Start)
 }
 
-impl Tests {
-    /// Whether the stick asks for deep sleep. The file goes first: a reader that hangs must not
-    /// do it again at the next start.
-    pub(super) fn ask_deep_sleep(&mut self, stick: &str) {
-        let file = format!("{stick}/{DEEP_SLEEP}");
-        let asked = Path::new(&file).exists() && fs::remove_file(&file).map_err(|e| say!("{DEEP_SLEEP}: {e}")).is_ok();
-        self.deep_sleep = asked.then_some(f64::INFINITY);
+impl Test {
+    /// With `half`, it starts at once, with halves of that many seconds.
+    pub(super) fn new(now: f64, half: Option<f64>) -> Test {
+        Test { power: half.map(|half| PowerTest::new(now, half)), cpu_load: None }
     }
 
-    /// With `half`, the power test starts at once, with halves of that many seconds.
-    pub(super) fn ready(&mut self, now: f64, half: Option<f64>) {
-        self.power = half.map(|half| PowerTest::new(now, half));
-        self.deep_sleep = self.deep_sleep.map(|_| now + DEEP_SLEEP_AFTER);
-    }
-
-    pub(super) fn due(&self, now: f64) -> f64 {
-        // Only while ahead: a cable can hold it off, and then any pass looks again.
-        let deep_sleep = self.deep_sleep.filter(|t| *t > now).unwrap_or(f64::INFINITY);
-        self.power.as_ref().map_or(f64::INFINITY, PowerTest::due).min(deep_sleep)
+    pub(super) fn due(&self) -> f64 {
+        self.power.as_ref().map_or(f64::INFINITY, PowerTest::due)
     }
 
     /// Returns what to show.
@@ -137,16 +118,6 @@ impl Tests {
             fw().state.lock().unwrap().activity();
         }
     }
-
-    /// Not with a host's cable.
-    pub(super) fn deep_sleep_due(&self, attached: i32, now: f64) -> bool {
-        attached != 2 && self.deep_sleep.is_some_and(|t| now >= t)
-    }
-
-    pub(super) fn deep_sleep(&mut self, gauge: Option<&Rt9428>) {
-        self.deep_sleep = None;
-        test_deep_sleep(gauge);
-    }
 }
 
 /// Puts the reader in the state for a step of the power test, without saving any setting.
@@ -178,67 +149,6 @@ fn save_log() -> bool {
     stick::mounted(save) == Some(true)
 }
 
-/// What `/sys/power/pm_test` can try, each going further than the one before, and none really
-/// sleeping: the kernel comes back by itself after 5 s.
-/// Without "processors": with only one, that is the same as "platform".
-const TEST_LEVELS: [(&str, Text); 4] = [
-    ("freezer", messages::STAY_TEST_FREEZER),
-    ("devices", messages::STAY_TEST_DEVICES),
-    ("platform", messages::STAY_TEST_PLATFORM),
-    ("core", messages::STAY_TEST_CORE),
-];
-
-fn try_level(level: &str) -> Result<(), String> {
-    write_file("/sys/power/pm_test", level).map_err(|e| e.to_string())?;
-    let result = enter();
-    write_file("/sys/power/pm_test", "none").map_err(|e| e.to_string())?;
-    result.map(|_| ())
-}
-
-/// Each part of going to sleep by itself, and then a minute for real. The log is
-/// saved before each, to show where the reader hung.
-fn test_deep_sleep(gauge: Option<&Rt9428>) {
-    let save = |title: &str| {
-        for _ in 0..100 {
-            feed_watchdog();
-            if stick::mounted(|| stick::save_log(title)).is_some() {
-                return;
-            }
-            msleep(100);
-        }
-        say("deep sleep test: no usb to save the log on");
-    };
-    if !bluetooth::off_for_sleep() {
-        return notice(messages::JOB_SLEEP_TEST_FAILED);
-    }
-    for (level, text) in TEST_LEVELS {
-        notice(text);
-        save(&format!("before sleep test {level}"));
-        feed_watchdog();
-        let result = try_level(level);
-        say!("deep sleep test: {level}: {result:?}");
-        if result.is_err() {
-            save("after the sleep test");
-            return notice(messages::JOB_SLEEP_TEST_FAILED);
-        }
-    }
-    notice(messages::STAY_SLEEPING);
-    save("before sleeping");
-    fw().state.lock().unwrap().cells_off();
-    say!("deep sleep test: gauge {}", gauge_words(gauge));
-    feed_watchdog();
-    let slept = suspend(60);
-    feed_watchdog();
-    say!("deep sleep test: gauge {}, slept {slept:?}", gauge_words(gauge));
-    {
-        let mut st = fw().state.lock().unwrap();
-        st.sleep.back(now());
-        st.shown = None;
-    }
-    save("after the sleep test");
-    notice(if slept.is_ok() { messages::JOB_SLEEP_TEST_OK } else { messages::JOB_SLEEP_TEST_FAILED });
-}
-
 #[cfg(test)]
 mod tests {
     use super::testing::{firmware, state};
@@ -266,40 +176,21 @@ mod tests {
     }
 
     #[test]
-    fn a_file_asks_for_deep_sleep_once_the_reader_is_ready() {
-        let stick = stick("deep-sleep");
-        let mut tests = Tests::default();
-        tests.ask_deep_sleep(&stick);
-        tests.ready(10.0, None);
-        assert!(!tests.deep_sleep_due(0, 1000.0) && tests.due(10.0) == f64::INFINITY);
-        let file = format!("{stick}/{DEEP_SLEEP}");
-        fs::write(&file, "").unwrap();
-        tests.ask_deep_sleep(&stick);
-        assert!(!Path::new(&file).exists() && !tests.deep_sleep_due(0, 1000.0));
-        tests.ready(10.0, None);
-        assert_eq!(tests.due(10.0), 30.0);
-        assert!(!tests.deep_sleep_due(0, 29.0) && tests.deep_sleep_due(0, 30.0));
-        // Held off by a host's cable, without waking for it all the time.
-        assert!(!tests.deep_sleep_due(2, 30.0) && tests.due(30.0) == f64::INFINITY);
-        fs::remove_dir_all(&stick).unwrap();
-    }
-
-    #[test]
     fn the_power_test_starts_with_the_cells_on_and_keeps_them_on() {
         let _firmware = firmware();
-        let mut tests = Tests::default();
-        assert_eq!((tests.label(), tests.sample(|| panic!("no test"))), ("off", false));
-        assert_eq!(tests.start_power(Asked::UnplugFirst), messages::JOB_UNPLUG_CHARGER);
-        assert_eq!(tests.label(), "off");
+        let mut test = Test::default();
+        assert_eq!((test.label(), test.due(), test.sample(|| panic!("no test"))), ("off", f64::INFINITY, false));
+        assert_eq!(test.start_power(Asked::UnplugFirst), messages::JOB_UNPLUG_CHARGER);
+        assert_eq!(test.label(), "off");
         state().sleep.turn_off(now());
-        assert_eq!(tests.start_power(Asked::Start), messages::JOB_POWER_TEST_STARTED);
-        assert_eq!((tests.label(), tests.switching(), state().sleep.asleep()), ("warmup", false, false));
+        assert_eq!(test.start_power(Asked::Start), messages::JOB_POWER_TEST_STARTED);
+        assert_eq!((test.label(), test.switching(), state().sleep.asleep()), ("warmup", false, false));
         // The sleep timeout has passed.
         state().sleep = Sleep::new(Some(60.0), None, now() - 100.0);
-        Tests::default().keep_awake();
+        Test::default().keep_awake();
         assert!(state().sleep.due(now()));
         state().sleep = Sleep::new(Some(60.0), None, now() - 100.0);
-        tests.keep_awake();
+        test.keep_awake();
         assert!(!state().sleep.due(now()));
     }
 
@@ -316,18 +207,17 @@ mod tests {
     fn starting_again_stops_the_load_of_the_test_before() {
         let _firmware = firmware();
         let stop = Arc::new(AtomicBool::new(false));
-        let mut tests = Tests { cpu_load: Some(stop.clone()), ..Tests::default() };
-        tests.start_power(Asked::Start);
-        assert!(stop.load(Ordering::Relaxed) && tests.cpu_load.is_none());
+        let mut test = Test { cpu_load: Some(stop.clone()), ..Test::default() };
+        test.start_power(Asked::Start);
+        assert!(stop.load(Ordering::Relaxed) && test.cpu_load.is_none());
     }
 
     #[test]
     fn samples_after_the_warm_up() {
-        let mut tests = Tests::default();
-        tests.ready(now() - 1000.0, Some(power_test::HALF));
-        assert!(tests.sample(|| panic!("in the warm-up")), "over after 900 s");
-        tests.power.as_mut().unwrap().next(now());
-        assert!(!tests.sample(|| Some(0xc250)));
-        assert_eq!(tests.power.unwrap().volts(), "c250");
+        let mut test = Test::new(now() - 1000.0, Some(power_test::HALF));
+        assert!(test.sample(|| panic!("in the warm-up")), "over after 900 s");
+        test.power.as_mut().unwrap().next(now());
+        assert!(!test.sample(|| Some(0xc250)));
+        assert_eq!(test.power.unwrap().volts(), "c250");
     }
 }

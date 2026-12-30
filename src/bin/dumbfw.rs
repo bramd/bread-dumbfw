@@ -722,10 +722,8 @@ fn main() {
         }
     };
     let mut input = input::Input::open(home_known);
-    let mut tests = measure::Tests::default();
     let (mut log_saved, mut installed) = (false, None);
     if have_stick {
-        tests.ask_deep_sleep(STICK);
         stick::trace_if_asked();
         installed = install::emmc_job(model);
         log_saved = stick::save_log("boot");
@@ -744,7 +742,7 @@ fn main() {
     }
     say!("boot: {}", dumbfw::boot_stats());
     // --power-test SECONDS is for the VM test: starts it at once, with halves that long.
-    tests.ready(now(), arg("--power-test").and_then(|s| s.parse().ok()));
+    let mut test = measure::Test::new(now(), arg("--power-test").and_then(|s| s.parse().ok()));
     if is_reader {
         slots::load();
         bluetooth::set_up(model.is_bi40x());
@@ -808,7 +806,7 @@ fn main() {
         };
         let battery_due = battery.due();
         let tick_due = if ticks { next_tick } else { f64::INFINITY };
-        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, tests.due(now())].into_iter().fold(f64::INFINITY, f64::min);
+        let next = [next_minute, next_house, tick_due, state_due, keys.due(), cable.due(), battery_due, test.due()].into_iter().fold(f64::INFINITY, f64::min);
         unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, wait_ms(next - now(), busy)) };
         let timed = now() >= next;
         let woken = p[0].revents & libc::POLLIN != 0;
@@ -934,7 +932,7 @@ fn main() {
             later_stick.beat();
         }
         if let Some((saved, asked)) = later_stick.save_log(|| measure::power_asked(STICK, || battery.has_power())) {
-            notice(asked.map_or(stick::log_message(saved), |a| tests.start_power(a)));
+            notice(asked.map_or(stick::log_message(saved), |a| test.start_power(a)));
         }
         // Battery and charger: each minute, when the status line that has them appears, on the
         // interrupts, for the charger's report, and again soon when the battery seems empty.
@@ -951,11 +949,11 @@ fn main() {
             beep(cue);
         }
         settling = (connected && !usb_link.up) || usb_link.waiting() || charger_cue.waiting();
-        let step_over = tests.sample(|| battery.voltage());
+        let step_over = test.sample(|| battery.voltage());
         // Raw gauge words for measuring drain without a meter: 0x04 in 1/256 %, 0x02 the cell
         // voltage. Each minute and when the state changes, or one per step while the power test
         // switches a load.
-        let switching = tests.switching();
+        let switching = test.switching();
         let state = {
             let st = fw().state.lock().unwrap();
             let bt_host = (0..hosts::SLOTS).any(|n| st.hosts.connected(Target::Slot(n)));
@@ -964,7 +962,7 @@ fn main() {
         let state_changed = last_state.replace(state) != Some(state);
         if let Some(gauge) = battery.gauge.as_ref().filter(|_| step_over || (minute || state_changed) && !switching) {
             let (asleep, bt, bt_host, pairing, attach, power) = state;
-            let label = tests.label();
+            let label = test.label();
             // scripts/drain.py reads these lines: keep the words first and the state as key=value.
             let word = |w: Option<u16>| w.map_or("----".into(), |v| format!("{v:04x}"));
             say!(
@@ -976,9 +974,9 @@ fn main() {
             say(&wakeups.report(now()));
         }
         if step_over {
-            tests.next(battery.last_power, model.sound);
+            test.next(battery.last_power, model.sound);
         }
-        tests.keep_awake();
+        test.keep_awake();
         {
             let mut st = fw().state.lock().unwrap();
             if !st.sleep.asleep() {
@@ -992,15 +990,10 @@ fn main() {
                 let st = fw().state.lock().unwrap();
                 (st.sleep.deep_due(now()), st.bluetooth.busy.is_some())
             };
-            let test = tests.deep_sleep_due(cable.attached, now());
-            if !busy && !settling && (test || due && cable.attached == 0 && !dumbfw::any_usb_disk()) {
+            if due && !busy && !settling && cable.attached == 0 && !dumbfw::any_usb_disk() {
                 // Closed, or the kernel keeps asking it for keys; opened again right after.
                 input.close_keypad(&mut keys, &mut Real);
-                if test {
-                    tests.deep_sleep(battery.gauge.as_ref());
-                } else {
-                    shutdown::deep_sleep(battery.gauge.as_ref());
-                }
+                shutdown::deep_sleep(battery.gauge.as_ref());
                 next_house = 0.0;
                 continue;
             }

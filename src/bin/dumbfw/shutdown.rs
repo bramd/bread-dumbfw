@@ -86,7 +86,7 @@ fn sleep_for(off_in: Option<f64>) -> u32 {
 
 /// Returns after waking, with the seconds slept. No time slept is an error: the kernel also
 /// says it worked when it found a clock still running and didn't sleep.
-pub(super) fn suspend(seconds: u32) -> Result<f64, String> {
+fn suspend(seconds: u32) -> Result<f64, String> {
     // USB's wake-up needs its own clock on, and then the kernel doesn't sleep.
     for udc in fs::read_dir("/sys/class/udc").into_iter().flatten().flatten() {
         write_file(&format!("{}/device/power/wakeup", udc.path().display()), "disabled").map_err(|e| format!("USB wake-up: {e}"))?;
@@ -104,14 +104,14 @@ pub(super) fn suspend(seconds: u32) -> Result<f64, String> {
 }
 
 /// Seconds the reader slept, as the clock counts them: whole ones.
-pub(super) fn enter() -> Result<f64, String> {
+fn enter() -> Result<f64, String> {
     let (with_sleep, without) = (now(), Instant::now());
     write_file("/sys/power/state", "mem").map_err(|e| e.to_string())?;
     Ok((now() - with_sleep - without.elapsed().as_secs_f64()).round())
 }
 
 /// Voltage and charge as the gauge has them, to measure what the sleep took.
-pub(super) fn gauge_words(gauge: Option<&Rt9428>) -> String {
+fn gauge_words(gauge: Option<&Rt9428>) -> String {
     format!("{:04x?}", gauge.map(|g| [g.voltage(), g.charge()].map(|w| w.unwrap_or(0))).unwrap_or_default())
 }
 
