@@ -144,7 +144,7 @@ features "$profile" | grep -q needs_recovery || bad "test partition is not dirty
 before=$(sha256sum <"$profile")
 make_stick
 run '' $with_profile
-want 'settings: perkins off' "$saved"
+want 'settings: perkins: off' "$saved"
 want 'dumbfw: usb: the host speaks the humanware protocol' "$log"
 want 'dumbfw: usb: VoiceOver on iOS' "$log"
 want 'dumbfw: usb: the host speaks the standard protocol' "$log"
@@ -392,7 +392,7 @@ done
 want '^\[.*cpu load: [0-9.]+% of the CPU was free' "$saved"
 want '^\[.*wakeups/s over .*switches=' "$saved"
 want '^\[.*power test: done' "$saved"
-want 'settings: perkins on' "$saved"
+want 'settings: perkins: on' "$saved"
 want 'dumbfw: shown: power test done' "$log"
 switched_off
 [ "$(grep -c 'dumbfw: cells: asleep' "$log")" -ge 10 ] || bad "the cells were not switched"

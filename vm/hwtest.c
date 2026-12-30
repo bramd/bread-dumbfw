@@ -178,7 +178,7 @@ static void deep_sleep_test(int buttons)
     check(!cells_off(), "awake: the cells are on", NULL);
     check_logs("bluetooth: on after", 30000, "awake: bluetooth is back");
     tap(SOUND_KEY, 50);
-    check_says("sound off", 3000);
+    check_says("sound: off", 3000);
     button_is(buttons, KEY_POWER, 1);
     button_is(buttons, KEY_POWER, 0);
     check_logs("cells: asleep", 3000, "power turns the cells off");

@@ -26,7 +26,7 @@ pub enum Group {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Text {
     pub group: Group,
-    /// With `{slot}`, `{device}` and `{number}` still to fill in.
+    /// With `{slot}`, `{device}`, `{number}` and `{on}` still to fill in.
     pub text: &'static str,
     number: u32,
 }
@@ -36,13 +36,18 @@ impl Text {
         Text { number, ..self }
     }
 
+    pub fn on(self, on: bool) -> Text {
+        self.with(on as u32)
+    }
+
     /// Without a slot or device in it.
     pub fn plain(&self) -> String {
         self.fill("", "")
     }
 
     pub fn fill(&self, slot: &str, device: &str) -> String {
-        self.text.replace("{number}", &self.number.to_string()).replace("{slot}", slot).replace("{device}", device)
+        let on = if self.number == 0 { "off" } else { "on" };
+        self.text.replace("{on}", on).replace("{number}", &self.number.to_string()).replace("{slot}", slot).replace("{device}", device)
     }
 }
 
@@ -55,6 +60,7 @@ const fn length(text: &str) -> usize {
             n += match text[i + 1] {
                 b's' => "bt1".len(),
                 b'n' => "99".len(),
+                b'o' => "off".len(),
                 _ => 0,
             };
             while text[i] != b'}' {
@@ -96,12 +102,9 @@ messages! { Group::Conn;
 }
 
 messages! { Group::Set;
-    SET_SOUND_ON = "sound on";
-    SET_SOUND_OFF = "sound off";
-    SET_PERKINS_ON = "perkins on";
-    SET_PERKINS_OFF = "perkins off";
-    SET_DST_ON = "daylight saving on";
-    SET_DST_OFF = "daylight saving off";
+    SET_SOUND = "sound: {on}";
+    SET_PERKINS = "perkins: {on}";
+    SET_DST = "daylight saving: {on}";
     SET_CANCELED = "canceled";
     SET_SLEEP = "sleep: {number} min";
     SET_SLEEP_NEVER = "sleep: never";
@@ -109,8 +112,7 @@ messages! { Group::Set;
     SET_POWER_OFF_NEVER = "power off: never";
     SET_SLOT = "slot: bt{number}";
     SET_SLOT_USB = "slot: usb";
-    SET_BLUETOOTH_ON = "bluetooth on";
-    SET_BLUETOOTH_OFF = "bluetooth off";
+    SET_BLUETOOTH = "bluetooth: {on}";
     SET_BLUETOOTH_STARTING = "bluetooth starting";
     SET_BLUETOOTH_STOPPING = "bluetooth stopping";
     SET_BLUETOOTH_BUSY = "bluetooth busy";
@@ -250,12 +252,12 @@ mod tests {
         texts.iter().fold(None, |there: Option<Message>, t| Message::notice(there.as_ref(), t.group, t.fill("bt1", "phone"), 0.0).or(there)).unwrap()
     }
 
-    const ONE_OF_EACH: [Text; 5] = [CONN_DEVICE, SET_SOUND_ON, POWER_CHARGER_CONNECTED, SAVE_LOG_SAVED, JOB_INSTALLED];
+    const ONE_OF_EACH: [Text; 5] = [CONN_DEVICE, SET_SOUND, POWER_CHARGER_CONNECTED, SAVE_LOG_SAVED, JOB_INSTALLED];
 
     #[test]
     fn a_message_replaces_its_own_group_and_goes_before_the_others() {
         let all = |m: Message| m.texts.into_iter().map(|t| t.1).collect::<Vec<_>>();
-        assert_eq!(all(shown(&ONE_OF_EACH)), ["installed", "log saved", "charger connected", "sound on", "bt1: phone"]);
+        assert_eq!(all(shown(&ONE_OF_EACH)), ["installed", "log saved", "charger connected", "sound: off", "bt1: phone"]);
         for text in ONE_OF_EACH {
             let other = Text { text: "new", ..text };
             let mut want = all(shown(&ONE_OF_EACH));
@@ -290,8 +292,8 @@ mod tests {
     #[test]
     fn details_and_messages_replace_each_other() {
         let details = Message::details(&["fact".into()], 0.0);
-        let m = Message::notice(Some(&details), Group::Set, "sound on".into(), 1.0).unwrap();
-        assert_eq!((m.pages.concat(), m.until()), ("sound on".into(), 4.0));
+        let m = Message::notice(Some(&details), Group::Set, "sound: on".into(), 1.0).unwrap();
+        assert_eq!((m.pages.concat(), m.until()), ("sound: on".into(), 4.0));
     }
 
     #[test]
@@ -305,7 +307,8 @@ mod tests {
     #[test]
     fn a_device_cannot_have_a_slot_filled_in() {
         assert_eq!(CONN_DEVICE.fill("bt1", "{slot}"), "bt1: {slot}");
-        assert_eq!([CONN_DEVICE, CONN_PAIRED, CONN_USB, SET_SLEEP].map(|t| length(t.text)), [5, 8, 3, 13]);
+        assert_eq!([CONN_DEVICE, CONN_PAIRED, CONN_USB, SET_SLEEP, SET_SOUND].map(|t| length(t.text)), [5, 8, 3, 13, 10]);
+        assert_eq!([true, false].map(|on| SET_SOUND.on(on).plain()), ["sound: on", "sound: off"]);
     }
 
     #[test]
