@@ -14,7 +14,6 @@ const BTPROTO_HCI: libc::c_int = 1;
 
 /// Management commands.
 pub mod op {
-    pub const READ_INFO: u16 = 0x0004;
     pub const SET_POWERED: u16 = 0x0005;
     pub const SET_DISCOVERABLE: u16 = 0x0006;
     pub const SET_CONNECTABLE: u16 = 0x0007;
@@ -42,6 +41,7 @@ pub mod op {
 pub mod ev {
     pub const COMMAND_COMPLETE: u16 = 0x0001;
     pub const COMMAND_STATUS: u16 = 0x0002;
+    pub const INDEX_ADDED: u16 = 0x0004;
     pub const NEW_LINK_KEY: u16 = 0x0009;
     pub const CONNECTED: u16 = 0x000b;
     pub const DISCONNECTED: u16 = 0x000c;
@@ -135,8 +135,9 @@ impl AsRawFd for Mgmt {
 }
 
 impl Mgmt {
-    pub fn open(device: u16) -> io::Result<Mgmt> {
-        Ok(Mgmt { socket: hci_socket(0xffff, 3, 0)?, device, events: VecDeque::new() })
+    pub fn open(device: u16) -> Result<Mgmt, String> {
+        let socket = hci_socket(0xffff, 3, 0).map_err(|e| format!("management socket: {e}"))?;
+        Ok(Mgmt { socket, device, events: VecDeque::new() })
     }
 
     pub fn device(&self) -> u16 {
@@ -144,16 +145,16 @@ impl Mgmt {
     }
 
     /// Waits until the kernel has asked the chip what it is. Before that it refuses commands.
-    pub fn open_ready(device: u16, limit: Duration) -> Result<Mgmt, String> {
-        let mut mgmt = Mgmt::open(device).map_err(|e| format!("management socket: {e}"))?;
+    /// It tells this once, so open this before the chip starts.
+    pub fn wait_added(&mut self, device: u16, limit: Duration) -> Result<(), String> {
+        self.device = device;
         let end = Instant::now() + limit;
-        while let Err(e) = mgmt.command(op::READ_INFO, &[]) {
-            if Instant::now() > end {
-                return Err(format!("hci{device}: {e}"));
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if matches!(self.read(left)?, Some((ev::INDEX_ADDED, _))) {
+                return Ok(());
             }
-            std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(mgmt)
+        Err(format!("hci{device}: not ready in time"))
     }
 
     /// Only what is about our controller, or about all of them.
@@ -594,15 +595,30 @@ pub(crate) mod tests {
         p[..n].to_vec()
     }
 
+    fn tell(theirs: &UnixDatagram, code: u16, device: u16, data: &[u8]) {
+        let mut p: Vec<u8> = [code, device, data.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
+        p.extend(data);
+        theirs.send(&p).unwrap();
+    }
+
+    #[test]
+    fn waits_for_its_own_chip() {
+        let (socket, theirs) = pair();
+        let mut mgmt = Mgmt { socket, device: 0xffff, events: VecDeque::new() };
+        let mut wait = || mgmt.wait_added(1, Duration::from_millis(50));
+        tell(&theirs, ev::INDEX_ADDED, 0, &[]);
+        tell(&theirs, ev::CONNECTED, 1, &[7]);
+        assert_eq!(wait(), Err("hci1: not ready in time".into()));
+        tell(&theirs, ev::INDEX_ADDED, 1, &[]);
+        assert_eq!(wait(), Ok(()));
+        assert!(theirs.recv(&mut [0; 64]).is_err(), "asks nothing");
+    }
+
     #[test]
     fn commands_and_events() {
         let (socket, theirs) = pair();
         let mut mgmt = Mgmt { socket, device: 1, events: VecDeque::new() };
-        let tell = |code: u16, device: u16, data: &[u8]| {
-            let mut p: Vec<u8> = [code, device, data.len() as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
-            p.extend(data);
-            theirs.send(&p).unwrap();
-        };
+        let tell = |code, device, data: &[u8]| tell(&theirs, code, device, data);
         tell(ev::CONNECTED, 1, &[7]);
         tell(ev::COMMAND_COMPLETE, 2, &[5, 0, 0, 9]); // another chip's
         tell(ev::COMMAND_COMPLETE, 1, &[0x14, 0, 2]); // of a disconnect before

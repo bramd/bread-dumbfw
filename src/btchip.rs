@@ -100,9 +100,10 @@ impl Chip {
     }
 
     fn try_start(&mut self) -> Result<(), String> {
+        let mut mgmt = Mgmt::open(0xffff)?; // no chip yet
         let number = self.chip.start()?;
         self.hci = Some(number);
-        let mut mgmt = Mgmt::open_ready(number, Duration::from_secs(10))?;
+        mgmt.wait_added(number, Duration::from_secs(10))?;
         // The kernel writes these itself whenever it sets page scan, at each power-on too,
         // so they need no setting again.
         match mgmt.command(op::SET_DEF_SYSTEM_CONFIG, &bluez::page_scan_config()) {
@@ -126,7 +127,7 @@ impl Chip {
     /// Off as if it never was on: links end properly, then the chip loses its power and firmware.
     pub fn stop(&mut self) -> Result<(), String> {
         if let Some(number) = self.hci {
-            let off = Mgmt::open(number).map_err(|e| e.to_string()).and_then(|mut mgmt| mgmt.command(op::SET_POWERED, &[0]));
+            let off = Mgmt::open(number).and_then(|mut mgmt| mgmt.command(op::SET_POWERED, &[0]));
             if let Err(e) = off {
                 say!("bluetooth: off: {e}");
             }
@@ -149,24 +150,25 @@ impl Chip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU8;
 
     #[test]
     fn a_failed_start_gives_the_chip_back() {
-        struct Fake(std::sync::Arc<std::sync::Mutex<String>>);
+        struct Fake(std::sync::Arc<AtomicU8>);
         impl Module for Fake {
             fn start(&mut self) -> Result<u16, String> {
-                self.0.lock().unwrap().push('s');
                 Err("no answer".into())
             }
             fn release(&mut self) {
-                self.0.lock().unwrap().push('r');
+                self.0.fetch_add(1, Ordering::Relaxed);
             }
         }
         // Without a power line here, so that switching off fails too.
-        let done = std::sync::Arc::default();
-        let mut chip = Chip { chip: Box::new(Fake(std::sync::Arc::clone(&done))), hci: Some(7) };
-        assert_eq!(chip.start(), Err("no answer".into()));
-        assert_eq!((done.lock().unwrap().as_str(), chip.number()), ("srsr", None));
+        // Without Bluetooth in the kernel it fails before the fake is asked.
+        let released = std::sync::Arc::default();
+        let mut chip = Chip { chip: Box::new(Fake(std::sync::Arc::clone(&released))), hci: Some(7) };
+        assert!(chip.start().is_err());
+        assert_eq!((released.load(Ordering::Relaxed), chip.number()), (2, None), "after both attempts");
     }
 
     #[test]
