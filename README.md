@@ -274,7 +274,7 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      45 and 60 minutes and `sleep: never`.
    - `power off: 3 h`: how long after that the reader switches off, 1 to 4 hours or
      `power off: never`.
-   - `bluetooth trace on` or `bluetooth trace off`: records the Bluetooth packets, to look into
+   - `bluetooth trace: on` or `bluetooth trace: off`: records the Bluetooth packets, to look into
      problems. Then plug in a stick for the file, before the reader goes off. It stops at 8 MB, and
      is off after each start.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over

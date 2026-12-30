@@ -559,15 +559,15 @@ static void phone_test(int buttons)
     tap(FIRST_ROUTING_KEY, 50);
     check_says("perkins: off", 2000);
     tap(61, 50);
-    check_says("bluetooth trace off", 2000);
+    check_says("bluetooth trace: off", 2000);
     lseek(log, 0, SEEK_END);
     tap(FIRST_ROUTING_KEY, 50);
-    check_says("bluetooth trace on", 2000);
+    check_says("bluetooth trace: on", 2000);
     check(logs(log, "bluetooth: trace on", 1000), "the trace starts at once", NULL);
     tap(FIRST_ROUTING_KEY, 50);
     check(logs(log, "bluetooth: trace off", 1000), "and stops", NULL);
     tap(FIRST_ROUTING_KEY, 50);
-    check_says("bluetooth trace on", 2000);
+    check_says("bluetooth trace: on", 2000);
     tap(63, 50);
     check_says("perkins: off", 2000);
     tap(63, 50);
