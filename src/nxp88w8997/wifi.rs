@@ -2,7 +2,7 @@
 //! Has the chip's WiFi half sleep.
 
 use super::firmware::status;
-use super::sdio::{poll, reg, Sdio, CMD_PORT};
+use super::sdio::{poll, reg, Sdio, BUSY, CMD_PORT};
 use std::time::{Duration, Instant};
 
 /// lrdmwl's host_int_enable: data and command port, both ways.
@@ -42,7 +42,7 @@ fn command(sdio: &mut dyn Sdio) -> Result<u16, String> {
     loop {
         // The length tells, not the status bit, which can be missed.
         let mut seen = 0u8;
-        let waited = poll("answer", Duration::from_secs(2).saturating_sub(begin.elapsed()), || {
+        let waited = poll("answer", Duration::from_secs(2).saturating_sub(begin.elapsed()), BUSY, || {
             seen |= sdio.read(reg::INT_STATUS)?;
             let len = u16::from_le_bytes([sdio.read(reg::CMD_LEN_0)?, sdio.read(reg::CMD_LEN_1)?]) as usize;
             Ok((len > 0).then_some(len))
