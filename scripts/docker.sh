@@ -17,4 +17,7 @@ $container build --progress quiet -t dumbfw-build - <"$here/Dockerfile" >/dev/nu
 # Each checkout has its own Cargo target folder: Cargo goes by file dates, and would take
 # the program of another checkout for up to date.
 checkout=$(printf %s "$here" | cksum | cut -d ' ' -f 1)
-exec $container run --rm -e "CHECKOUT=$checkout" -v "$here:/src" -v dumbfw-work:/work -w /src dumbfw-build make "${@:-all}"
+# One build or VM test run at a time, as they share files in the volume. check does not.
+run='exec make "$@"'
+[ "$*" = check ] || run='exec 9>/work/lock; flock -n 9 || { echo "waiting for another build"; flock 9; }; '$run
+exec $container run --rm -e "CHECKOUT=$checkout" -v "$here:/src" -v dumbfw-work:/work -w /src dumbfw-build sh -c "$run" sh "${@:-all}"
