@@ -19,7 +19,7 @@ fix_hci_h5() {
     [ "$(grep 'msleep(' "$f")" = "$(printf '\tmsleep(250);')" ] || { echo "hci_h5 patch did not apply" >&2; return 1; }
     f=$1/drivers/bluetooth/hci_serdev.c
     grep -q 'dumbfw' "$f" ||
-        sed -i '/^void hci_uart_unregister_device/,/^}/s|^\t\tserdev_device_close(hu->serdev);|\t\tserdev_device_write_flush(hu->serdev); /* dumbfw */\n&|' "$f"
+        sed -i '/^void hci_uart_unregister_device/,/^}/s|^\t\tserdev_device_close(hu->serdev);|\t\tserdev_device_write_flush(hu->serdev), serdev_device_close(hu->serdev); /* dumbfw */|' "$f"
     [ "$(grep -c dumbfw "$f")" = 1 ] || { echo "hci_serdev patch did not apply" >&2; return 1; }
 }
 
