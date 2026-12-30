@@ -8,7 +8,7 @@ use crate::hci;
 use crate::uart::{self, Tty, Uart as _};
 use crate::{msleep, say, sys};
 use firmware::Image;
-use sdio::{poll, reg, Radio, Sdio as _};
+use sdio::{reg, Radio, Sdio as _};
 use std::time::{Duration, Instant};
 
 pub mod firmware;
@@ -55,10 +55,8 @@ impl Module for Nxp88w8997 {
         set_power(true)?;
         let mut sdio = Radio::open().map_err(|e| format!("/dev/radio: {e}"))?;
         bind_sdio(true);
-        poll("no chip on sdio", Duration::from_secs(2), || match sdio.read(reg::CARD_STATUS) {
-            Err(e) if e.raw_os_error() == Some(libc::ENODEV) => Ok(None),
-            r => r.map(Some),
-        })?;
+        // Waits until the kernel has found the chip.
+        sdio.read(reg::CARD_STATUS).map_err(|e| format!("no chip on sdio: {e}"))?;
         let loaded = firmware::load(&mut sdio, &image)?;
         say!("bluetooth: firmware runs, {loaded:?}");
         let late = hci::reset(&mut self.uart, Duration::from_secs(3)).map_err(|e| format!("firmware runs, but bluetooth: {e}"))?;
