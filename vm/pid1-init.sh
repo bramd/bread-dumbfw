@@ -38,11 +38,6 @@ hardware=$(grep -oE 'deep-sleep|charging' /proc/cmdline) && {
     while ! grep -q dumbfw-wake /proc/bus/input/devices; do sleep 1; done
     exec /usr/sbin/dumbfw --sleep 5 --off 7200
 }
-# The power test on its own: no host, and it ends by switching off.
-if grep -q -- --power-test /proc/cmdline; then
-    /usr/bin/hidtest --keys-only &
-    exec /usr/sbin/dumbfw "$@"
-fi
 mode=$(grep -oE 'switches|failures|saving|slots|phones|hang|no-usb' /proc/cmdline) && {
     /usr/bin/hidtest --hold-exit --$mode &
     exec /usr/sbin/dumbfw

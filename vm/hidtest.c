@@ -558,6 +558,18 @@ static void phone_test(int buttons)
     check_says("open settings", 2000);
     tap(FIRST_ROUTING_KEY, 50);
     check_says("perkins: off", 2000);
+    tap(61, 50);
+    check_says("bluetooth trace: off", 2000);
+    lseek(log, 0, SEEK_END);
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("bluetooth trace: on", 2000);
+    check(logs(log, "bluetooth: trace on", 1000), "the trace starts at once", NULL);
+    tap(FIRST_ROUTING_KEY, 50);
+    check(logs(log, "bluetooth: trace off", 1000), "and stops", NULL);
+    tap(FIRST_ROUTING_KEY, 50);
+    check_says("bluetooth trace: on", 2000);
+    tap(63, 50);
+    check_says("perkins: off", 2000);
     tap(63, 50);
     check_says("bluetooth: on", 2000);
     tap(FIRST_ROUTING_KEY, 50);
@@ -1187,8 +1199,6 @@ int main(int argc, char **argv)
     int buttons = make_buttons();
     check(buttons >= 0, "uinput buttons created", strerror(errno));
 
-    while (has_arg(argc, argv, "--keys-only")) /* until the firmware switches off */
-        pause();
     if (has_arg(argc, argv, "--slots")) {
         slots_test(buttons);
         goto done;

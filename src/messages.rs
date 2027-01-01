@@ -17,7 +17,7 @@ pub enum Group {
     Power,
     /// What is written: log, settings, slots.
     Save,
-    /// What came of a job: installing, a test.
+    /// What came of a job: installing, upgrading.
     Job,
     /// Alone, until another of these or what came of the job.
     Stay,
@@ -105,6 +105,7 @@ messages! { Group::Set;
     SET_SOUND = "sound: {on}";
     SET_PERKINS = "perkins: {on}";
     SET_DST = "daylight saving: {on}";
+    SET_TRACE = "bluetooth trace: {on}";
     SET_CANCELED = "canceled";
     SET_SLEEP = "sleep: {number} min";
     SET_SLEEP_NEVER = "sleep: never";
@@ -143,11 +144,6 @@ messages! { Group::Job;
     JOB_NOT_ON_THIS_MODEL = "not on this model";
     JOB_OLD_VERSION = "old version started";
     JOB_BOOT_SETUP_FAILED = "boot setup failed";
-    JOB_SLEEP_TEST_OK = "sleep test ok";
-    JOB_SLEEP_TEST_FAILED = "sleep test failed";
-    JOB_POWER_TEST_STARTED = "power test started";
-    JOB_POWER_TEST_DONE = "power test done";
-    JOB_UNPLUG_CHARGER = "unplug charger first";
 }
 
 messages! { Group::Stay;
@@ -163,12 +159,6 @@ messages! { Group::Stay;
     STAY_CHECKING = "checking";
     STAY_UPGRADING = "upgrading";
     STAY_UPGRADED = "upgraded: power off";
-    STAY_TEST_FREEZER = "sleep test: freezer";
-    STAY_TEST_DEVICES = "sleep test: devices";
-    STAY_TEST_PLATFORM = "sleep test: platform";
-    STAY_TEST_CORE = "sleep test: core";
-    STAY_SLEEPING = "sleeping a minute";
-    STAY_POWER_TEST_DONE = "power test done";
 }
 
 // Not messages: in place of a device's name, and of braille until the host sends any.
