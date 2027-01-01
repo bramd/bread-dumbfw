@@ -238,7 +238,7 @@ impl World {
             tuning: None,
             tuned: Vec::new(),
             monitor: None,
-            monitor_tried: true,
+            tracing: false,
             diagnosis: Diagnosis::default(),
             shunned: Vec::new(),
             mgmt_errors: 0,

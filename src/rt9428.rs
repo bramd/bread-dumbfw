@@ -5,6 +5,7 @@
 //! 0x0a, then set 0x40 and clear 0x20 in 0x0c, at the start and after each signal.
 
 use crate::sys;
+use std::fmt;
 use std::fs::File;
 
 pub struct Rt9428(File);
@@ -22,6 +23,14 @@ impl Rt9428 {
     /// The charge, in 1/256 %.
     pub fn charge(&self) -> Option<u16> {
         sys::i2c_read_word(&self.0, 0x04)
+    }
+}
+
+/// Its raw words, for the log.
+impl fmt::Display for Rt9428 {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let word = |w: Option<u16>| w.map_or("----".into(), |w| format!("{w:04x}"));
+        write!(f, "02={} 04={}", word(self.voltage()), word(self.charge()))
     }
 }
 
@@ -53,6 +62,11 @@ mod tests {
         // Every percent is reached: no steps of two.
         let shown: std::collections::BTreeSet<u8> = (0..=0x5600u16).map(percent).collect();
         assert_eq!(shown.len(), 101);
+    }
+
+    #[test]
+    fn no_words_from_a_gauge_that_does_not_answer() {
+        assert_eq!(Rt9428(File::open("/dev/null").unwrap()).to_string(), "02=---- 04=----");
     }
 
     #[test]

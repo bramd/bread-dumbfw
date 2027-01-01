@@ -159,22 +159,14 @@ impl Battery {
         self.power.filter(|_| self.irq.is_some())
     }
 
-    /// Read now: the last time can be a minute ago.
-    pub(super) fn has_power(&self) -> bool {
-        self.charger.as_ref().and_then(ChargerChip::charge).is_some_and(|c| c.power)
-    }
-
     /// What the charger knows of the cable, as `Tusb320::read` has it.
     pub(super) fn attached(&self) -> i32 {
         self.charger.as_ref().map_or(-1, ChargerChip::attached)
     }
 
-    pub(super) fn voltage(&self) -> Option<u16> {
-        self.gauge.as_ref().and_then(Rt9428::voltage)
-    }
-
     pub(super) fn facts(&self) -> Vec<String> {
-        status::battery_facts(self.gauge.as_ref().and_then(Rt9428::charge).map(rt9428::percent), self.voltage())
+        let gauge = self.gauge.as_ref();
+        status::battery_facts(gauge.and_then(Rt9428::charge).map(rt9428::percent), gauge.and_then(Rt9428::voltage))
     }
 
     pub(super) fn charger_facts(&self) -> Vec<String> {

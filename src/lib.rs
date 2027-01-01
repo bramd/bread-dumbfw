@@ -25,7 +25,6 @@ pub mod model;
 mod nxp88w8997;
 mod rtl8723ds;
 pub mod partition;
-pub mod power_test;
 pub mod rt9428;
 mod sdp;
 pub mod settings;

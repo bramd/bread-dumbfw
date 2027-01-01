@@ -17,7 +17,7 @@ What is here:
 | Part | What it is | Tested |
 |---|---|---|
 | `src/bin/dumbfw.rs` | The firmware: USB HID gadget ↔ cells and keys | BI 40X with NVDA over USB (2026-12-08); end to end in QEMU with BRLTTY |
-| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, the settings, battery, USB-C port, deep sleep and switching off, stick, eMMC, and the power and deep sleep tests | `cargo test`; in QEMU |
+| `src/bin/dumbfw/` | Its parts, a file each: USB, keypad and buttons, connections, Bluetooth, setting the clock, the settings, battery, USB-C port, deep sleep and switching off, stick and eMMC | `cargo test`; in QEMU |
 | `src/testers/keytest.rs` | Key tester image: records every key's scan code and writes the firmware's key map | BI 40X (2026-12-08), BI 20X (2026-12-22); in QEMU with a simulated user and USB stick |
 | `src/uart.rs`, `src/hci.rs`, `src/bluez.rs` | The chip's serial port, Bluetooth HCI commands, and the kernel's Bluetooth stack without BlueZ's daemon | `cargo test` |
 | `src/btchip.rs`, `src/nxp88w8997.rs`, `src/rtl8723ds.rs` | Starting the Bluetooth chip: what all models share, the BI 40X's, and the other models' | `cargo test`; the BI 40X's in QEMU with a simulated chip; BI 40X; BI 20X |
@@ -173,9 +173,6 @@ too. The map on a stick goes before the built-in one, so don't start another mod
 | `boottoprod.cca106dead404bcdbfa2092c5c89ffda` | at boot | HumanWare's own marker: stock only starts a stick that has it, and dumbfw doesn't use one without | kept |
 | `dumbfw-emmc-install` | at boot from the stick | installs the eMMC boot (below) | deleted once done |
 | `dumbfw-emmc-uninstall` | at boot from the stick | removes it | deleted once done |
-| `dumbfw-sleep-test` | at boot from the stick | tests deep sleep (Design decisions) | deleted |
-| `dumbfw-power-test` | stick plugged in later | the power test (Measuring battery drain) | deleted |
-| `dumbfw-hci-trace` | at boot, or plugged in later | the Bluetooth trace, from then until switched off | kept |
 
 1. **Start.** The cells show `starting`, then `log saved` for 3 s: the boot log and `dmesg` are
    in `dumbfw-log.txt`, and the stick can come out. Then the status line appears.
@@ -279,6 +276,9 @@ too. The map on a stick goes before the built-in one, so don't start another mod
      45 and 60 minutes and `sleep: never`.
    - `power off: 3 h`: how long after that the reader switches off, 1 to 4 hours or
      `power off: never`.
+   - `bluetooth trace: on` or `bluetooth trace: off`: records the Bluetooth packets, to look into
+     problems. Then plug in a stick for the file, before the reader goes off. It stops at 8 MB, and
+     is off after each start.
 4. **Choose the connection:** USB or one of five Bluetooth slots. Over
    Bluetooth it works like stock's display.
    - **Home with command 1 to 5** goes to `bt1` to `bt5`, **Home with command 6** to `usb`.
@@ -369,7 +369,7 @@ The reader also stops by itself:
 
 Without a meter, the fuel gauge is the instrument. Once a minute, and when
 the state changes, the firmware logs a line like
-`gauge 02=c740 04=54bf asleep=false bt=Some(true) bt_host=true pairing=false attach=0 power=Some(false) test=off`:
+`gauge 02=c740 04=54bf asleep=false bt=Some(true) bt_host=true pairing=false attach=0 power=Some(false)`:
 the RT9428's raw cell voltage (0x02, 78.125 µV per step) and charge (0x04, 1/256 % per
 step), then the state. The gauge has no current reading (0x16, a MAX17048's CRATE, reads
 `ffff`), so the results are relative drain rates, not milliamps.
@@ -380,53 +380,25 @@ This fits a line to each run of samples in one state, and prints %/h, mV/h and h
 100% to empty per state. Runs under 10 minutes don't count; a state with
 only those is listed apart.
 
+For deep sleep it compares the gauge at each hourly waking, so let the reader sleep for some
+hours, with `power off` set to never or longer than that. Then press power and plug in the
+stick for the log.
+
 **Don't compare states within one session.** The gauge works out the charge from the voltage,
 so the rates change with the battery level by more than most loads do: a test that began and
-ended in the same state gave -86 and -55 mV/h. Use the power test for that. For real
-Bluetooth use, compare normal sessions on battery over the same stretch of charge.
+ended in the same state gave -86 and -55 mV/h. Compare normal sessions on battery over the
+same stretch of charge, without a stick in: an idle one pulled the voltage down by 11 mV,
+twice as much as a busy CPU.
 
 Another line each minute, `wakeups/s`, lists what interrupted the CPU and how often, and the context
 switches. It is exact, so it shows changes too small for the voltage, such as a slower
 timer. The log holds 1 MiB, days of these lines; what comes after that is lost.
 A minute in which Bluetooth came on includes loading the chip's firmware: on the BI 40X about 15,000
 interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
-interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet. The power
-test's voltages leave out the first 10 s after each switch, and with them the loading.
+interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet.
 
-**Power test:** takes 1 hour and 18 minutes, unattended.
-
-1. Put an empty file named `dumbfw-power-test` on the stick.
-2. Charge the reader, then unplug the charger and any PC. Turn Bluetooth off on nearby
-   hosts, or one may connect during the test (`bt_host=true`).
-3. Plug the stick into the USB-A port while the firmware runs. The cells show
-   `power test started`, or `unplug charger first`. Starting deletes the file, so the test
-   runs once.
-4. **Leave the stick in until the reader switches off.** A stick draws power itself: an idle
-   one pulled the voltage down by 11 mV, twice as much as a busy CPU. `drain.py` leaves out
-   the minutes in which it was plugged in or out, but the `whole test` line is then no good
-   for comparing. Without the stick the reader stays on at the end, and keeps the log until
-   the stick comes back.
-
-After 15 minutes for the voltage to settle, the test switches one load at a time off and on
-every minute, 10 times on, and logs the voltage each second. A load pulls the voltage down at
-once, so comparing each minute on with the minutes off around it cancels the battery's decline:
-
-| Minutes | Load | On | Off |
-|---|---|---|---|
-| 21 | `cpu` | kept busy | as usual |
-| 21 | `cells` | awake | asleep |
-| 21 | `bluetooth` | on, without a host | off |
-
-`drain.py` prints per load how far it pulls the voltage down, with the uncertainty and a very
-rough share of what the reader draws. A load that is too small to see is marked as such. The
-last line, `whole test`, is for comparing two builds: start both from the same charge, with
-the same stick.
-
-- The stick gets the log after each load. It also gets `dumbfw-hardware.txt`: the kernel's
-  clocks, power supplies and sound chip parts, to find hardware that is on for nothing.
-- For a first look, stop after about 40 minutes: the CPU comes first, and its step should be
-  the clearest. Holding Home stops the test, by rebooting to stock.
-- No setting is saved. Bluetooth goes back to its setting at the end.
+The former power test and deep sleep test are in
+[cd2c248](https://github.com/bramd/bread-dumbfw/tree/cd2c248).
 
 ## Design decisions
 
@@ -513,12 +485,8 @@ the same stick.
     least every hour, to check the battery and the time to switch off. That clock needn't
     have the right time. Tried on the BI 40X and a BI 20X.
   - The log has the fuel gauge's values before and after. If the kernel doesn't sleep, the
-    firmware tries again an hour later.
-  - **Testing it:** put an empty file `dumbfw-sleep-test` on the stick, start dumbfw with
-    nothing else plugged in and leave the stick in. After 20 s the kernel tries each part of
-    going to sleep, and then sleeps for a minute. The cells show `sleep test ok` or
-    `sleep test failed`. The log is saved before each part, so after a hang it ends with the
-    one that hung. The watchdog doesn't run in deep sleep, so it can't reset the reader then.
+    firmware tries again an hour later. The watchdog doesn't run in deep sleep, so it can't
+    reset a reader that hangs then.
 - **Clock:** the BI 40X keeps the time in a DS1337 on I2C, the other models in the SoC's clock
   (right after a restart on a BI 20X), both as in their stock DTs. The kernel sets its own
   time from it at boot, like stock's, and the firmware shows the kernel's. The hardware clock
@@ -638,7 +606,7 @@ the same stick.
     The battery showed no gain either. With only one link sniff would likely work.
   - **The log** says per connection who leads and who called, and what the chip reports of
     the link (mode, packets, QoS, quality, channels), soon after it comes and then hourly.
-  - **The trace**, only with `dumbfw-hci-trace` on the stick: the kernel then copies every
+  - **The trace**, only when it is on in the settings: the kernel then copies every
     packet to a socket that wakes the Bluetooth thread each time, and the chip's report of
     each packet sent wakes it too. The log then also has every channel request and how much
     went in and out per service, and `dumbfw-hci.btsnoop`, written with the log, has every
