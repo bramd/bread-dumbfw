@@ -4,10 +4,12 @@
 
 use super::*;
 
+/// Seconds before saving, so that going past a few slots writes once.
+const SAVE_WAIT: f64 = 2.0;
+
 impl Shared {
-    /// Soon, so that going past a few slots writes once.
     pub(super) fn save_hosts(&mut self) {
-        self.save_hosts_after(2.0);
+        self.save_hosts_after(SAVE_WAIT);
     }
 
     /// Without Bluetooth there is no choice to save.
@@ -31,7 +33,7 @@ impl Shared {
     fn go_to(&mut self, target: Target, look_after: f64) {
         if self.hosts.active() != target {
             // Once settled: going past slots and back writes nothing.
-            self.save_hosts_after(look_after + 2.0);
+            self.save_hosts_after(look_after + SAVE_WAIT);
         } else {
             // Chosen again: its device is called again, as after a key.
             self.call_host();
@@ -108,16 +110,14 @@ impl Saving {
         self.unsaved
     }
 
-    /// Whether the file has this already: then nothing is left to save.
-    fn unchanged(&mut self, text: &str) -> bool {
-        let same = self.on_disk.as_deref() == Some(text);
-        self.unsaved &= !same;
-        same
+    /// Whether the file has this already.
+    fn unchanged(&self, text: &str) -> bool {
+        self.on_disk.as_deref() == Some(text)
     }
 
-    /// `now`: what it is by now, when that changed meanwhile.
-    fn saved(&mut self, text: String, now: &str) {
-        self.unsaved = text != now;
+    /// `unsaved`: more changed meanwhile.
+    fn saved(&mut self, text: String, unsaved: bool) {
+        self.unsaved = unsaved;
         (self.on_disk, self.failures) = (Some(text), 0);
     }
 
@@ -137,8 +137,12 @@ impl Saving {
 pub(super) fn load() {
     let mut st = fw().state.lock().unwrap();
     match Hosts::load(settings::PART) {
-        Ok(mut hosts) => {
-            st.saving.on_disk = Some(hosts.to_text());
+        Ok((mut hosts, file)) => {
+            // Devices came or went in stock.
+            if hosts.to_text() != file {
+                st.saving.after(now(), SAVE_WAIT);
+            }
+            st.saving.on_disk = Some(file);
             // A slot can't be used with Bluetooth off: USB, as when it goes off later.
             if !st.settings.bluetooth {
                 hosts.select(Target::Usb);
@@ -158,26 +162,27 @@ pub(super) fn save() {
         let mut st = fw().state.lock().unwrap();
         // Back where it was, as after going round with the volume keys: no write at all,
         // which would also replay the journal of a partition stock left unclean.
-        let text = st.hosts.to_text();
-        if st.saving.unchanged(&text) {
+        if !st.hosts.devices_changed() && st.saving.unchanged(&st.hosts.to_text()) {
+            st.saving.unsaved = false;
             return say("slots: unchanged");
         }
     }
-    let mut written = String::new();
+    let mut written = hosts::Unsaved::default();
     let saved = hosts::save(settings::PART, || {
         let mut st = fw().state.lock().unwrap();
         st.saving.on_disk = None;
-        written = st.hosts.to_text();
+        written = st.hosts.take_unsaved();
         written.clone()
     });
     let mut st = fw().state.lock().unwrap();
     match saved {
         Ok(()) => {
-            say!("slots: saved, {}", written.lines().nth(1).unwrap_or_default());
-            let text = st.hosts.to_text();
-            st.saving.saved(written, &text);
+            say!("slots: saved, {}", written.text.lines().nth(1).unwrap_or_default());
+            let unsaved = st.hosts.devices_changed() || st.hosts.to_text() != written.text;
+            st.saving.saved(written.text, unsaved);
         }
         Err(e) => {
+            st.hosts.put_back(written);
             // Again later, and at the latest before a reboot or power-off. Shown once: a
             // message every time would cover the braille and keep the cells awake.
             let wait = st.saving.failed(now());
@@ -205,18 +210,17 @@ mod tests {
         assert!(saving.take_due(13.0) && !saving.take_due(14.0));
         // Until it is written: a reboot meanwhile still saves.
         assert!(saving.unsaved());
-        saving.saved("new".into(), "newer");
+        saving.saved("new".into(), true);
         assert!(saving.unsaved());
-        saving.saved("new".into(), "new");
+        saving.saved("new".into(), false);
         assert!(!saving.unsaved() && !saving.unchanged("other"));
-        saving.after(20.0, 2.0);
-        assert!(saving.unchanged("new") && !saving.unsaved());
+        assert!(saving.unchanged("new"));
     }
 
     #[test]
     fn a_failed_save_comes_again_later() {
         let mut saving = Saving::default();
-        saving.saved("old".into(), "old");
+        saving.saved("old".into(), false);
         let mut waits = Vec::new();
         for _ in 0..6 {
             waits.push(saving.failed(100.0));
@@ -230,7 +234,7 @@ mod tests {
         saving.after(200.0, 2.0);
         saving.failed(200.0);
         assert_eq!(saving.due_at(), 202.0);
-        saving.saved("new".into(), "new");
+        saving.saved("new".into(), false);
         assert_eq!(saving.failed(300.0), 30.0);
     }
 
@@ -257,6 +261,13 @@ mod tests {
         state().saving.on_disk = Some(text);
         save();
         assert!(!state().saving.unsaved());
+        // Not when only stock's files are to change.
+        state().hosts.start_pairing(2, 0.0);
+        assert!(state().hosts.paired("00:00:5E:00:53:01", "PC", 0, dumbfw::bluez::LinkKey { kind: 7, value: [0; 16] }));
+        let text = state().hosts.to_text();
+        state().saving.on_disk = Some(text);
+        save();
+        assert!(state().saving.unsaved() && state().hosts.devices_changed());
     }
 
     #[test]

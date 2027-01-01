@@ -5,9 +5,9 @@
 //! One thread does all of it while the radio is on. It looks at what the firmware wants
 //! (`Reader::wanted`) and brings the kernel there.
 
-use crate::bluez::{self, ev, op, Listener, Mgmt, PSM_SDP};
+use crate::bluez::{self, ev, op, LinkKey, Listener, Mgmt, PSM_SDP};
 use crate::hid::{Protocol, PSM_CONTROL, PSM_INTERRUPT};
-use crate::hosts::{LinkKey, CONNECTIONS};
+use crate::hosts::CONNECTIONS;
 use crate::sdp::{self, Services};
 use crate::{btsnoop, linklog, say, say_seldom, sys};
 #[cfg(not(test))]
@@ -69,6 +69,8 @@ pub struct Wanted {
 
 /// The firmware's side. Devices go by their address, which stays out of the log.
 pub trait Reader: Sync {
+    /// The chip's own address.
+    fn chip(&self, address: &str);
     fn wanted(&self) -> Wanted;
     /// Reports to send, oldest first.
     fn reports(&self) -> Vec<(String, Vec<u8>)>;
@@ -83,7 +85,7 @@ pub trait Reader: Sync {
     fn keep(&self, address: &str) -> u8;
     fn connected(&self, address: &str, connected: bool);
     /// Returns whether it was still wanted.
-    fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool;
+    fn paired(&self, address: &str, name: &str, class: u32, key: LinkKey) -> bool;
     fn named(&self, address: &str, name: &str);
     /// The device ended the pairing.
     fn unplugged(&self, address: &str);
@@ -326,9 +328,9 @@ struct Session {
     /// Errors in a row on the management socket.
     mgmt_errors: u32,
     clients: Vec<Client>,
-    /// From the link's remote name request, before any pairing: only applied to slots once
-    /// the device has shown it has the key.
-    names: Vec<(String, String)>,
+    /// The name and class each connected device told, before any pairing: only applied to slots
+    /// once it has shown it has the key.
+    told: Vec<(String, Vec<u8>)>,
     /// Links to devices we know, from the moment they are made: their setup is ours too.
     known_links: Vec<(u16, String)>,
     /// No accepts until then.
@@ -379,7 +381,7 @@ fn key_params(keys: &[(String, LinkKey)]) -> Vec<u8> {
         v.extend(peer(address));
         v.push(key.kind);
         v.extend(key.value);
-        v.push(key.pin_len);
+        v.push(0); // PIN length: the kernel wants the field, but reports 0 itself
     }
     v
 }
@@ -404,6 +406,7 @@ fn visible_name(product: &str) -> String {
 impl Session {
     fn new(number: u16, product: &str, keyboard: bool, reader: &'static dyn Reader) -> Result<Session, String> {
         let mut mgmt = Mgmt::open(number)?;
+        reader.chip(&bluez::address_text(&mgmt.command(op::READ_INFO, &[])?));
         let listen = |psm, secure| Listener::with(psm, secure).map_err(|e| format!("channel {psm}: {e}"));
         let (sdp, control, interrupt) = (listen(PSM_SDP, false)?, listen(PSM_CONTROL, true)?, listen(PSM_INTERRUPT, true)?);
         let wanted = reader.wanted();
@@ -453,7 +456,7 @@ impl Session {
             shunned: Vec::new(),
             mgmt_errors: 0,
             clients: Vec::new(),
-            names: Vec::new(),
+            told: Vec::new(),
             known_links: Vec::new(),
             accept_pause: Instant::now(),
             keys: wanted.keys,
@@ -1002,6 +1005,10 @@ impl Session {
         }
     }
 
+    fn told_by(&self, address: &str) -> &[u8] {
+        self.told.iter().find(|t| t.0 == address).map_or(&[], |t| &t.1)
+    }
+
     fn event(&mut self, code: u16, data: &[u8]) {
         // The answer to a disconnect or unpair we didn't wait for. Not connected (2) is fine.
         if matches!(code, ev::COMMAND_COMPLETE | ev::COMMAND_STATUS) {
@@ -1019,21 +1026,20 @@ impl Session {
         let address = bluez::address_text(peer);
         match code {
             ev::CONNECTED => {
-                if let Some(name) = data.get(13..).and_then(bluez::name_in) {
-                    self.names.retain(|n| n.0 != address);
-                    self.names.push((address, name));
-                }
+                self.told.retain(|t| t.0 != address);
+                self.told.push((address, data.get(13..).unwrap_or_default().to_vec()));
             }
             ev::NEW_LINK_KEY => {
-                let Some(key) = data.get(8..26) else { return };
-                let key = LinkKey { kind: key[0], value: key[1..17].try_into().unwrap(), pin_len: key[17] };
+                let Some(key) = data.get(8..25) else { return };
+                let key = LinkKey { kind: key[0], value: key[1..].try_into().unwrap() };
                 if self.pairing != Some(true) || !usable(&key) {
                     // Anyone can ask for a channel, and the kernel then makes a key by itself.
                     say_seldom!("bluetooth: {} made a key while not pairing, or a debug key: refused", self.reader.label(&address));
                     return self.refuse_key(&address);
                 }
-                let name = self.names.iter().find(|n| n.0 == address).map_or("", |n| &n.1).to_string();
-                if data[0] == 1 && self.reader.paired(&address, &name, key) {
+                let told = self.told_by(&address);
+                let (name, class) = (bluez::name_in(told).unwrap_or_default(), bluez::class_in(told));
+                if data[0] == 1 && self.reader.paired(&address, &name, class, key) {
                     say!("bluetooth: {} paired, key {}", self.reader.label(&address), bluez::key_kind(key.kind));
                     self.shunned.retain(|s| s.0 != address);
                     self.refused_at.retain(|r| r.0 != address);
@@ -1056,7 +1062,7 @@ impl Session {
             ev::PAIRING_FAILED if self.known_links.iter().any(|l| l.1 == address) => {}
             ev::PAIRING_FAILED => say_seldom!("bluetooth: pairing with {} failed, status {:02x}", self.reader.label(&address), data.get(7).copied().unwrap_or(0)),
             // The link's end and its reason are logged from the chip's own event.
-            ev::DISCONNECTED => self.names.retain(|n| n.0 != address),
+            ev::DISCONNECTED => self.told.retain(|t| t.0 != address),
             _ => {}
         }
     }
@@ -1146,8 +1152,8 @@ impl Session {
         };
         say!("bluetooth: {} {} ({role})", self.reader.label(&address), if told { "connected again" } else { "connected" });
         // It has the key now, so its name can be trusted.
-        if let Some((_, name)) = self.names.iter().find(|n| n.0 == address) {
-            self.reader.named(&address, name);
+        if let Some(name) = bluez::name_in(self.told_by(&address)) {
+            self.reader.named(&address, &name);
         }
         if !told {
             self.reader.connected(&address, true);
@@ -1398,10 +1404,10 @@ mod tests {
 
     #[test]
     fn keys_for_the_kernel() {
-        let key = LinkKey { kind: 7, value: [9; 16], pin_len: 4 };
+        let key = LinkKey { kind: 7, value: [9; 16] };
         let good = ("00:00:5E:00:53:01".to_string(), key);
         let v = key_params(std::slice::from_ref(&good));
-        assert_eq!(v, [&[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..], &[9; 16], &[4]].concat());
+        assert_eq!(v, [&[0, 1, 0, 0x01, 0x53, 0, 0x5e, 0, 0, 0, 7][..], &[9; 16], &[0]].concat());
         // One the kernel would refuse, with all others, and a debug key: left out.
         let bad = |kind| ("00:00:5E:00:53:02".to_string(), LinkKey { kind, ..key });
         assert_eq!(key_params(&[bad(9), good, bad(DEBUG_KEY)]), v);

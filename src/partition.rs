@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Files on stock's ext4 partitions. Stock formats its profile partition when it fails to
 //! mount, so damaging that would cost the user every setting:
-//! - The kernel refuses writes to a partition, except during `replace_file`. A read-only
+//! - The kernel refuses writes to a partition, except during `change_files`. A read-only
 //!   mount is not enough: ext4 still replays the journal and cleans up orphans.
-//! - `replace_file` leaves the old file or the new one, also when the power fails halfway,
-//!   and never repairs or formats anything.
+//! - Each file stays the old one or becomes the new one, also when the power fails halfway,
+//!   and nothing is ever repaired or formatted.
 //!
 //! Everything here can take a while, so it does not belong in the main loop.
 
@@ -72,6 +72,15 @@ fn has_errors(part: &str) -> io::Result<bool> {
 /// Replaces the text file `name` by what `change` makes of it, and reads it back; None
 /// leaves it alone. A missing file counts as an empty one, but its folder must be there.
 pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<(), String> {
+    change_files(part, |dir| {
+        let path = format!("{dir}/{name}");
+        Ok(replace(&path, max, change)?.map(|text| (path, text)).into_iter().collect())
+    })
+}
+
+/// Mounts once for all that `change` does in the folder it gets. That returns the files it wrote,
+/// with their final text, to be read back. An error leaves what was changed before it.
+pub fn change_files(part: &str, change: impl FnOnce(&str) -> Result<Vec<(String, String)>, String>) -> Result<(), String> {
     let _mounted = MOUNTED.lock().unwrap();
     if has_errors(part).map_err(err("superblock"))? {
         return Err("the file system is marked as damaged".into());
@@ -79,11 +88,11 @@ pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) 
     fs::create_dir_all(MNT).map_err(err("mount point"))?;
     sys::set_block_read_only(part, false).map_err(err("write access"))?;
     // Replays the journal if needed, as stock does.
-    let replaced = sys::mount(part, MNT, "ext4", FLAGS, "errors=remount-ro").map_err(err("mount")).and_then(|_| {
+    let changed = sys::mount(part, MNT, "ext4", FLAGS, "errors=remount-ro").map_err(err("mount")).and_then(|_| {
         // The mount itself can mark it: a journal error from stock's last session is only
         // written to the superblock then.
-        let replaced = match has_errors(part) {
-            Ok(false) => replace(&format!("{MNT}/{name}"), max, change),
+        let changed = match has_errors(part) {
+            Ok(false) => change(MNT),
             Ok(true) => Err("the file system was marked as damaged when mounted".into()),
             Err(e) => Err(err("superblock")(e)),
         };
@@ -92,16 +101,20 @@ pub fn replace_file(part: &str, name: &str, max: u64, change: impl FnOnce(&str) 
             say!("partition: unmount: {e}");
             let _ = sys::mount(part, MNT, "", FLAGS | libc::MS_REMOUNT | libc::MS_RDONLY, "");
         }
-        replaced
+        changed
     });
     sys::set_block_read_only(part, true).map_err(err("write protect"))?;
-    let Some(text) = replaced? else { return Ok(()) };
-    let back = read_locked(part, |dir| read_text(&format!("{dir}/{name}"), max))??;
-    if back == text { Ok(()) } else { Err("the file reads back differently".into()) }
+    let files = changed?;
+    if files.is_empty() {
+        return Ok(());
+    }
+    read_locked(part, |_| {
+        files.iter().try_for_each(|(path, text)| if read_text(path, text.len() as u64)? == *text { Ok(()) } else { Err("a file reads back differently".into()) })
+    })?
 }
 
 /// A new file takes the old one's place once it is on the disk.
-fn replace(path: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<Option<String>, String> {
+pub(crate) fn replace(path: &str, max: u64, change: impl FnOnce(&str) -> Result<Option<String>, String>) -> Result<Option<String>, String> {
     let (old, old_text) = match fs::symlink_metadata(path) {
         Ok(old) if !old.is_file() => return Err("not a plain file".into()),
         Ok(old) => (Some(old), read_text(path, max)?),

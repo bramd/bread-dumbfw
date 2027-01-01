@@ -12,6 +12,7 @@
 # 9. charging: the charger, the USB-C port and an empty battery, without stock's profile
 #    partition: default settings.
 # 10. no-usb: no USB controller, and no settings files of stock's: the rest works, and saving makes one.
+#    A device paired in stock gets a slot.
 # 11. unknown: a model we do not know: back to stock at once.
 # Usage: run-pid1.sh WORK_DIR [CASE]: without one, all in turn.
 # Each case has a folder of its own, so they can run side by side.
@@ -102,8 +103,17 @@ cat >"$tree/userprofile/userTime.xml" <<'XML'
 XML
 }
 
-# Two remembered devices, never seen.
+# Paired in stock: ADDRESS CLASS NAME. The chip's own address is the one fakechip gives.
+adapter=wirelessprofile/lib/bluetooth/00:16:A4:33:22:11
+pair_in_stock() {
+    mkdir -p "$tree/$adapter/$1"
+    printf '[LinkKey]\nKey=%032d\nType=4\nPINLength=0\n\n[General]\nName=%s\nClass=%s\nSupportedTechnologies=BR/EDR;\n' 0 "$3" "$2" >"$tree/$adapter/$1/info"
+}
+# Two devices, never seen; the file as it was when it still had names.
 make_slots() {
+    pair_in_stock 00:00:5E:00:53:02 0x5a020c phone
+    pair_in_stock 00:00:5E:00:53:04 0x2e410c 'Test’s PC (2)'
+    pair_in_stock 00:00:5E:00:53:05 0x240404 headphones
     printf 'active bt2\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n' >"$tree/userprofile/dumbfw-slots.txt"
 }
 saved_slots() {
@@ -142,6 +152,7 @@ want 'dumbfw: bluetooth: on after' "$log"
 want 'dumbfw: bluetooth: wifi asleep after' "$log"
 want 'dumbfw: bluetooth: page scan standard, every 1280 ms' "$log"
 want 'dumbfw: bluetooth: ble off' "$log"
+want 'dumbfw: bluetooth: no slots: not connectable' "$log"
 want 'dumbfw: bluetooth: links: role switch and sniff allowed, lead not asked for, calls for 5120 ms' "$log"
 if grep -q 'bluetooth: trace on' "$log"; then bad "a trace that nobody asked for"; fi
 [ "$(sha256sum <"$profile")" = "$before" ] || bad "the profile partition was written to"
@@ -187,8 +198,8 @@ run slots $with_profile
 switched_off
 chip_is_off
 want 'dumbfw: slots: usb active' "$log"
-want 'dumbfw: bluetooth: no slots: not connectable' "$log"
-saved_slots 'active bt5\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\n'
+want 'dumbfw: slots: 2 filled, 0 more' "$log"
+saved_slots 'active bt5\nbt2 00:00:5E:00:53:02\nbt4 00:00:5E:00:53:04\n'
 no_names
 # Off at boot; each on loads the firmware, and it ends on.
 loads=$(grep -c 'fakechip: bluetooth runs' "$log")
@@ -201,14 +212,34 @@ e2fsck -fn "$profile" || bad "the profile partition is damaged"
 phones)
 echo "== phones"
 make_tree
-make_slots
+mkdir -p "$tree/wirelessprofile"
+echo '{"devices" : []}' >"$tree/wirelessprofile/known_hid_devices.json"
+# Not paired in stock any more: nothing ever is there.
+printf 'active bt2\nbt2 00:00:5E:00:53:02\n' >"$tree/userprofile/dumbfw-slots.txt"
 make_profile
 make_stick
 run phones $with_profile
 # On, off and on, and on again after bluetooth was off.
 [ "$(grep -c 'dumbfw: bluetooth: trace on' "$log")" = 3 ] || bad "the trace did not come back"
 want 'dumbfw: slots: bt2 active' "$log"
-saved_slots 'active bt1\nbt1 06:05:04:03:02:01 secret phone\nbt2 00:00:5E:00:53:02 phone\nbt4 00:00:5E:00:53:04 Test’s PC (2)\nkey 06:05:04:03:02:01 77777777777777777777777777777777 7 0\n'
+saved_slots 'active bt1\nbt1 06:05:04:03:02:01\n'
+# The second phone, and what was emptied or unpaired, are gone in stock too.
+[ "$(debugfs -R "ls -p /$adapter" "$profile" 2>/dev/null | cut -d / -f 6 | grep -c :)" = 1 ] || bad "not one device paired in stock"
+debugfs -R "cat /$adapter/06:05:04:03:02:01/info" "$profile" 2>/dev/null | diff - /dev/fd/3 3<<END || bad "not the right pairing in stock"
+[General]
+SupportedTechnologies=BR/EDR;
+Class=0x5a020c
+Name=secret phone
+
+[LinkKey]
+PINLength=0
+Type=7
+Key=77777777777777777777777777777777
+END
+# Stock itself takes out what is unpaired.
+debugfs -R 'cat /wirelessprofile/known_hid_devices.json' "$profile" 2>/dev/null | diff - /dev/fd/3 3<<END || bad "not the right list of hosts in stock"
+{"devices" : [{"macAddress":"06:05:04:03:02:02"},{"macAddress":"06:05:04:03:02:01"}]}
+END
 no_names
 # Two connections at a time: the first stays connected in the background while the
 # second is in use.
@@ -258,6 +289,20 @@ want 'dumbfw: settings: saved BluetoothEnabled true' "$log"
 compare '' "$profile" || bad "other settings than at the start"
 chip_is_off
 e2fsck -fn "$profile" || bad "the profile partition is damaged"
+# After a restart it is still paired.
+again=$WORK/pid1-again.txt
+: >"$again"
+(vm phones $with_profile) >"$again" 2>&1 &
+pid=$!
+for _ in $(seq 600); do
+    ! grep -q 'dumbfw: bluetooth: hid ready' "$again" || break
+    sleep 0.1
+done
+kill -KILL "$(cat "$WORK/pid1-qemu.pid")"
+wait $pid || true
+want 'dumbfw: slots: 1 filled, 0 more' "$again"
+want 'dumbfw: slots: bt1 active' "$again"
+want 'dumbfw: bluetooth: hid ready, 1 devices known' "$again"
 ;;
 
 failures)
@@ -289,6 +334,7 @@ no-usb)
 echo "== no USB controller, no settings files"
 make_tree
 rm "$tree"/userprofile/*.xml
+pair_in_stock 00:00:5E:00:53:02 0x5a020c phone
 make_profile
 make_stick
 run 'no-usb dummy_hcd.num=0' $with_profile
@@ -297,6 +343,8 @@ want 'dumbfw: bluetooth: on after' "$log"
 printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' '<BrailleReaderProfile version="0.4">' \
     '	<Setting name="DisablePerkinsInTerminal">true</Setting>' '	<Setting name="BluetoothEnabled">true</Setting>' '</BrailleReaderProfile>' >"$config"
 compare '' "$profile" || bad "not the right settings file made"
+saved_slots 'active usb\nbt1 00:00:5E:00:53:02\n'
+no_names
 debugfs -R 'stat /userprofile/globalConfig.xml' "$profile" 2>/dev/null >"$WORK/pid1-stat.txt"
 want 'Mode: *0600' "$WORK/pid1-stat.txt"
 want 'User: *0 +Group: *0 ' "$WORK/pid1-stat.txt"

@@ -14,6 +14,7 @@ const BTPROTO_HCI: libc::c_int = 1;
 
 /// Management commands.
 pub mod op {
+    pub const READ_INFO: u16 = 0x0004;
     pub const SET_POWERED: u16 = 0x0005;
     pub const SET_DISCOVERABLE: u16 = 0x0006;
     pub const SET_CONNECTABLE: u16 = 0x0007;
@@ -65,20 +66,60 @@ pub fn address_bytes(text: &str) -> [u8; 6] {
     bytes
 }
 
-/// The device's name in the data that comes with CONNECTED.
-pub fn name_in(mut data: &[u8]) -> Option<String> {
-    const SHORT: u8 = 8;
-    const COMPLETE: u8 = 9;
+pub(crate) fn is_address(s: &str) -> bool {
+    s.len() == 17 && s.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
+}
+
+/// What both sides know after pairing, as the kernel gives it.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LinkKey {
+    pub kind: u8,
+    pub value: [u8; 16],
+}
+
+impl LinkKey {
+    pub(crate) fn to_text(self) -> String {
+        let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
+        format!("{hex} {}", self.kind)
+    }
+
+    pub(crate) fn from_text(text: &str) -> Option<LinkKey> {
+        let mut words = text.split(' ');
+        let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let mut value = [0; 16];
+        for (i, b) in value.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(LinkKey { value, kind: words.next()?.parse().ok()? })
+    }
+}
+
+/// A field in the data that comes with CONNECTED. Each field is a length, a kind and a value.
+fn field(mut data: &[u8], wanted: u8) -> Option<&[u8]> {
     while let [len, kind, rest @ ..] = data {
         let len = (*len as usize).checked_sub(1)?;
         let value = rest.get(..len)?;
-        if matches!(*kind, SHORT | COMPLETE) {
-            let name = String::from_utf8_lossy(value);
-            return Some(name.trim_end_matches('\0').to_string()).filter(|n| !n.is_empty());
+        if *kind == wanted {
+            return Some(value);
         }
         data = &rest[len..];
     }
     None
+}
+
+pub fn name_in(data: &[u8]) -> Option<String> {
+    const NAME: u8 = 9;
+    let name = String::from_utf8_lossy(field(data, NAME)?);
+    Some(name.trim_end_matches('\0').to_string()).filter(|n| !n.is_empty())
+}
+
+/// Class of device; 0 if it isn't there.
+pub fn class_in(data: &[u8]) -> u32 {
+    const CLASS: u8 = 0x0d;
+    match field(data, CLASS) {
+        Some(&[a, b, c]) => u32::from_le_bytes([a, b, c, 0]),
+        _ => 0,
+    }
 }
 
 fn socket(kind: libc::c_int, protocol: libc::c_int) -> io::Result<File> {
@@ -675,6 +716,20 @@ pub(crate) mod tests {
         assert_eq!(address_bytes("A0:00:5E:00:53:01"), [1, 0x53, 0, 0x5e, 0, 0xa0]);
         assert_eq!(address_bytes("no"), [0; 6]);
         assert_eq!(name_in(&[4, 0x0d, 1, 2, 3, 3, 9, b'P', b'C']).as_deref(), Some("PC"));
+        assert_eq!([&[3, 9, b'P', b'C', 4, 0x0d, 0x0c, 0x41, 0x2e][..], &[3, 0x0d, 1, 2], &[]].map(class_in), [0x2e410c, 0, 0]);
         assert_eq!((name_in(&[]), name_in(&[0, 9]), name_in(&[9, 9, b'P']), name_in(&[1, 9])), (None, None, None, None));
+    }
+
+    #[test]
+    fn link_key_as_text() {
+        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8) };
+        let text = "000102030405060708090A0B0C0D0E0F 4";
+        assert_eq!(key.to_text(), text);
+        assert!(LinkKey::from_text(text) == Some(key));
+        let hex = "ab".repeat(16);
+        // The first two are 32 bytes too; `+1` is a number to Rust.
+        for bad in ["+1".repeat(16) + " 7", "a\u{20ac}".repeat(8) + " 7", format!("{hex} 256"), hex, String::new()] {
+            assert!(LinkKey::from_text(&bad).is_none(), "{bad}");
+        }
     }
 }

@@ -2,9 +2,11 @@
 //! What the display can belong to: five Bluetooth slots and USB. Each keeps its own braille,
 //! so that switching shows it at once. Times are in seconds, as from `now()`.
 
+use crate::bluez::LinkKey;
 use crate::hid::Protocol;
 use crate::sleep::HostOutput;
 use crate::status::Bluetooth;
+use crate::stock_bluez::{self, shown_name, Pairing};
 use crate::{messages, partition, text_cells};
 
 pub const SLOTS: usize = 5;
@@ -16,15 +18,10 @@ const SETTLING: f64 = 30.0;
 /// Pairing stops by itself after this.
 const PAIRING_TIME: f64 = 180.0;
 
-/// Ours, next to stock's settings. Stock has no slots: its own list of devices keeps only
-/// the fields stock knows.
+/// Ours, next to stock's settings: stock has no slots. What we know of the devices in them is
+/// in stock's own files.
 const FILE: &str = "userprofile/dumbfw-slots.txt";
 const FILE_MAX: u64 = 4096;
-/// Stock's BlueZ storage, one folder per adapter, in it one per device with an `info` file.
-const STOCK_BLUEZ: &str = "wirelessprofile/lib/bluetooth";
-/// Stock's list of hosts, with when each last connected.
-const STOCK_HOSTS: &str = "wirelessprofile/known_hid_devices.json";
-const STOCK_MAX: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -80,70 +77,15 @@ impl Host {
     }
 }
 
-#[derive(Debug, PartialEq)]
-struct Device {
-    address: String,
-    name: String,
-}
-
-impl Device {
-    fn new(address: &str, name: &str) -> Device {
-        Device { address: address.into(), name: shown_name(name) }
-    }
-}
-
-/// A name the device chose, made safe to show and to keep on one line of the file. After RFC
-/// 8266 (PRECIS, nicknames): no control or format characters (direction changes, zero width),
-/// line and paragraph separators, private use or noncharacters; any space is one plain space.
-/// Not done, as it needs Unicode's tables: normalization, and refusing unassigned characters.
-fn shown_name(name: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c,
-                '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{8e2}' | '\u{180e}'
-                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}' // format and separators
-                | '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}' // private use
-                | '\u{fdd0}'..='\u{fdef}') // noncharacters, with those ending in fffe and ffff:
-            || (c as u32) & 0xfffe == 0xfffe
-    };
-    let plain: String = name.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|&c| !hidden(c)).collect();
-    let joined = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    joined.chars().take(80).collect::<String>().trim_end().into()
-}
-
-/// What both sides know after pairing, as the kernel gives it.
-#[derive(Clone, Copy, PartialEq)]
-pub struct LinkKey {
-    pub kind: u8,
-    pub value: [u8; 16],
-    pub pin_len: u8,
-}
-
-impl LinkKey {
-    fn to_text(self) -> String {
-        let hex: String = self.value.iter().map(|b| format!("{b:02X}")).collect();
-        format!("{hex} {} {}", self.kind, self.pin_len)
-    }
-
-    fn from_text(text: &str) -> Option<LinkKey> {
-        let mut words = text.split(' ');
-        let hex = words.next().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-        let mut value = [0; 16];
-        for (i, b) in value.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(LinkKey { value, kind: words.next()?.parse().ok()?, pin_len: words.next()?.parse().ok()? })
-    }
-}
-
 pub struct Hosts {
     active: Target,
     hosts: [Host; SLOTS + 1],
     /// Paired with each slot.
-    devices: [Option<Device>; SLOTS],
-    /// Of the devices in the slots, by address.
-    keys: Vec<(String, LinkKey)>,
+    devices: [Option<Pairing>; SLOTS],
+    /// Addresses of devices that came, went or changed since the last save.
+    changed: Vec<String>,
+    /// Our own address: stock's folder needs it if nothing was ever paired there.
+    pub chip: String,
     /// With the active slot: where to go back to without a device, and when.
     pairing: Option<(Target, f64)>,
     /// When the reader may start looking for the active slot's device.
@@ -152,7 +94,7 @@ pub struct Hosts {
 
 impl Default for Hosts {
     fn default() -> Hosts {
-        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), keys: Vec::new(), pairing: None, look_from: 0.0 }
+        Hosts { active: Target::Usb, hosts: std::array::from_fn(|_| Host::new()), devices: Default::default(), changed: Vec::new(), chip: String::new(), pairing: None, look_from: 0.0 }
     }
 }
 
@@ -283,7 +225,7 @@ impl Hosts {
     pub fn empty(&mut self, slot: usize) -> bool {
         self.set_connected(Target::Slot(slot), false);
         let device = self.devices[slot].take();
-        self.forget_keys();
+        self.changed.extend(device.iter().map(|d| d.address.clone()));
         device.is_some()
     }
 
@@ -313,7 +255,7 @@ impl Hosts {
 
     /// A device has paired; returns whether we were still waiting for one. A device in
     /// another slot moves: one slot per device.
-    pub fn paired(&mut self, address: &str, name: &str, key: LinkKey) -> bool {
+    pub fn paired(&mut self, address: &str, name: &str, class: u32, key: LinkKey) -> bool {
         let (Target::Slot(slot), Some(_)) = (self.active, self.pairing.take()) else { return false };
         match self.slot_of(address) {
             // Its connection and braille move along.
@@ -324,16 +266,11 @@ impl Hosts {
             }
             None => self.set_connected(Target::Slot(slot), false),
         }
-        self.devices[slot] = Some(Device::new(address, name));
-        self.keys.retain(|k| k.0 != address);
-        self.keys.push((address.into(), key));
-        self.forget_keys();
+        // Saved before the old one goes: a power cut leaves both paired, not neither.
+        self.changed.push(address.into());
+        let before = self.devices[slot].replace(Pairing::new(address, name, class, key));
+        self.changed.extend(before.map(|d| d.address));
         true
-    }
-
-    fn forget_keys(&mut self) {
-        let devices = &self.devices;
-        self.keys.retain(|k| devices.iter().flatten().any(|d| d.address == k.0));
     }
 
     /// The device has ended the pairing.
@@ -345,18 +282,19 @@ impl Hosts {
 
     /// Returns whether that is news.
     pub fn set_name(&mut self, address: &str, name: &str) -> bool {
-        let new = Device::new(address, name);
-        match self.devices.iter_mut().flatten().find(|d| d.address == address && **d != new) {
+        let name = shown_name(name);
+        match self.devices.iter_mut().flatten().find(|d| d.address == address && d.name != name) {
             Some(d) => {
-                *d = new;
+                d.name = name;
+                self.changed.push(address.into());
                 true
             }
             None => false,
         }
     }
 
-    pub fn keys(&self) -> &[(String, LinkKey)] {
-        &self.keys
+    pub fn keys(&self) -> Vec<(String, LinkKey)> {
+        self.devices.iter().flatten().map(|d| (d.address.clone(), d.key)).collect()
     }
 
     /// A device is in one slot at most.
@@ -364,11 +302,10 @@ impl Hosts {
         (0..SLOTS).find(|&s| self.devices[s].as_ref().is_some_and(|d| d.address == address)).map(Target::Slot)
     }
 
-    /// Of the device in the active slot, if we have its key.
+    /// Of the device in the active slot.
     pub fn active_address(&self) -> Option<&str> {
         let Target::Slot(slot) = self.active else { return None };
-        let address = &self.devices[slot].as_ref()?.address;
-        self.keys.iter().any(|k| k.0 == *address).then_some(address)
+        self.devices[slot].as_ref().map(|d| &*d.address)
     }
 
     pub fn radio_off(&mut self) {
@@ -389,20 +326,25 @@ impl Hosts {
 
     // ---- The file ----
 
-    /// Skips what it doesn't understand.
-    fn from_text(text: &str) -> Hosts {
+    /// The slots as in our file, as far as their devices are still paired. The other hosts of
+    /// `paired` fill the empty ones in their order. Skips what it doesn't understand.
+    fn new(file: &str, mut paired: Vec<Pairing>) -> Hosts {
         let mut hosts = Hosts::default();
-        for line in text.lines() {
-            let Some((key, value)) = line.trim().split_once(' ') else { continue };
-            let (address, name) = value.split_once(' ').unwrap_or((value, ""));
-            match (key, Target::from_name(key)) {
-                ("key", _) if is_address(address) => hosts.keys.extend(LinkKey::from_text(name).map(|k| (address.to_string(), k))),
-                ("active", _) => hosts.active = Target::from_name(value).unwrap_or(Target::Usb),
-                (_, Some(Target::Slot(s))) if is_address(address) && hosts.slot_of(address).is_none() => hosts.devices[s] = Some(Device::new(address, name)),
-                _ => {}
+        for line in file.lines() {
+            let mut words = line.split_whitespace();
+            let (Some(key), Some(value)) = (words.next(), words.next()) else { continue };
+            if key == "active" {
+                hosts.active = Target::from_name(value).unwrap_or(Target::Usb);
+            } else if let Some(Target::Slot(slot)) = Target::from_name(key) {
+                hosts.devices[slot] = paired.iter().position(|p| p.address == value).map(|i| paired.remove(i));
             }
         }
-        hosts.forget_keys();
+        let mut others = paired.into_iter().filter(Pairing::is_host);
+        for slot in hosts.devices.iter_mut().filter(|d| d.is_none()) {
+            *slot = others.next();
+        }
+        // A count only: names and addresses stay out of the log.
+        crate::say!("slots: {} filled, {} more hosts paired in stock", hosts.devices.iter().flatten().count(), others.count());
         hosts
     }
 
@@ -411,128 +353,86 @@ impl Hosts {
         let mut text = format!("# dumbfw: the connection in use and the device in each Bluetooth slot\nactive {}\n", active.name());
         for (slot, device) in self.devices.iter().enumerate() {
             if let Some(d) = device {
-                text += format!("{} {} {}", Target::Slot(slot).name(), d.address, d.name).trim_end();
-                text += "\n";
+                text += &format!("{} {}\n", Target::Slot(slot).name(), d.address);
             }
-        }
-        for (address, key) in &self.keys {
-            text += &format!("key {address} {}\n", key.to_text());
         }
         text
     }
 
-    /// A file that is there but can't be read is an error: saving over it would lose every
-    /// pairing. Without a file the devices paired in stock fill the slots; a file without
-    /// devices means the user emptied them.
-    pub fn load(part: &str) -> Result<Hosts, String> {
-        partition::read(part, |dir| match partition::read_text_if_there(&format!("{dir}/{FILE}"), FILE_MAX)? {
-            Some(text) => Ok(Hosts::from_text(&text)),
-            None => Ok(Hosts::from_stock(dir)),
+    /// Whether there is something to save in stock's files.
+    pub fn devices_changed(&self) -> bool {
+        !self.changed.is_empty()
+    }
+
+    pub fn take_unsaved(&mut self) -> Unsaved {
+        let device = |address: String| {
+            let pairing = self.devices.iter().flatten().find(|d| d.address == address).cloned();
+            (address, pairing)
+        };
+        let devices = std::mem::take(&mut self.changed).into_iter().map(device).collect();
+        Unsaved { text: self.to_text(), chip: self.chip.clone(), devices }
+    }
+
+    /// Saving failed.
+    pub fn put_back(&mut self, unsaved: Unsaved) {
+        self.changed.extend(unsaved.devices.into_iter().map(|d| d.0));
+    }
+
+    /// Also returns the text of our file. If that or stock's pairings can't be read it is an
+    /// error: saving would lose the slots.
+    pub fn load(part: &str) -> Result<(Hosts, String), String> {
+        partition::read(part, |dir| {
+            let file = partition::read_text_if_there(&format!("{dir}/{FILE}"), FILE_MAX)?.unwrap_or_else(|| Hosts::default().to_text());
+            Ok((Hosts::new(&file, stock_bluez::pairings(dir)?), file))
         })?
     }
-
-    /// The devices paired in stock, the most recently connected in bt1. USB stays the active
-    /// target, as nothing has been chosen here yet. Stock's files are only read.
-    fn from_stock(dir: &str) -> Hosts {
-        let mut hosts = Hosts::default();
-        let devices = match stock_devices(dir) {
-            Ok(d) => d,
-            Err(e) => {
-                crate::say!("slots: stock's pairings not read: {e}");
-                return hosts;
-            }
-        };
-        for (slot, (address, name, key)) in devices.iter().take(SLOTS).enumerate() {
-            hosts.devices[slot] = Some(Device::new(address, name));
-            hosts.keys.push((address.clone(), *key));
-        }
-        // A count only: names and addresses stay out of the log.
-        crate::say!("slots: {} of stock's pairings taken over, {} left out", devices.len().min(SLOTS), devices.len().saturating_sub(SLOTS));
-        hosts
-    }
 }
 
-/// `text` is asked for when it is our turn, so the last of two saves writes the newest.
-pub fn save(part: &str, text: impl FnOnce() -> String) -> Result<(), String> {
-    partition::replace_file(part, FILE, FILE_MAX, |old| {
-        let new = text();
-        Ok((new != old).then_some(new))
-    })
+/// What a save writes.
+#[derive(Clone, Default)]
+pub struct Unsaved {
+    /// Our own file.
+    pub text: String,
+    chip: String,
+    /// By address, as they are to be in stock; None: not paired any more.
+    devices: Vec<(String, Option<Pairing>)>,
 }
 
-/// Stock's paired devices with a key: address, name and key, most recently connected first.
-fn stock_devices(dir: &str) -> Result<Vec<(String, String, LinkKey)>, String> {
-    let list = |path: &str| -> Result<Vec<String>, String> {
-        let mut names: Vec<String> = std::fs::read_dir(path)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| is_address(n))
-            .collect();
-        names.sort();
-        Ok(names)
-    };
-    let bluez = format!("{dir}/{STOCK_BLUEZ}");
-    let adapters = match list(&bluez) {
-        Err(_) if !std::path::Path::new(&bluez).exists() => return Ok(Vec::new()),
-        a => a?,
-    };
-    // The chip's own address, the same in stock and here. Which one it is isn't known yet.
-    let [adapter] = &adapters[..] else {
-        return if adapters.is_empty() { Ok(Vec::new()) } else { Err(format!("{} adapters", adapters.len())) };
-    };
-    let mut devices = Vec::new();
-    for address in list(&format!("{bluez}/{adapter}"))? {
-        let Ok(Some(info)) = partition::read_text_if_there(&format!("{bluez}/{adapter}/{address}/info"), STOCK_MAX) else { continue };
-        if let Some(key) = bluez_key(&info) {
-            devices.push((address.to_ascii_uppercase(), ini_value(&info, "General", "Name").unwrap_or("").to_string(), key));
-        }
-    }
-    let hosts = partition::read_text_if_there(&format!("{dir}/{STOCK_HOSTS}"), STOCK_MAX).ok().flatten().unwrap_or_default();
-    let last = last_connections(&hosts);
-    // Never connected ones last; numbers and texts alike sort by length first.
-    devices.sort_by_key(|d| std::cmp::Reverse(last.iter().find(|l| l.0.eq_ignore_ascii_case(&d.0)).map(|l| (l.1.len(), l.1.clone()))));
-    Ok(devices)
-}
-
-/// `name=value` in `[section]` of a BlueZ info file.
-fn ini_value<'a>(ini: &'a str, section: &str, name: &str) -> Option<&'a str> {
-    let mut inside = false;
-    for line in ini.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == format!("[{section}]");
-        } else if inside {
-            if let Some((n, v)) = line.split_once('=') {
-                if n.trim() == name {
-                    return Some(v.trim());
-                }
+impl Unsaved {
+    /// Stock's files first: without them a slot is empty at the next start. Returns the files
+    /// written, with their text.
+    fn write(&self, dir: &str) -> Result<Vec<(String, String)>, String> {
+        let mut files = Vec::new();
+        for (address, device) in &self.devices {
+            match device {
+                Some(pairing) => files.extend(stock_bluez::store(dir, &self.chip, pairing)?),
+                None => stock_bluez::remove(dir, address)?,
             }
         }
+        let paired: Vec<_> = self.devices.iter().filter_map(|d| d.1.as_ref()).collect();
+        files.extend(stock_bluez::list(dir, &paired));
+        let path = format!("{dir}/{FILE}");
+        let text = partition::replace(&path, FILE_MAX, |old| Ok((self.text != old).then(|| self.text.clone())))?;
+        files.extend(text.map(|t| (path, t)));
+        Ok(files)
     }
-    None
 }
 
-/// BlueZ writes the key's bytes in the order the kernel gives them, as `LinkKey` has them.
-fn bluez_key(info: &str) -> Option<LinkKey> {
-    let hex = ini_value(info, "LinkKey", "Key")?;
-    let kind = ini_value(info, "LinkKey", "Type")?;
-    let pin_len = ini_value(info, "LinkKey", "PINLength").unwrap_or("0");
-    LinkKey::from_text(&format!("{hex} {kind} {pin_len}"))
+/// `unsaved` is asked for when it is our turn, so the last of two saves writes the newest.
+pub fn save(part: &str, unsaved: impl FnOnce() -> Unsaved) -> Result<(), String> {
+    partition::change_files(part, |dir| unsaved().write(dir))
 }
 
-/// `macAddress` and `lastConnection` of each entry in stock's list, as text.
-fn last_connections(json: &str) -> Vec<(String, String)> {
-    let field = |entry: &str, name: &str| -> Option<String> {
-        let rest = entry.split_once(&format!("\"{name}\""))?.1.trim_start().strip_prefix(':')?.trim_start();
-        Some(match rest.strip_prefix('"') {
-            Some(text) => text.split_once('"')?.0.to_string(),
-            None => rest.split([',', '}', '\n']).next()?.trim().to_string(),
-        })
-    };
-    json.split('{').filter_map(|entry| Some((field(entry, "macAddress")?, field(entry, "lastConnection")?))).collect()
+/// For an uninstall.
+pub fn delete(part: &str) -> Result<(), String> {
+    partition::change_files(part, |dir| delete_in(dir).map(|_| Vec::new()))
 }
 
-fn is_address(s: &str) -> bool {
-    s.len() == 17 && s.bytes().enumerate().all(|(i, b)| if i % 3 == 2 { b == b':' } else { b.is_ascii_hexdigit() })
+fn delete_in(dir: &str) -> Result<(), String> {
+    match std::fs::remove_file(format!("{dir}/{FILE}")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -542,19 +442,35 @@ mod tests {
 
     const A: &str = "00:00:5E:00:53:01";
     const B: &str = "00:00:5E:00:53:02";
-    const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16], pin_len: 0 };
+    const LAPTOP: u32 = 0x2e410c;
+    const KEY: LinkKey = LinkKey { kind: 7, value: [0xab; 16] };
+
+    fn paired(address: &str, name: &str) -> Pairing {
+        Pairing::new(address, name, LAPTOP, KEY)
+    }
 
     #[test]
-    fn names_as_shown() {
-        assert_eq!(shown_name("Davy\u{2019}s iPhone"), "Davy\u{2019}s iPhone");
-        assert_eq!(shown_name(" a\u{3000}\tb\n\u{a0}c "), "a b c");
-        assert_eq!(shown_name("pa\u{200b}ired:\u{202e} x\u{e000}\u{feff}\u{1b}"), "paired: x");
-        assert_eq!(shown_name("\u{2801}\u{fffe}\u{10ffff}"), "\u{2801}");
-        assert_eq!(shown_name(&"abc ".repeat(30)).len(), 80 - 1); // no space at the end
+    fn an_uninstall_deletes_only_our_file() {
+        let dir = std::env::temp_dir().join(format!("dumbfw-delete-{}", std::process::id()));
+        let (ours, stocks) = (dir.join(FILE), dir.join("userprofile/settings"));
+        std::fs::create_dir_all(dir.join("userprofile")).unwrap();
+        for file in [&ours, &stocks] {
+            std::fs::write(file, "x").unwrap();
+        }
+        // The second time it isn't there any more.
+        for _ in 0..2 {
+            assert_eq!(delete_in(dir.to_str().unwrap()), Ok(()));
+            assert!(!ours.exists() && stocks.exists());
+        }
+        std::fs::remove_file(&stocks).unwrap();
+        std::fs::create_dir(&ours).unwrap();
+        assert!(delete_in(dir.to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
+
     fn with_device(slot: usize) -> Hosts {
         let mut h = Hosts::default();
-        h.devices[slot] = Some(Device::new(A, "My PC"));
+        h.devices[slot] = Some(paired(A, "My PC"));
         h
     }
 
@@ -587,7 +503,6 @@ mod tests {
     #[test]
     fn looks_for_the_device_once_settled() {
         let mut h = with_device(1);
-        h.keys.push((A.into(), LinkKey { kind: 7, value: [0; 16], pin_len: 0 }));
         h.select_from(Slot(1), 13.0);
         assert_eq!((h.wanted_address(12.9), h.wanted_address(13.0)), (None, Some(A)));
         assert_eq!((h.look_at(12.9), h.look_at(13.0)), (13.0, f64::INFINITY));
@@ -640,10 +555,10 @@ mod tests {
         assert!(h.stop_pairing() && !h.stop_pairing() && !h.pairing_due(190.0));
         assert_eq!(h.pairing_ends(), f64::INFINITY);
         assert_eq!(h.bluetooth(true), Bluetooth::Connected); // still the old device
-        assert!(!h.paired(B, "PC", KEY)); // too late
+        assert!(!h.paired(B, "PC", LAPTOP, KEY)); // too late
         assert_eq!(h.slot_of(B), None);
         h.start_pairing(3, 200.0);
-        assert!(h.paired(B, " Zoë's\nphone ", KEY));
+        assert!(h.paired(B, " Zoë's\nphone ", LAPTOP, KEY));
         assert_eq!(h.device_name(), Some("Zoë's phone"));
         assert_eq!((h.pairing(), h.bluetooth(true)), (false, Bluetooth::Paired));
     }
@@ -669,7 +584,7 @@ mod tests {
         let mut h = Hosts::default();
         for (slot, address) in [(0, A), (1, B)] {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(address, "PC", KEY));
+            assert!(h.paired(address, "PC", LAPTOP, KEY));
         }
         h.set_device_connected(B, true, 1.0);
         assert!(h.empty(1) && !h.empty(1));
@@ -682,19 +597,17 @@ mod tests {
         let mut h = Hosts::default();
         for (slot, address) in [(0, A), (1, B), (2, A)] {
             h.start_pairing(slot, 0.0);
-            assert!(h.paired(address, "PC", KEY));
+            assert!(h.paired(address, "PC", LAPTOP, KEY));
         }
         let known = |h: &Hosts| h.keys().iter().map(|k| k.0.clone()).collect::<Vec<_>>();
         assert_eq!((known(&h), h.active_address()), (vec![B.into(), A.into()], Some(A)));
         // Paired again in another slot: it moved.
         assert_eq!((h.slot_of(A), h.devices[0].is_none()), (Some(Slot(2)), true));
-        let back = Hosts::from_text(&h.to_text());
-        assert!(back.keys == h.keys && back.devices == h.devices);
         h.start_pairing(0, 0.0);
         assert_eq!((known(&h).len(), h.active_address()), (2, None));
         h.set_device_connected(A, true, 50.0);
         h.write(Slot(2), 0, &[1]);
-        assert!(h.paired(A, "PC", KEY) && h.connected(Slot(0))); // it already was
+        assert!(h.paired(A, "PC", LAPTOP, KEY) && h.connected(Slot(0))); // it already was
         assert_eq!((h.slot_of(A), h.connected(Slot(2))), (Some(Slot(0)), false));
         // Its braille and time move along: with another slot active it is in use, not the
         // first to go.
@@ -713,11 +626,8 @@ mod tests {
         assert_eq!((known(&h), h.wanted_address(60.0)), (vec![B.to_string()], None));
         assert!(h.stop_pairing() && h.wanted_address(60.0) == Some(B));
         h.start_pairing(1, 0.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         assert_eq!((known(&h), h.slot_of(B), h.connected(Slot(1))), (vec![A.to_string()], None, false));
-        // Without a key, or with a damaged one, there is nothing to connect with.
-        let odd = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} ABC 7 0\nkey {B} {} 7 0\n", "00".repeat(16)));
-        assert_eq!((odd.active_address(), odd.keys().len()), (None, 0));
     }
 
     #[test]
@@ -726,14 +636,14 @@ mod tests {
         let new = LinkKey { value: [0xcd; 16], ..KEY };
         for key in [KEY, new] {
             h.start_pairing(0, 0.0);
-            assert!(h.paired(A, "PC", key));
+            assert!(h.paired(A, "PC", LAPTOP, key));
             h.set_device_connected(A, true, 50.0);
             h.write(Slot(0), 0, &[1]);
         }
-        assert!(h.keys == [(A.to_string(), new)] && Hosts::from_text(&h.to_text()).keys == h.keys);
+        assert!(h.keys() == [(A.to_string(), new)]);
         // The connection it pairs over stays, with its braille.
         h.start_pairing(0, 60.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         assert_eq!((h.slot_of(A), h.connected(Slot(0)), h.cells()[0]), (Some(Slot(0)), true, 1));
     }
 
@@ -741,7 +651,7 @@ mod tests {
     fn pairing_goes_on_when_the_old_device_leaves_or_unpairs() {
         let mut h = Hosts::default();
         h.start_pairing(3, 0.0);
-        assert!(h.paired(A, "PC", KEY));
+        assert!(h.paired(A, "PC", LAPTOP, KEY));
         h.select(Usb);
         h.set_device_connected(A, true, 5.0);
         h.start_pairing(3, 10.0);
@@ -749,41 +659,7 @@ mod tests {
         h.remove_device(A);
         assert_eq!((h.active(), h.pairing_ends()), (Slot(3), 190.0));
         assert!(h.to_text().contains("active usb") && !h.to_text().contains(A));
-        assert!(h.paired(A, "PC", KEY) && h.active_address() == Some(A));
-    }
-
-    #[test]
-    fn damaged_keys_are_skipped() {
-        let hex = "ab".repeat(16);
-        // The first two are 32 bytes too; `+1` is a number to Rust.
-        for key in ["+1".repeat(16) + " 7 0", "a\u{20ac}".repeat(8) + " 7 0", format!("{hex} 256 0"), format!("{hex} 7"), hex.clone(), String::new()] {
-            let h = Hosts::from_text(&format!("active bt1\nbt1 {A} PC\nkey {A} {key}\n"));
-            assert_eq!((h.active_address(), h.keys().len(), h.slot_of(A)), (None, 0, Some(Slot(0))), "{key}");
-        }
-        let odd = Hosts::from_text(&format!("bt1 {} PC\n", "\u{e9}:".repeat(5) + "\u{e9}"));
-        assert!(odd.devices[0].is_none());
-    }
-
-    #[test]
-    fn the_fullest_file_fits() {
-        let mut h = Hosts::default();
-        for slot in 0..SLOTS {
-            h.start_pairing(slot, 0.0);
-            assert!(h.paired(&format!("00:00:5E:00:53:0{slot}"), &"\u{1f600}".repeat(100), LinkKey { kind: 255, pin_len: 255, ..KEY }));
-        }
-        let text = h.to_text();
-        assert!(text.len() as u64 <= FILE_MAX, "{}", text.len());
-        let back = Hosts::from_text(&text);
-        assert!(back.devices == h.devices && back.keys == h.keys && back.keys.len() == SLOTS);
-    }
-
-    #[test]
-    fn the_link_key_among_the_other_keys_of_stock() {
-        let other = |name: &str| format!("[{name}]\nKey={}\nType=9\n\n", "11".repeat(16));
-        let info = format!("[General]\nName=A=B\n\n{}[LinkKey]\nKey={}\nType=4\n\n[DeviceID]\nSource=1\n", other("IdentityResolvingKey") + &other("LongTermKey"), "AB".repeat(16));
-        assert!(bluez_key(&info) == Some(LinkKey { kind: 4, ..KEY }));
-        assert_eq!(ini_value(&info, "General", "Name"), Some("A=B"));
-        assert!(bluez_key(&other("LongTermKey")).is_none());
+        assert!(h.paired(A, "PC", LAPTOP, KEY) && h.active_address() == Some(A));
     }
 
     #[test]
@@ -793,7 +669,7 @@ mod tests {
         const D: &str = "00:00:5E:00:53:0D";
         for (slot, address) in [(0, A), (1, B), (3, C), (4, D)] {
             h.start_pairing(slot, 0.0);
-            h.paired(address, "PC", KEY);
+            h.paired(address, "PC", LAPTOP, KEY);
         }
         h.select(Usb); // not connected: nobody in use
         assert!(h.may_connect(A, 100.0) && h.may_connect(B, 100.0));
@@ -837,35 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn stock_pairings() {
-        let dir = std::env::temp_dir().join(format!("dumbfw-stock-{}", std::process::id()));
-        let d = dir.to_str().unwrap();
-        let adapter = format!("{d}/{STOCK_BLUEZ}/00:00:5E:00:53:FF");
-        let address = |i: u8| format!("00:00:5E:00:53:0{i}");
-        for i in 1..=7u8 {
-            let folder = format!("{adapter}/{}", address(i));
-            std::fs::create_dir_all(&folder).unwrap();
-            let key = if i == 7 { String::new() } else { format!("[LinkKey]\nKey={}\nType=7\nPINLength=0\n", format!("{i:02X}").repeat(16)) };
-            std::fs::write(format!("{folder}/info"), format!("[General]\nName=Device {i}\nTrusted=true\n\n{key}")).unwrap();
-        }
-        std::fs::create_dir_all(format!("{adapter}/cache")).unwrap(); // not a device
-        // Device 3 never connected, 7 has no key.
-        let json: Vec<String> = [1u8, 2, 4, 5, 6, 7].iter().map(|&i| format!("{{\"macAddress\": \"{}\", \"lastConnection\": {}}}", address(i).to_lowercase(), if i == 1 { 1000 } else { i as u32 * 100 })).collect();
-        std::fs::write(format!("{d}/{STOCK_HOSTS}"), format!("[{}]", json.join(","))).unwrap();
-        let h = Hosts::from_stock(d);
-        let in_slots: Vec<String> = h.devices.iter().map(|d| d.as_ref().map_or(String::new(), |d| d.name.clone())).collect();
-        assert_eq!(in_slots, ["Device 1", "Device 6", "Device 5", "Device 4", "Device 2"]);
-        assert_eq!((h.active(), h.keys().len()), (Usb, 5));
-        assert_eq!(h.keys()[0].1.value, [1; 16]);
-        assert_eq!(h.keys()[0].0, address(1));
-        assert_eq!(Hosts::from_text(&h.to_text()).to_text(), h.to_text());
-        std::fs::create_dir_all(format!("{d}/{STOCK_BLUEZ}/00:00:5E:00:53:FE")).unwrap();
-        assert!(stock_devices(d).is_err(), "two adapters");
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(stock_devices(d).is_ok_and(|d| d.is_empty()));
-    }
-
-    #[test]
     fn symbols() {
         let mut h = with_device(0);
         assert_eq!((h.bluetooth(false), h.bluetooth(true)), (Bluetooth::Off, Bluetooth::On));
@@ -877,29 +724,94 @@ mod tests {
         assert_eq!(h.bluetooth(true), Bluetooth::Paired);
     }
 
-    #[test]
-    fn file() {
-        let mut h = with_device(0);
-        h.devices[4] = Some(Device::new(B, ""));
-        h.select(Slot(4));
-        assert_eq!(h.device_name(), Some("unnamed"));
-        let text = h.to_text();
-        assert!(text.ends_with(&format!("\nactive bt5\nbt1 {A} My PC\nbt5 {B}\n")));
-        let back = Hosts::from_text(&text);
-        assert_eq!((back.active, &back.devices), (h.active, &h.devices));
-        let odd = Hosts::from_text("active bt9\nbt1 hello\nusb 00:00:5E:00:53:01\nbt2\n\u{0}");
-        assert_eq!((odd.active, odd.devices), (Usb, Default::default()));
-        assert_eq!(Hosts::from_text("").active, Usb);
-        // A device is in one slot.
-        let twice = Hosts::from_text(&format!("bt1 {A} PC\nbt2 {A} PC"));
-        assert!(twice.devices[0].is_some() && twice.devices[1].is_none());
+    fn in_slots(h: &Hosts) -> [&str; SLOTS] {
+        std::array::from_fn(|s| h.devices[s].as_ref().map_or("", |d| &d.name))
     }
 
     #[test]
-    fn link_key_as_text() {
-        let key = LinkKey { kind: 4, value: std::array::from_fn(|i| i as u8), pin_len: 6 };
-        let text = "000102030405060708090A0B0C0D0E0F 4 6";
-        assert_eq!(key.to_text(), text);
-        assert!(LinkKey::from_text(text) == Some(key));
+    fn there_and_back_in_the_file() {
+        let mut h = with_device(0);
+        h.devices[4] = Some(paired(B, ""));
+        h.select(Slot(4));
+        assert_eq!(h.device_name(), Some("unnamed"));
+        let text = h.to_text();
+        assert!(text.ends_with(&format!("\nactive bt5\nbt1 {A}\nbt5 {B}\n")));
+        let back = Hosts::new(&text, vec![paired(B, ""), paired(A, " My\nPC")]);
+        assert!(back.active == h.active && back.devices == h.devices);
+    }
+
+    #[test]
+    fn what_is_no_longer_paired_leaves_its_slot() {
+        let h = Hosts::new(&format!("active bt2\nbt2 {B}\nbt4 {A}\n"), vec![paired(A, "PC")]);
+        assert_eq!((h.active(), h.device_name(), in_slots(&h)), (Slot(1), Some("empty"), ["", "", "", "PC", ""]));
+        assert!(!h.devices_changed(), "nothing to remove in stock");
+    }
+
+    #[test]
+    fn empty_slots_get_the_other_hosts() {
+        let host = |i: u8| paired(&format!("00:00:5E:00:53:1{i}"), &format!("host {i}"));
+        let headset = |address| Pairing { class: 0x240404, ..paired(address, "headset") };
+        let all = || [headset(A)].into_iter().chain((1..=6).map(host)).collect::<Vec<_>>();
+        let h = Hosts::new("", all());
+        assert_eq!((h.active(), in_slots(&h)), (Usb, ["host 1", "host 2", "host 3", "host 4", "host 5"]));
+        // Those in a slot keep it, whatever they are.
+        let h = Hosts::new(&format!("bt2 {A}\nbt3 00:00:5E:00:53:16\n"), all());
+        assert_eq!(in_slots(&h), ["host 1", "headset", "host 6", "host 2", "host 3"]);
+    }
+
+    #[test]
+    fn odd_files() {
+        let h = Hosts::new(&format!("active bt9\nbt1 hello\nusb {A}\nbt2\n\u{0}"), Vec::new());
+        assert_eq!((h.active(), in_slots(&h)), (Usb, [""; SLOTS]));
+        // A device is in one slot.
+        let twice = Hosts::new(&format!("bt3 {A}\nbt2 {A}"), vec![paired(A, "PC")]);
+        assert_eq!(in_slots(&twice), ["", "", "PC", "", ""]);
+        // From before, when names and keys were in it too.
+        let old = Hosts::new(&format!("active bt1\nbt1 {A} My PC\nkey {A} {} 7 0\n", "00".repeat(16)), vec![paired(A, "PC")]);
+        assert!(old.active_address() == Some(A) && old.keys() == [(A.to_string(), KEY)]);
+    }
+
+    #[test]
+    fn saved_in_stock_too() {
+        let dir = &std::env::temp_dir().join(format!("dumbfw-hosts-{}", std::process::id())).to_str().unwrap().to_string();
+        std::fs::create_dir_all(format!("{dir}/userprofile")).unwrap();
+        let start = || {
+            let file = std::fs::read_to_string(format!("{dir}/{FILE}")).unwrap();
+            Hosts::new(&file, stock_bluez::pairings(dir).unwrap())
+        };
+        let mut h = Hosts { chip: "00:00:5E:00:53:FF".into(), ..Hosts::default() };
+        let pair = |h: &mut Hosts, slot, address, name| {
+            h.start_pairing(slot, 0.0);
+            assert!(h.paired(address, name, LAPTOP, KEY) && h.devices_changed());
+        };
+        pair(&mut h, 1, A, "PC\n");
+        pair(&mut h, 3, B, "phone");
+        std::fs::create_dir_all(format!("{dir}/wirelessprofile")).unwrap();
+        std::fs::write(format!("{dir}/wirelessprofile/known_hid_devices.json"), "{\"devices\":[]}").unwrap();
+        // Both devices, stock's list once, and ours.
+        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 4);
+        assert!(!h.devices_changed() && start().devices == h.devices && start().active() == Slot(3));
+        // Only what changed is written: here not our own file.
+        assert!(h.set_name(A, "laptop"));
+        assert_eq!(h.take_unsaved().write(dir).unwrap().len(), 1);
+        assert_eq!(in_slots(&start()), ["", "laptop", "", "phone", ""]);
+        // Moved, over another one: that is gone in stock too. A save that failed comes again.
+        pair(&mut h, 3, A, "laptop");
+        let failed = h.take_unsaved();
+        h.put_back(failed);
+        assert!(h.devices_changed());
+        h.take_unsaved().write(dir).unwrap();
+        assert_eq!((in_slots(&start()), stock_bluez::pairings(dir).unwrap().len()), (["", "", "", "laptop", ""], 1));
+        // Paired and gone before it was saved.
+        pair(&mut h, 0, B, "phone");
+        h.remove_device(B);
+        h.empty(3);
+        h.take_unsaved().write(dir).unwrap();
+        assert!(stock_bluez::pairings(dir).unwrap().is_empty() && in_slots(&start()) == [""; SLOTS]);
+        // When stock's files can't be written, ours stays as it was.
+        std::fs::write(format!("{dir}/wirelessprofile/lib/bluetooth/{}/{A}", h.chip), "").unwrap();
+        pair(&mut h, 2, A, "PC");
+        assert!(h.take_unsaved().write(dir).is_err() && start().active() == Slot(0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

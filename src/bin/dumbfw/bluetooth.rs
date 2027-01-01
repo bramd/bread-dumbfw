@@ -6,7 +6,7 @@ use super::*;
 use dumbfw::bluez;
 use dumbfw::btchip::Chip;
 use dumbfw::bthid::{Service, Wanted};
-use dumbfw::hosts::LinkKey;
+use dumbfw::bluez::LinkKey;
 
 /// Seconds between the sounds while pairing.
 pub(super) const PAIRING_ECHO: f64 = 10.0;
@@ -331,11 +331,15 @@ impl Shared {
 pub(super) struct Bluetooth;
 
 impl bthid::Reader for Bluetooth {
+    fn chip(&self, address: &str) {
+        fw().state.lock().unwrap().hosts.chip = address.into();
+    }
+
     fn wanted(&self) -> Wanted {
         let st = fw().state.lock().unwrap();
         Wanted {
             pairing: st.hosts.pairing(),
-            keys: st.hosts.keys().to_vec(),
+            keys: st.hosts.keys(),
             connect: st.hosts.wanted_address(now()).map(String::from),
             presses: st.bluetooth.presses,
         }
@@ -401,9 +405,9 @@ impl bthid::Reader for Bluetooth {
         st.refresh();
     }
 
-    fn paired(&self, address: &str, name: &str, key: LinkKey) -> bool {
+    fn paired(&self, address: &str, name: &str, class: u32, key: LinkKey) -> bool {
         let mut st = fw().state.lock().unwrap();
-        let wanted = st.hosts.paired(address, name, key);
+        let wanted = st.hosts.paired(address, name, class, key);
         if wanted {
             st.save_hosts();
             let device = st.hosts.device_name().unwrap_or_default().to_string();
@@ -611,7 +615,7 @@ mod tests {
     #[test]
     fn pairing() {
         let _firmware = firmware();
-        let key = || LinkKey { value: [0; 16], kind: 0, pin_len: 0 };
+        let key = || LinkKey { value: [0; 16], kind: 0 };
         for (on, busy, text) in [(None, None, messages::SET_NO_BLUETOOTH_YET), (Some(false), None, messages::SET_BLUETOOTH.on(false)), (Some(true), Some(messages::SET_BLUETOOTH_BUSY), messages::SET_BLUETOOTH_BUSY)] {
             state().bluetooth.on = on;
             state().bluetooth.busy = busy.map(|text| ChipWork { text, by: By::User });
@@ -623,11 +627,11 @@ mod tests {
         pair(2);
         assert_eq!((now_shown(), cues()), ("bt3 pairing".into(), vec![Cue::PairingStarted]));
         assert!(Bluetooth.wanted().pairing);
-        assert!(Bluetooth.paired("three", "phone", key()));
+        assert!(Bluetooth.paired("three", "phone", 0, key()));
         assert_eq!(now_shown(), "paired: phone");
         assert_eq!((Bluetooth.wanted().connect, Bluetooth.label("three")), (Some("three".into()), "bt3".into()));
         assert!(state().saving.unsaved());
-        assert!(!Bluetooth.paired("late", "", key()), "nobody waits for it any more");
+        assert!(!Bluetooth.paired("late", "", 0, key()), "nobody waits for it any more");
         state().on_status = true;
         pair(3);
         assert!(!state().on_status && state().bluetooth.pairing_echo > now());
