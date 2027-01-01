@@ -398,6 +398,9 @@ A minute in which Bluetooth came on includes loading the chip's firmware: on the
 interrupts of the radio's SDIO controller (`35:Level`, no handler once loaded) and one DMA
 interrupt per piece. Over 60 s that looks like 260/s; after it, the radio is quiet.
 
+The former power test and deep sleep test are in
+[cd2c248](https://github.com/bramd/bread-dumbfw/tree/cd2c248).
+
 ## Design decisions
 
 - **FunctionFS, not the kernel's `f_hid`.**
